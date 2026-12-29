@@ -23,6 +23,7 @@ export function Shell(props: { store: FoveaStore }) {
   const branchOpen = signal(false);
   const branchSeed = signal<BranchSeed | null>(null);
 
+  let drag: { x: number; y: number } | null = null;
   const toggleSidebar = () => {
     if (compact()) mobileNav.set(!mobileNav());
     else sidebarHidden.set(!sidebarHidden());
@@ -38,13 +39,10 @@ export function Shell(props: { store: FoveaStore }) {
   const sidebar = (onNavigate?: () => void): JSX.Element => (
     <Sidebar
       store={store}
-      onOpenBranch={() => openBranch(null)}
-      onOpenThink={() => thinkOpen.set(true)}
-      onOpenStash={() => stashOpen.set(true)}
-      onOpenConnect={() => connectOpen.set(true)}
-      onOpenHome={() => homeOpen.set(true)}
+      onOpenBranch={() => { onNavigate?.(); openBranch(null); }}
+      onOpenThink={() => { onNavigate?.(); thinkOpen.set(true); }}
+      onOpenStash={() => { onNavigate?.(); stashOpen.set(true); }}
       onNavigate={onNavigate}
-      compact={compact()}
     />
   );
 
@@ -71,12 +69,24 @@ export function Shell(props: { store: FoveaStore }) {
           onOpenBranch={() => openBranch(null)}
         />
 
-        <View class="flex-1 min-h-0 flex-row">
+        <View class="flex-1 min-h-0 flex-row"
+          onMouseMove={(event) => {
+            if (event.pressedButton !== "right") drag = null;
+            else drag ??= event.pagePosition;
+          }}
+          onMouseLeave={() => { drag = null; }}
+          onMouseUp={(event) => {
+            const start = drag;
+            drag = null;
+            if (!start || event.button !== "right") return;
+            const dx = event.pagePosition.x - start.x;
+            if (dx > 64 && dx > 2 * Math.abs(event.pagePosition.y - start.y)) store.beginBranch();
+          }}
+        >
           <Conversation
             store={store}
             compact={compact()}
             onOpenBranch={(seed) => openBranch(seed)}
-            onOpenConnect={() => connectOpen.set(true)}
             onShowEvidence={() => rightOpen.set(true)}
           />
           <If when={!compact() && rightOpen()}>
@@ -94,7 +104,7 @@ export function Shell(props: { store: FoveaStore }) {
         closeOnSwipe
         popupClass="bg-sidebar"
         popupStyle={{ width: 282 }}
-        backdropClass="bg-black/30"
+        backdropClass="bg-scrim/30"
         accessibilityLabel="分支与暂存"
       >
         {sidebar(() => mobileNav.set(false))}
@@ -108,7 +118,7 @@ export function Shell(props: { store: FoveaStore }) {
         side="right"
         popupClass="bg-canvas"
         popupStyle={{ width: "94%" }}
-        backdropClass="bg-black/30"
+        backdropClass="bg-scrim/30"
         accessibilityLabel="上下文与证据"
       >
         <RightPanel store={store} onClose={() => rightOpen.set(false)} />

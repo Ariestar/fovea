@@ -21,7 +21,8 @@ async function connect(app: App): Promise<void> {
 test("offline keeps the idea in local stash, without a fake reply", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await app.waitFor("id:composer");
-  expect(joined(app)).toContain("想法不需要工作目录");
+  expect(app.shows("id:blank-line")).toBe(true);
+  expect(app.shows("id:agent-chip")).toBe(false);
 
   await app.type("id:composer", "离线记下这个想法");
   await app.press("id:send");
@@ -39,6 +40,10 @@ test("connects on a phone, streams a reply, and cancels quietly", async () => {
   await app.waitUntil(() => joined(app).includes("Attention shell"));
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
 
+  expect(app.texts("id:agent-chip").join("")).toContain("仅记录");
+  await app.press("id:agent-chip");
+  await app.press("text:Reviewer");
+  await app.waitUntil(() => app.texts("id:agent-chip").join("").includes("Reviewer"));
   await app.type("id:composer", "你好，先给结论");
   await app.submit("id:composer");
   await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
@@ -96,11 +101,34 @@ test("creates a blank branch and starts it without a repository", async () => {
   await app.press("id:branch-create");
   await app.waitUntil(() => !app.shows("id:branch-create"));
   await app.waitUntil(() => joined(app).includes("空白的开始"));
-  await app.waitUntil(() => joined(app).includes("这个分支还是空的"));
+  await app.waitFor("id:blank-line");
+  expect(app.value("id:composer")).toBe("");
 
+  expect(app.texts("id:agent-chip").join("")).toContain("仅记录");
+  await app.press("id:agent-chip");
+  await app.press("text:Reviewer");
+  await app.waitUntil(() => app.texts("id:agent-chip").join("").includes("Reviewer"));
   await app.type("id:composer", "第一句话");
   await app.submit("id:composer");
   await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
+});
+
+test("a quick fork starts empty, keeps both drafts and takes its title from the first message", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitFor("id:quick-fork");
+  await app.type("id:composer", "保留父分支草稿");
+  await app.press("id:quick-fork");
+  await app.waitFor("id:parent-line");
+  expect(app.value("id:composer")).toBe("");
+  await app.type("id:composer", "跨设备交接");
+  await app.press("id:parent-line");
+  await app.waitUntil(() => app.value("id:composer") === "保留父分支草稿");
+  await app.press("id:quick-fork");
+  await app.waitUntil(() => app.value("id:composer") === "跨设备交接");
+  await app.submit("id:composer");
+  await app.waitUntil(() => app.shows("id:quick-fork") && joined(app).includes("跨设备交接"));
+  expect(app.shows("id:cancel-run")).toBe(false);
 });
 
 test("switches Home and its branches", async () => {

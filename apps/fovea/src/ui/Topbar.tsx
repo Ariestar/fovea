@@ -19,12 +19,11 @@ export interface TopbarProps {
 export function Topbar(props: TopbarProps) {
   const store = props.store;
   const title = () => store.conversation()?.title ?? "新对话";
-  const parent = () => store.parentOf();
-  const running = () => Object.keys(store.runs()).length;
+  const parent = () => store.parentOf() ?? store.conversations().find(line => line.id === store.draftParentId());
   const online = () => store.connection() === "online";
 
   return (
-    <View class="h-[46px] flex-row items-center gap-[8px] px-[10px] border-b border-rule bg-background">
+    <View class="h-[52px] flex-row items-center gap-(--space-row) px-4 bg-background">
       <If
         when={props.compact || !props.sidebarVisible}
         else={
@@ -48,122 +47,59 @@ export function Topbar(props: TopbarProps) {
         </Press>
       </If>
 
+      <If when={online()}>
       <Press
         onPress={props.onOpenHome}
         testID="home-chip"
         label="切换 Home"
-        class="h-[26px] px-[7px] border border-rule-soft bg-surface"
+        class="h-[32px] px-2"
       >
-        <Text class="text-[10.5px] text-muted" style={{ numberOfLines: 1 }}>
+        <Text class="text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
           {store.home()?.name ?? "未连接"}
         </Text>
-        <Text class="ml-[4px] text-[9px] text-muted-2">▾</Text>
+        <Text class="ml-[4px] text-(--size-caption) text-subtle">▾</Text>
       </Press>
 
-      <Text class="text-[10px] text-muted-2">/</Text>
+      <Text class="text-(--size-caption) text-subtle">/</Text>
+      </If>
 
-      <View class="flex-row items-center gap-[6px] min-w-0">
-        <Text class="text-[12.5px] font-semibold text-ink" style={{ numberOfLines: 1 }}>
+      <View class="flex-row items-center gap-[6px] min-w-0 flex-1">
+        <If when={parent()}>
+          <Press testID="parent-line" label="返回上级分支" class="h-[32px] max-w-[45%] px-1"
+            onPress={() => { const source = parent(); if (source) void store.selectConversation(source.id); }}>
+            <Text class="text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
+              {props.compact ? "←" : parent()?.title}
+            </Text>
+          </Press>
+          <Text class="text-(--size-caption) text-subtle">/</Text>
+        </If>
+        <Text class="shrink min-w-0 text-(--size-body) font-semibold text-ink" style={{ numberOfLines: 1 }}>
           {title()}
         </Text>
-        <If when={parent()}>
-          <Press
-            onPress={() => {
-              const source = parent();
-              if (source) void store.selectConversation(source.id);
-            }}
-            label="回到来源分支"
-            class="h-[22px] px-[6px] bg-surface"
-          >
-            <Text class="text-[9.5px] font-mono text-muted">← 来源 · {parent()?.title ?? ""}</Text>
-          </Press>
-        </If>
       </View>
 
-      <If when={running() > 0}>
-        <View class="flex-row items-center gap-[5px] ml-[4px]">
-          <Dot tone="run" />
-          <Text class="text-[10px] font-mono text-muted">{running()} 个回复</Text>
-        </View>
+      <If when={!props.compact && !props.sidebarVisible}>
+        <If when={online()}>
+          <Press onPress={props.onOpenBranch} label="新分支" testID="new-branch-top" class="w-[32px] h-[32px]"><Glyph mark="＋" /></Press>
+        </If>
+        <Press onPress={props.onOpenThink} label="沉思" testID="top-think" class="w-[32px] h-[32px]"><Glyph mark="✳" /></Press>
+        <Press onPress={props.onOpenStash} label="暂存" testID="top-stash" class="w-[32px] h-[32px]"><Glyph mark="◫" /></Press>
       </If>
-
-      <View class="flex-1" />
-
-      <If when={props.compact}>
-        <Press
-          onPress={props.onToggleRight}
-          label="上下文与证据"
-          testID="toggle-right"
-          class="h-[26px] px-[8px] border border-rule-soft"
-        >
-          <Glyph mark="◫" />
-        </Press>
-        <Press
-          onPress={props.onOpenThink}
-          label="沉思"
-          testID="top-think"
-          class="h-[26px] px-[8px] border border-rule-soft"
-        >
-          <Glyph mark="✳" />
+      <If when={online() && store.conversation()}>
+        <Press testID="quick-fork" onPress={() => store.beginBranch()} label="新建空白子分支" class="w-[34px] h-[34px]">
+          <Glyph mark="⑂" />
         </Press>
       </If>
-
-      <If when={!props.compact}>
-        <Press
-          onPress={props.onOpenBranch}
-          label="新建分支"
-          testID="new-branch-top"
-          class="h-[26px] px-[8px] bg-surface"
-        >
-          <Glyph mark="＋" />
-          <Text class="ml-[5px] text-[10.5px] text-muted">分支</Text>
-        </Press>
-        <Press
-          onPress={props.onOpenThink}
-          label="沉思"
-          testID="top-think"
-          class="h-[26px] px-[8px]"
-        >
-          <Glyph mark="✳" />
-          <Text class="ml-[5px] text-[10.5px] text-muted">沉思</Text>
-        </Press>
-        <Press
-          onPress={props.onOpenStash}
-          label="暂存"
-          testID="top-stash"
-          class="h-[26px] px-[8px]"
-        >
+      <If when={store.conversation() || props.rightOpen}>
+        <Press onPress={props.onToggleRight} label="上下文与证据" testID="toggle-right"
+          class={`w-[34px] h-[34px] ${props.rightOpen ? "bg-surface" : ""}`}>
           <Glyph mark="◫" />
-          <Text class="ml-[5px] text-[10.5px] text-muted">暂存</Text>
-          <If when={store.stash().length > 0}>
-            <Text class="ml-[3px] text-[9.5px] font-mono text-muted-2">{store.stash().length}</Text>
-          </If>
-        </Press>
-        <Press
-          onPress={props.onToggleRight}
-          label="上下文与证据"
-          testID="toggle-right"
-          class={`h-[26px] px-[8px] ${props.rightOpen ? "bg-surface border border-rule-soft" : ""}`}
-        >
-          <Glyph mark="◫" />
-          <Text class="ml-[5px] text-[10.5px] text-muted">证据</Text>
-        </Press>
-        <Press onPress={() => store.cycleTheme()} label="切换外观" class="w-[26px] h-[26px]">
-          <Glyph mark={store.theme() === "dark" ? "☾" : "☀"} />
         </Press>
       </If>
-
-      <Press
-        onPress={props.onOpenConnect}
-        label="连接"
-        testID="connection"
-        class="h-[26px] px-[7px] border border-rule-soft"
-      >
-        <Dot
-          tone={online() ? "ok" : store.connection() === "connecting" ? "run" : "idle"}
-        />
-        <Text class="ml-[5px] text-[9.5px] font-mono text-muted" style={{ numberOfLines: 1 }}>
-          {online() ? "在线" : store.connection() === "connecting" ? "连接中" : "离线"}
+      <Press onPress={props.onOpenConnect} label="连接工作环境" testID="connection" class="h-[34px] px-2 gap-2">
+        <Dot tone={online() ? "ok" : store.connection() === "connecting" ? "run" : "idle"} />
+        <Text class="text-(--size-label) text-muted-foreground">
+          {online() ? "在线" : store.connection() === "connecting" ? "连接中" : "连接"}
         </Text>
       </Press>
     </View>

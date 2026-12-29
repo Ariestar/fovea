@@ -1,7 +1,34 @@
-import { Text, View } from "nsh";
-import type { JSX } from "nsh";
+import { Image, Text, View } from "nsh";
+import type { ImageAsset, JSX } from "nsh";
+import { Button } from "nsh/base";
+import asteriskIcon from "./icons/asterisk.svg";
+import branchIcon from "./icons/branch.svg";
+import clockIcon from "./icons/clock.svg";
+import closeIcon from "./icons/close.svg";
+import diamondIcon from "./icons/diamond.svg";
+import homeIcon from "./icons/home.svg";
+import menuIcon from "./icons/menu.svg";
+import panelIcon from "./icons/panel.svg";
+import panelLeftIcon from "./icons/panel-left.svg";
+import plusIcon from "./icons/plus.svg";
+import sparkleIcon from "./icons/sparkle.svg";
 
-/** A pressable view with the app's pressed/focus look and a text child. */
+/** The prototype's marks, drawn as monochrome vector icons that follow the text color. */
+const marks: Record<string, ImageAsset> = {
+  "◇": diamondIcon,
+  "◫": panelIcon,
+  "×": closeIcon,
+  "⑂": branchIcon,
+  "◷": clockIcon,
+  "⌂": homeIcon,
+  "✳": asteriskIcon,
+  "＋": plusIcon,
+  "✧": sparkleIcon,
+  "◧": panelLeftIcon,
+  "☰": menuIcon,
+};
+
+/** A pressable button with the app's hover, pressed, focus and disabled look. */
 export function Press(props: {
   onPress?: () => void;
   disabled?: boolean;
@@ -10,24 +37,38 @@ export function Press(props: {
   class?: string;
   children?: JSX.Element;
 }) {
+  // Variants win over plain classes, so a caller's own background (bg-ink,
+  // bg-surface, ...) would be replaced by hover:bg-hover. Only add the
+  // default state tint when the caller brings no background of its own.
+  const ownBackground = (props.class ?? "").split(/\s+/).some((name) => name.startsWith("bg-"));
+  const stateTint = ownBackground ? "" : "hover:bg-hover active:bg-hover";
   return (
-    <View
-      role="button"
+    <Button
       testID={props.testID}
       accessibilityLabel={props.label}
-      accessibilityState={{ disabled: props.disabled === true }}
       disabled={props.disabled}
-      onPress={props.disabled ? undefined : props.onPress}
-      class={`flex-row items-center justify-center rounded-[8px] active:bg-hover disabled:opacity-40 ${props.class ?? ""}`}
+      onPress={props.onPress}
+      class={`flex-row items-center justify-center rounded-(--radius-control) focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 ${stateTint} ${props.class ?? ""}`}
     >
       {props.children}
-    </View>
+    </Button>
   );
 }
 
-/** One of the prototype's restrained marks, as a text glyph. */
+/** One of the prototype's restrained marks, as a monochrome SVG icon. */
 export function Glyph(props: { mark: string; class?: string }) {
-  return <Text class={`text-[11px] text-muted-2 ${props.class ?? ""}`}>{props.mark}</Text>;
+  const icon = marks[props.mark];
+  if (!icon) {
+    return <Text class={`text-(--size-caption) text-subtle ${props.class ?? ""}`}>{props.mark}</Text>;
+  }
+  return (
+    <Image
+      src={icon}
+      accessible={false}
+      accessibilityElementsHidden
+      class={`w-[14px] h-[14px] shrink-0 text-subtle tint-current ${props.class ?? ""}`}
+    />
+  );
 }
 
 export function Hairline(props: { class?: string }) {
@@ -43,13 +84,13 @@ export function Dot(props: { tone?: "idle" | "run" | "error" | "ok"; class?: str
         ? "bg-danger"
         : tone === "ok"
           ? "bg-verified"
-          : "bg-muted-2";
+          : "bg-subtle";
   return <View class={`w-[6px] h-[6px] rounded-full ${color} ${props.class ?? ""}`} />;
 }
 
 export function Meta(props: { children?: JSX.Element; class?: string }) {
   return (
-    <Text class={`text-[10.5px] text-muted-2 font-mono ${props.class ?? ""}`}>
+    <Text class={`text-(--size-caption) text-subtle font-mono ${props.class ?? ""}`}>
       {props.children}
     </Text>
   );
@@ -64,10 +105,10 @@ export function Badge(props: { text: string; tone?: "plain" | "warn" | "danger" 
         ? "bg-danger-bg text-danger"
         : tone === "ok"
           ? "bg-verified-bg text-verified"
-          : "bg-surface text-muted";
+          : "bg-surface text-muted-foreground";
   return (
     <View class={`px-[6px] py-[1px] rounded-full ${cls}`}>
-      <Text class="text-[9.5px] font-mono">{props.text}</Text>
+      <Text class="text-(--size-caption) font-mono">{props.text}</Text>
     </View>
   );
 }

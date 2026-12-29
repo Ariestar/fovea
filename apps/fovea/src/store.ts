@@ -1,3 +1,4 @@
+import { selectedStyles, type Scheme } from "./theme";
 import { batch, signal } from "nsh";
 import { FoveaClient, frameId } from "./client";
 import type { RunEvent } from "./protocol";
@@ -61,6 +62,7 @@ export class FoveaStore {
   readonly homeId = signal<string | null>(null);
   readonly agents = signal<AgentInfo[]>([]);
   readonly conversations = signal<Conversation[]>([]);
+  readonly draftParentId = signal<string | null>(null);
   readonly conversationId = signal<string | null>(null);
   readonly messages = signal<Record<string, ChatMessage[]>>({});
   readonly pendingMessages = signal<Record<string, PendingMessage[]>>({});
@@ -70,6 +72,8 @@ export class FoveaStore {
   readonly reentry = signal<ReentryState | null>(null);
   readonly drafts = signal<Record<string, string>>({});
   readonly stash = signal<StashItem[]>([]);
+  private readonly agentSelection = signal<string | null>(null);
+  readonly styles = signal(selectedStyles());
   readonly theme = signal<ThemeMode>("system");
   readonly notice = signal<string | null>(null);
 
@@ -87,6 +91,7 @@ export class FoveaStore {
     this.prefs = options.prefs;
     this.endpoint.set(options.prefs.url);
     this.theme.set(options.prefs.theme);
+    this.styles.set(options.prefs.styles);
     this.drafts.set({ ...options.prefs.drafts });
     this.stash.set(options.prefs.stash.slice());
   }
@@ -146,10 +151,8 @@ export class FoveaStore {
   selectedAgentId(): string | null {
     const home = this.homeId();
     if (!home) return null;
-    const chosen = this.prefs.agentByHome[home];
-    if (chosen === null) return null;
-    if (chosen && this.agents().some((agent) => agent.id === chosen)) return chosen;
-    return this.agents()[0]?.id ?? null;
+    const chosen = this.agentSelection();
+    return chosen && this.agents().some(agent => agent.id === chosen) ? chosen : null;
   }
 
   tree() {
@@ -172,6 +175,8 @@ export class FoveaStore {
     const key = this.key();
     if (key) return key;
     const home = this.homeId();
+    const parent = this.draftParentId();
+    if (home && parent) return `${home}:~draft:${parent}`;
     return home ? `${home}:~draft` : "local:~draft";
   }
 
@@ -314,11 +319,7 @@ export class FoveaStore {
     });
     this.prefs.lastHomeId = homeId;
     const savedAgent = this.prefs.agentByHome[homeId];
-    if (savedAgent !== null && !agents.some((agent) => agent.id === savedAgent)) {
-      this.prefs.agentByHome[homeId] = agents[0]?.id ?? null;
-    } else if (savedAgent === undefined) {
-      this.prefs.agentByHome[homeId] = agents[0]?.id ?? null;
-    }
+    this.agentSelection.set(savedAgent && agents.some(a => a.id === savedAgent) ? savedAgent : null);
     const savedConversation = this.prefs.lastConversationByHome[homeId];
     const target =
       conversations.find((item) => item.id === savedConversation) ??
@@ -352,6 +353,8 @@ export class FoveaStore {
   selectAgent(agentId: string | null): void {
     const home = this.homeId();
     if (!home) return;
+    if (agentId && !this.agents().some(agent => agent.id === agentId)) return;
+    this.agentSelection.set(agentId);
     this.prefs.agentByHome[home] = agentId;
     this.touch();
   }
@@ -373,6 +376,7 @@ export class FoveaStore {
     if (previousKey) {
       this.markSeen(previousKey);
     }
+    this.draftParentId.set(null);
     this.conversationId.set(targetId);
     this.reentry.set(null);
     if (!home || !targetId) {
@@ -384,7 +388,7 @@ export class FoveaStore {
     this.prefs.lastConversationByHome[home] = targetId;
     const needsRefresh = !options.initial || !this.messages()[key];
     if (needsRefresh) await this.refreshMessages(home, targetId, session);
-    if (session !== this.session) return;
+    if (session !== this.session || this.key() !== key) return;
     const total = this.messages()[key]?.length ?? 0;
     const seen = this.prefs.seenCounts[key];
     if (seen !== undefined && total > seen) {
@@ -473,9 +477,15 @@ export class FoveaStore {
     }
   }
 
-  canForkCurrent(): boolean {
-    const conversation = this.conversation();
-    return Boolean(conversation && !conversation.parentId);
+  beginBranch(): void {
+    const parent = this.conversationId();
+    if (!parent || this.connection() !== "online") return;
+    batch(() => {
+      this.draftParentId.set(parent);
+      this.conversationId.set(null);
+      this.agentSelection.set(null);
+      this.reentry.set(null);
+    });
   }
 
   parentOf(conversationId?: string): Conversation | null {
@@ -664,8 +674,10 @@ export class FoveaStore {
   }
 
   private async createConversationForText(text: string): Promise<Conversation | null> {
-    const created = await this.createConversation({ title: titleFromText(text) });
-    return created;
+    return this.createConversation({
+      title: titleFromText(text),
+      parentId: this.draftParentId(),
+    });
   }
 
   cancelRun(): void {
@@ -693,16 +705,17 @@ export class FoveaStore {
     this.touch();
   }
 
+  setStyle(scheme: Scheme, value: string): void {
+    const selection = selectedStyles({ ...this.styles(), [scheme]: value });
+    this.styles.set(selection);
+    this.prefs.styles = selection;
+    this.touch();
+  }
+
   setTheme(mode: ThemeMode): void {
     this.theme.set(mode);
     this.prefs.theme = mode;
     this.touch();
-  }
-
-  cycleTheme(): void {
-    const order: ThemeMode[] = ["system", "light", "dark"];
-    const current = order.indexOf(this.theme());
-    this.setTheme(order[(current + 1) % order.length]);
   }
 
   addStash(text: string, source: string): void {

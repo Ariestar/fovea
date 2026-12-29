@@ -1,3 +1,4 @@
+import { selectedStyles, type StyleSelection } from "./theme";
 import { Storage } from "nsh";
 import type { ReadingPosition, StashItem } from "./model";
 
@@ -6,6 +7,7 @@ export type ThemeMode = "system" | "light" | "dark";
 export interface UiPrefs {
   url: string;
   theme: ThemeMode;
+  styles: StyleSelection;
   lastHomeId: string | null;
   lastConversationByHome: Record<string, string>;
   seenCounts: Record<string, number>;
@@ -22,6 +24,7 @@ export function defaultPrefs(): UiPrefs {
   return {
     url: "",
     theme: "system",
+    styles: selectedStyles(),
     lastHomeId: null,
     lastConversationByHome: {},
     seenCounts: {},
@@ -108,6 +111,7 @@ export function parsePrefs(text: string | null | undefined): UiPrefs {
   return {
     url: typeof raw.url === "string" ? raw.url : "",
     theme,
+    styles: selectedStyles(record<string>(raw.styles)),
     lastHomeId: typeof raw.lastHomeId === "string" ? raw.lastHomeId : null,
     lastConversationByHome,
     seenCounts: numbers(raw.seenCounts),

@@ -18,7 +18,7 @@ nsh check apps/fovea        # 类型检查（真实 App.tsx，经 src/bridge.ts 
 nsh test apps/fovea         # 无头测试：模型、客户端、完整 UI 流程
 nsh build apps/fovea        # 打包为 QuickJS 字节码
 nsh run apps/fovea          # 桌面窗口（Windows: Win32 host）
-nsh run apps/fovea --target web     # 浏览器里跑同一份 TSX（可选）
+bun tools/desktop.ts <配置文件路径>  # 本机开发，自动连接已运行的 fovead
 ```
 
 手机目标按 NSH 的方式运行，例如 `nsh run apps/fovea --target ios` 或
@@ -29,8 +29,9 @@ nsh run apps/fovea --target web     # 浏览器里跑同一份 TSX（可选）
 
 ## 首次连接
 
-应用启动时是明确的离线状态：可以自由写字，但文字只进入本机暂存，界面不会
-伪造任何回复。点顶部的「离线 / 连接」或空状态里的「连接 fovead」打开连接面板：
+直接运行 NSH 时，离线输入会存入本机暂存。点右上角「连接」打开连接面板。
+
+使用 `tools/desktop.ts` 时，仅向本地开发宿主传入端口和令牌，地址固定为 `127.0.0.1`，不会把令牌发给上次选择的远端。只在可信源码、可信开发环境中使用。启动器不负责停止后台，关闭窗口不会终止运行中的任务。
 
 - 地址：`ws://127.0.0.1:47831/ws`（`fovead` 打印的那个）
 - 令牌：只保存在本次会话的内存里，**不写入磁盘**；断开或退出后需重新输入
@@ -54,8 +55,9 @@ nsh run apps/fovea --target web     # 浏览器里跑同一份 TSX（可选）
 要点：
 
 - **自由输入不需要仓库。** Home 是隔离单元，不是 Git 仓库；空白分支可直接写字。
-- **agent 可选。** 选择 agent 时消息由服务端保存并执行；选「仅记录，不执行」时
+- **首次使用默认仅记录。** 选择 agent 时消息由服务端保存并执行；选「仅记录，不执行」时
   走 `messages.add`，只有文字，不会有回复。
+- **快速分支。** 顶栏分叉按钮开启空白子分支，第一句话决定标题。原分支草稿保留，返回上级后可继续编辑。
 - **分叉保留来源。** 分叉时记录 `parent_line_id` 与选中的消息 id；新分支不复制
   整段历史，来源原文在右侧「来源上下文」只读展示。选中 id 之外的会话内容不会
   被展示，也不会被伪装成 agent 已知的上下文。
@@ -89,12 +91,12 @@ nsh run apps/fovea --target web     # 浏览器里跑同一份 TSX（可选）
 - `src/protocol.ts` — 应用侧使用的帧类型与 `TransportLike` 边界
 - `src/persistence.ts` — NSH Storage（地址、草稿、暂存、阅读位置；无 token）
 - `src/testing/` — 仅测试用的进程内 transport 与入口
-- `src/transport.ts`、`src/bridge.ts`、`src/bridge.test.ts` — 由传输同伴维护；
+- `src/transport.ts`、`src/bridge.ts`、`src/bridge.test.ts` — 传输层；
   本界面只通过 `createTransport(config?)` 与 `Transport` 类型对接
 
 ## 测试覆盖
 
-`nsh test apps/fovea` 共 20 个用例（全部通过）：
+`nsh test apps/fovea` 的覆盖范围：
 
 - 模型：snake_case 映射、分支深度、悬挂父节点、乐观消息去重、离开位置、标题截断、
   上下文顺序

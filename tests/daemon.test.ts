@@ -4,6 +4,30 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTransport } from '../apps/fovea/src/bridge';
 
+async function startupUrl(reader: ReadableStreamDefaultReader<Uint8Array>, timeoutMs = 5000): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      (async () => {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (value) text += decoder.decode(value, { stream: true });
+          const match = text.match(/ws:\/\/127\.0\.0\.1:\d+\/ws/);
+          if (match) return match[0];
+          if (done) throw Error(text || "fovead exited before listening");
+        }
+      })(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(Error(`fovead startup timed out: ${text || "no output"}`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Resolve the binary from Cargo, including when the developer shares target directories.
 test('client transport authenticates to fovead and forks selected context', async () => {
   const meta = Bun.spawnSync(['cargo', 'metadata', '--no-deps', '--format-version', '1']);
@@ -18,10 +42,7 @@ test('client transport authenticates to fovead and forks selected context', asyn
     await writeFile(config, JSON.stringify({ dataDir: dir, port: 0, token }), {mode: 0o600});
     const child = Bun.spawn([bin, config], { stderr: 'pipe', stdout: 'ignore' });
     daemon = child;
-    const reader = child.stderr.getReader();
-    const ready = new TextDecoder().decode((await reader.read()).value);
-    const url = ready.match(/ws:\/\/127\.0\.0\.1:\d+\/ws/)?.[0];
-    if (!url) throw Error(ready || 'fovead did not start');
+    const url = await startupUrl(child.stderr.getReader());
     const client = createTransport({url, token});
     transport = client;
     function rpc<T>(method: string, params: object = {}): Promise<T> {
