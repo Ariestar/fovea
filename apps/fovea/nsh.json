@@ -1,11 +1,10 @@
 {
   "name": "Fovea",
-  "id": "com.example.fovea",
-  "version": "1.0.0",
+  "id": "io.github.ariestar.fovea",
+  "version": "0.1.0",
   "build": 1,
   "capabilities": {
     "clipboard": true,
-    "process": { "env": ["FOVEA_LOCAL_PORT", "FOVEA_LOCAL_TOKEN"] },
     "network": { "http": [
       { "host": "127.0.0.1", "methods": ["GET"], "schemes": ["http"], "paths": ["/ws"] },
       { "host": "localhost", "methods": ["GET"], "schemes": ["http"], "paths": ["/ws"] },

@@ -7,7 +7,8 @@ Read `docs/DESIGN.md` for product intent. The HTML prototype is a design referen
 - Work in the actual Cargo workspace. Keep `Cargo.lock` under version control. Do not copy crates into temporary workspaces to report passing checks.
 - Respect the developer's Cargo configuration, target directory, compiler wrapper, job count and linker. Inspect `cargo metadata --format-version 1 --no-deps` and `sccache --show-stats` to diagnose caching. Do not hard-code machine paths, disable caches, run `cargo clean`, or install a toolchain without approval.
 - Use the installed Rust toolchain. If the host linker is unavailable, report it and identify the toolchain used for validation. Do not claim coverage for untested targets.
-- Use NSH's own check, test and build commands. Use pnpm or Bun for JS tooling, uv for Python; prefer Scoop then winget for new tools.
+- Use NSH's own check, test and build commands. `nsh run apps/fovea` is the only normal development launch entry; do not reintroduce wrapper scripts, hidden token environment injection, or `--auto-reload` as a default. Use pnpm or Bun for JS tooling, uv for Python; prefer Scoop then winget for new tools.
+- Root `package.json` scripts are the aggregate entry points: `pnpm dev`, `pnpm check`, `pnpm test`, `pnpm build`.
 
 ## Verification
 
@@ -22,14 +23,17 @@ cargo test --workspace --locked --doc
 bun test tests/daemon.test.ts
 ```
 
-Nextest does not run doctests. For client or protocol changes, also run in `apps/fovea`:
+Nextest does not run doctests. For client or protocol changes, also run from the repository root:
 
 ```sh
-nsh check
-bun test src/bridge.test.ts
-nsh test
-nsh build
+nsh check apps/fovea
+bun test apps/fovea/src/bridge.test.ts
+bun test tests/daemon.test.ts
+nsh test apps/fovea
+nsh build apps/fovea
 ```
+
+Start the desktop client with `nsh run apps/fovea`. It opens offline and connects through the Connect panel; keep the daemon token out of source, logs, and wrapper scripts.
 
 For dependency changes review the lockfile diff and run `cargo audit` against an up-to-date advisory DB. Explicitly report skipped checks, failures, mock-only coverage, and platform limitations. Do not weaken assertions or bypass hooks to make checks pass.
 

@@ -7,7 +7,6 @@ import { Shell } from "./Shell";
 
 export function FoveaRoot(props: {
   prefs: UiPrefs;
-  local?: TransportConfig;
   connect: (config: TransportConfig) => TransportLike;
 }) {
   const store = new FoveaStore({ connect: props.connect, prefs: props.prefs });
@@ -15,6 +14,5 @@ export function FoveaRoot(props: {
   effect(() => {
     setColorScheme(store.theme());
   });
-  if (props.local) void store.connect(props.local.url, props.local.token);
   return <Shell store={store} />;
 }

@@ -13,7 +13,7 @@ The name comes from the fovea, the small part of the retina where detail is shar
 - **Leave the window.** The Rust daemon owns agent processes. Closing a client does not cancel a run. Recent events can be replayed while the daemon is running.
 - **Bring your own machines.** Connect to a running daemon through an SSH tunnel or Tailscale Serve. Homes keep separate conversation histories.
 
-**Development status:** Early implementation, not a packaged release. The desktop and phone layouts share an NSH client. The ACP adapter currently handles text and denies permission requests. Selected context is visible in the conversation; it is not yet automatically sent to the agent. End-to-end unattended scheduling and physical-device testing are still in progress.
+**Development status:** Early implementation, not a packaged release. The desktop and phone layouts share an NSH client. The Rust daemon hosts ACP agents with text streaming, tool and plan updates, permission requests, explicit permission policy, selected-context injection, and resumable event streams while it is running. Live run events are not yet fully persisted across daemon restarts. End-to-end unattended scheduling, real Git/PR evidence, and physical-device testing are still in progress.
 
 ## Run from source
 
@@ -30,7 +30,7 @@ bun -e 'const fs = require("node:fs"); const path = require("node:path"); fs.wri
 cargo run --locked -p fovead -- fovead.json
 ```
 
-In another terminal, run `nsh run apps/fovea`. Connect to `ws://127.0.0.1:47831/ws` using the token from your local config. This starts with no agents configured. The token grants access to the daemon's Homes; keep it private.
+In another terminal, run `nsh run apps/fovea` (or `pnpm dev`). Connect to `ws://127.0.0.1:47831/ws` through the in-app Connect panel using the token from your local config. The app starts offline on purpose; no launcher wrapper or hidden token environment is required. This starts with no agents configured. The token grants access to the daemon's Homes; keep it private.
 
 To enable execution, configure a trusted [ACP agent](crates/fovea-acp/README.md) in `agents`, keyed by an ID you choose. Each entry needs `name`, `homeId`, an absolute `executable`, optional `args`, and an absolute `cwd`. Restart the daemon after changing the configuration. The working directory is **not a sandbox**. Agents run with the daemon user's operating-system privileges.
 
