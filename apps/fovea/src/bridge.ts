@@ -1223,6 +1223,10 @@ function validateAgentEvent(
       if (typeof options === "string") {
         return { ok: false, reason: options };
       }
+      const preview = parsePermissionPreview(frame);
+      if (typeof preview === "string") {
+        return { ok: false, reason: preview };
+      }
       return {
         ok: true,
         event: {
@@ -1231,6 +1235,7 @@ function validateAgentEvent(
           ...(seq.value !== undefined ? { seq: seq.value } : {}),
           requestId,
           title,
+          ...preview,
           options,
         },
       };
@@ -1321,6 +1326,64 @@ function validateAgentEvent(
         reason: `unknown event type ${JSON.stringify(frame.type)}`,
       };
   }
+}
+
+function parsePermissionPreview(
+  frame: Record<string, unknown>,
+):
+  | {
+      kind?: string;
+      details?: string;
+      diffs?: { path: string; patch: string }[];
+      locations?: { path: string; line?: number }[];
+    }
+  | string {
+  const result: {
+    kind?: string;
+    details?: string;
+    diffs?: { path: string; patch: string }[];
+    locations?: { path: string; line?: number }[];
+  } = {};
+  if (frame.kind !== undefined && frame.kind !== null) {
+    if (typeof frame.kind !== "string") return "permission.kind must be a string";
+    if (frame.kind.length > 0) result.kind = frame.kind;
+  }
+  if (frame.details !== undefined && frame.details !== null) {
+    if (typeof frame.details !== "string") return "permission.details must be a string";
+    if (frame.details.length > 0) result.details = frame.details;
+  }
+  if (frame.diffs !== undefined && frame.diffs !== null) {
+    if (!Array.isArray(frame.diffs)) return "permission.diffs must be an array";
+    const diffs: { path: string; patch: string }[] = [];
+    for (const item of frame.diffs) {
+      if (!isRecord(item) || typeof item.path !== "string" || typeof item.patch !== "string") {
+        return "permission.diffs entries must have string path and patch";
+      }
+      diffs.push({ path: item.path, patch: item.patch });
+    }
+    if (diffs.length > 0) result.diffs = diffs;
+  }
+  if (frame.locations !== undefined && frame.locations !== null) {
+    if (!Array.isArray(frame.locations)) return "permission.locations must be an array";
+    const locations: { path: string; line?: number }[] = [];
+    for (const item of frame.locations) {
+      if (!isRecord(item) || typeof item.path !== "string") {
+        return "permission.locations entries must have a string path";
+      }
+      if (
+        item.line !== undefined &&
+        item.line !== null &&
+        (typeof item.line !== "number" || !Number.isSafeInteger(item.line) || item.line < 0)
+      ) {
+        return "permission.locations line must be a non-negative integer";
+      }
+      locations.push(
+        typeof item.line === "number" ? { path: item.path, line: item.line } : { path: item.path },
+      );
+    }
+    if (locations.length > 0) result.locations = locations;
+  }
+  return result;
 }
 
 function optionalSeq(

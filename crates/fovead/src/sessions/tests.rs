@@ -38,7 +38,11 @@ impl Probe {
 fn sessions_with(probe: &Probe, config: Config) -> Sessions {
     let probe = probe.clone();
     let runner: Runner = Arc::new(
-        move |_agent: Agent, commands: mpsc::Receiver<Command>, events: mpsc::Sender<Event>| {
+        move |_agent: Agent,
+              _resume: Option<String>,
+              commands: mpsc::Receiver<Command>,
+              events: mpsc::Sender<Event>,
+              _notice: super::SessionNotice| {
             let probe = probe.clone();
             let instance = probe.instances.fetch_add(1, Ordering::SeqCst) + 1;
             tokio::spawn(async move { fake_main(probe, instance, commands, events).await })
@@ -120,6 +124,10 @@ async fn fake_main(
                                 id: id.clone(),
                                 request_id: request_id.clone(),
                                 title: "Ask".into(),
+                                kind: None,
+                                details: None,
+                                diffs: Vec::new(),
+                                locations: Vec::new(),
                                 options: vec![PermissionOption {
                                     option_id: "allow".into(),
                                     name: "Allow".into(),
@@ -1191,6 +1199,10 @@ async fn structured_events_are_sequenced_replayed_and_permission_decisions_route
         "seq":3,
         "requestId":"r1:perm-1",
         "title":"Ask",
+        "kind":null,
+        "details":null,
+        "diffs":[],
+        "locations":[],
         "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]
     });
     assert_eq!(next(&mut rx).await, tool);

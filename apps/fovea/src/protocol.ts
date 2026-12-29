@@ -16,6 +16,8 @@ export interface PromptRequest {
   text: string;
   /** Sent when the selected agent declares its permission policy. */
   permissionMode?: PermissionMode;
+  /** Per-conversation model override recorded with the run. */
+  model?: string;
 }
 export interface CancelRequest {
   type: "cancel";
@@ -97,12 +99,24 @@ export interface PermissionOption {
   name: string;
   kind: string;
 }
+export interface PermissionDiff {
+  path: string;
+  patch: string;
+}
+export interface PermissionLocation {
+  path: string;
+  line?: number;
+}
 export interface PermissionEvent {
   type: "permission";
   id: string;
   seq?: number;
   requestId: string;
   title: string;
+  kind?: string;
+  details?: string;
+  diffs?: PermissionDiff[];
+  locations?: PermissionLocation[];
   options: PermissionOption[];
 }
 /** Output pushed by a daemon terminal session; `id` is the terminal id. */

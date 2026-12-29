@@ -179,6 +179,35 @@ class StoreTransport implements TransportLike {
           { id: "h2", name: "No Agents", isDefault: false },
         ]);
         return;
+      case "projects.list":
+        this.reply(request.id, []);
+        return;
+      case "runs.list":
+      case "runs.active":
+        this.reply(request.id, []);
+        return;
+      case "conversations.bindAgent":
+        this.reply(request.id, {
+          lineId: String(params.conversationId ?? ""),
+          projectId: null,
+          worktreePath: null,
+          worktreeBranch: null,
+          agentId: typeof params.agentId === "string" ? params.agentId : null,
+          model: typeof params.model === "string" ? params.model : null,
+          permissionMode: typeof params.permissionMode === "string" ? params.permissionMode : null,
+        });
+        return;
+      case "conversations.bindProject":
+        this.reply(request.id, {
+          lineId: String(params.conversationId ?? ""),
+          projectId: typeof params.projectId === "string" ? params.projectId : null,
+          worktreePath: null,
+          worktreeBranch: null,
+          agentId: null,
+          model: null,
+          permissionMode: null,
+        });
+        return;
       case "agents.list":
         this.reply(
           request.id,
@@ -840,5 +869,86 @@ test("workspace files save with the loaded revision and reject stale edits", asy
   expect(await store.saveWorkspaceFile("# Lost\n")).toBe(false);
   expect(store.workspaceError()).toContain("changed on disk");
   expect(store.workspaceFile()?.text).toBe("# Updated\n");
+  store.disconnect();
+});
+
+test("draft project, worktree, model, and permission overrides bind on send", async () => {
+  const transport = new FakeTransport();
+  const store = new FoveaStore({
+    connect: () => transport,
+    prefs: defaultPrefs(),
+    persist: () => {},
+  });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
+  const home = store.homeId()!;
+  const agent = store.agent()!;
+  store.beginBranch();
+  expect(store.conversationId()).toBeNull();
+  expect(await store.setProject("project_docs", true)).toBe(true);
+  expect(store.draftIsolateWorktree()).toBe(true);
+  expect(await store.setModel("custom-model")).toBe(true);
+  expect(await store.setPermissionMode("full_access")).toBe(true);
+  expect(await store.send("hello from draft")).toBe("prompted");
+  const conversation = store.conversation();
+  expect(conversation).not.toBeNull();
+  expect(conversation?.projectId).toBe("project_docs");
+  expect(conversation?.worktreePath).toContain("/workspace/worktrees/");
+  expect(conversation?.agentId).toBe(agent.id);
+  expect(conversation?.model).toBe("custom-model");
+  expect(conversation?.permissionMode).toBe("full_access");
+  expect(store.effectivePermissionMode()).toBe("full_access");
+  expect(store.effectiveModel()).toBe("custom-model");
+  const run = store.currentRun();
+  expect(run?.permissionMode).toBe("full_access");
+  expect(store.conversations().find((item) => item.id === conversation?.id)?.projectId).toBe(
+    "project_docs",
+  );
+  expect(home).toBeTruthy();
+  store.disconnect();
+});
+
+test("active runs and persisted run history are loaded for the open conversation", async () => {
+  const transport = new FakeTransport();
+  transport.setActiveRuns("home_studio", "line_attention", [
+    {
+      id: "run-active-1",
+      homeId: "home_studio",
+      conversationId: "line_attention",
+      agentId: "agent_claude",
+      seq: 4,
+      text: "partial reply",
+      tools: [{ callId: "t1", title: "Read file", status: "in_progress" }],
+      plan: [{ content: "Inspect", status: "in_progress" }],
+      permissions: [
+        {
+          requestId: "req-1",
+          title: "Allow write?",
+          kind: "edit",
+          details: "src/main.ts",
+          diffs: [{ path: "src/main.ts", patch: "--- a/src/main.ts\n+++ b/src/main.ts\n" }],
+          locations: [{ path: "src/main.ts", line: 2 }],
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        },
+      ],
+    },
+  ]);
+  const store = new FoveaStore({
+    connect: () => transport,
+    prefs: defaultPrefs(),
+    persist: () => {},
+  });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const key = "home_studio:line_attention";
+  const active = store.runs()[key];
+  expect(active?.id).toBe("run-active-1");
+  expect(active?.text).toBe("partial reply");
+  expect(active?.tools[0]?.title).toBe("Read file");
+  expect(active?.permissions[0]?.kind).toBe("edit");
+  expect(active?.permissions[0]?.diffs?.[0]?.path).toBe("src/main.ts");
+  const history = store.persistedRunsFor("line_attention");
+  expect(history.length).toBe(1);
+  expect(history[0]?.tools[0]?.title).toBe("Run tests");
+  expect(history[0]?.plan?.[0]?.content).toBe("Inspect repo");
   store.disconnect();
 });

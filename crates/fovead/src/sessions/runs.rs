@@ -57,6 +57,33 @@ impl Sessions {
         text: String,
         permission_mode: PermissionMode,
     ) -> anyhow::Result<mpsc::Receiver<Value>> {
+        self.prompt_with_session(
+            home_id,
+            conversation_id,
+            agent_id,
+            agent,
+            id,
+            text,
+            permission_mode,
+            None,
+        )
+        .await
+    }
+
+    /// Like [`Sessions::prompt_with_permission`], carrying an optional ACP
+    /// session id to load when a fresh agent process is started.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn prompt_with_session(
+        &self,
+        home_id: String,
+        conversation_id: String,
+        agent_id: String,
+        agent: Agent,
+        id: String,
+        text: String,
+        permission_mode: PermissionMode,
+        resume_session: Option<String>,
+    ) -> anyhow::Result<mpsc::Receiver<Value>> {
         check_token("home id", &home_id)?;
         check_token("conversation id", &conversation_id)?;
         check_token("agent id", &agent_id)?;
@@ -70,9 +97,11 @@ impl Sessions {
             home: home_id,
             conversation: conversation_id,
             agent: agent_id,
+            cwd: agent.cwd.clone(),
         };
 
         let mut to_abort = Vec::new();
+        let mut resume_for_new = resume_session;
         let (commands, receiver) = {
             let mut guard = lock(&self.inner.state);
             let state = &mut *guard;
@@ -147,11 +176,13 @@ impl Sessions {
                 let touch = state.next_touch();
                 let (commands, commands_rx) = mpsc::channel(state.config.command_capacity);
                 let (events_tx, events_rx) = mpsc::channel(state.config.event_capacity);
+                let resume = resume_for_new.take();
                 let actor = session_actor(
                     self.inner.clone(),
                     session_id,
                     key.clone(),
                     agent.clone(),
+                    resume,
                     commands_rx,
                     events_tx,
                     events_rx,
@@ -215,6 +246,133 @@ impl Sessions {
                 .fail_run(&id, "agent session ended before accepting the prompt");
         }
         Ok(receiver)
+    }
+
+    /// Closes agent sessions whose working directory is about to change or be removed.
+    pub fn close_conversation(&self, home_id: &str, conversation_id: &str) -> usize {
+        let mut state = lock(&self.inner.state);
+        let keys: Vec<SessionKey> = state
+            .sessions
+            .keys()
+            .filter(|key| key.home == home_id && key.conversation == conversation_id)
+            .cloned()
+            .collect();
+        let mut closed = 0;
+        for key in keys {
+            if let Some(entry) = state.sessions.remove(&key) {
+                if let Some(run_id) = &entry.active_run {
+                    state.fail_run(run_id, "workspace changed; start a new turn".to_string());
+                }
+                entry.abort.abort();
+                closed += 1;
+            }
+        }
+        closed
+    }
+
+    /// Snapshots of still-running runs for a Home, optionally filtered by conversation.
+    pub fn active_runs(
+        &self,
+        home_id: &str,
+        conversation_id: Option<&str>,
+    ) -> Vec<super::ActiveRunSnapshot> {
+        let state = lock(&self.inner.state);
+        let mut active = Vec::new();
+        for (id, run) in &state.runs {
+            if run.terminal
+                || run.key.home != home_id
+                || conversation_id.is_some_and(|want| run.key.conversation != want)
+            {
+                continue;
+            }
+            let mut text = String::new();
+            let mut tools: Vec<Value> = Vec::new();
+            let mut plan: Option<Vec<Value>> = None;
+            let mut permissions: Vec<Value> = Vec::new();
+            for record in &run.records {
+                match record.value.get("type").and_then(Value::as_str) {
+                    Some("delta") => {
+                        text.push_str(
+                            record
+                                .value
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .unwrap_or(""),
+                        );
+                        permissions.clear();
+                    }
+                    Some("tool") => {
+                        let call_id = record
+                            .value
+                            .get("callId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let mut next = record.value.clone();
+                        if let Some(object) = next.as_object_mut() {
+                            object.remove("type");
+                            object.remove("id");
+                            object.remove("seq");
+                        }
+                        if let Some(existing) = tools.iter_mut().find(|tool| {
+                            tool.get("callId").and_then(Value::as_str) == Some(call_id)
+                        }) {
+                            if let (Some(target), Some(update)) =
+                                (existing.as_object_mut(), next.as_object())
+                            {
+                                for (key, value) in update {
+                                    if !value.is_null() {
+                                        target.insert(key.clone(), value.clone());
+                                    }
+                                }
+                            }
+                        } else {
+                            tools.push(next);
+                        }
+                        permissions.clear();
+                    }
+                    Some("plan") => {
+                        plan = Some(
+                            record
+                                .value
+                                .get("entries")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default(),
+                        );
+                        permissions.clear();
+                    }
+                    Some("permission") => {
+                        let request_id = record
+                            .value
+                            .get("requestId")
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        permissions.retain(|item| item.get("requestId") != Some(&request_id));
+                        let mut next = record.value.clone();
+                        if let Some(object) = next.as_object_mut() {
+                            object.remove("type");
+                            object.remove("id");
+                            object.remove("seq");
+                        }
+                        permissions.push(next);
+                    }
+                    _ => {}
+                }
+            }
+            active.push(super::ActiveRunSnapshot {
+                id: id.clone(),
+                home_id: run.key.home.clone(),
+                conversation_id: run.key.conversation.clone(),
+                agent_id: run.key.agent.clone(),
+                seq: run.next_seq.saturating_sub(1),
+                text,
+                tools,
+                plan,
+                permissions,
+            });
+        }
+        active.sort_by(|a, b| a.id.cmp(&b.id));
+        active
     }
 
     /// Ask the run `id` to stop. Cancelling an already finished run is a

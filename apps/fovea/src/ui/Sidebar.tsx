@@ -19,6 +19,7 @@ export interface SidebarProps {
   onOpenPalette: () => void;
   onOpenShortcuts: () => void;
   onOpenInstruction: (instructionId: string) => void;
+  onOpenWorkbench: () => void;
   onNavigate?: () => void;
 }
 
@@ -240,7 +241,21 @@ export function Sidebar(props: SidebarProps) {
           </Press>
         }
       >
-        <Appearance store={store} onClose={() => settingsOpen.set(false)} />
+        <View class="flex-col gap-[10px]">
+          <Appearance store={store} onClose={() => settingsOpen.set(false)} />
+          <Press
+            testID="open-workbench"
+            onPress={() => {
+              settingsOpen.set(false);
+              props.onOpenWorkbench();
+            }}
+            label="工作区与 Agent 设置"
+            class="h-[32px] px-[8px] justify-start gap-[7px] border border-rule-soft rounded-(--radius-control) bg-surface"
+          >
+            <Glyph mark="⚙" />
+            <Text class="flex-1 text-(--size-label) text-ink">工作区与 Agent</Text>
+          </Press>
+        </View>
       </Popover>
     </View>
   );

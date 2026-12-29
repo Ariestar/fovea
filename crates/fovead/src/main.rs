@@ -8,15 +8,16 @@ mod config;
 mod dispatch;
 mod prompt;
 mod sessions;
+mod target;
 mod terminal;
 mod workspace;
 
 use std::ffi::OsString;
 use std::fs;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
-use config::Config;
+use config::{Config, seed_agents};
 use dispatch::State;
 use fovea_store::Store;
 use fovead::{
@@ -47,13 +48,28 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     config.validate_token()?;
-    let store = Store::open(&config.data_dir)?;
+    let mut store = Store::open(&config.data_dir)?;
     config.validate_agents(&store)?;
+    seed_agents(&mut store, &config.agents)?;
     let scheduler = fovea_scheduler::Scheduler::open(config.data_dir.join("scheduler.db"))?;
     let db = Arc::new(Mutex::new(State { store, scheduler }));
-    let sessions = Sessions::default();
+    let sessions = Sessions::with_session_sink({
+        let db = db.clone();
+        Arc::new(move |scope, session_id| {
+            let state = db.lock().unwrap_or_else(PoisonError::into_inner);
+            let cwd = scope.cwd.to_string_lossy();
+            if let Err(error) = state.store.save_agent_session(
+                &scope.home,
+                &scope.conversation,
+                &scope.agent,
+                &cwd,
+                &session_id,
+            ) {
+                eprintln!("Failed to persist ACP session: {error:#}");
+            }
+        })
+    });
     let terminals = terminal::Terminals::default();
-    let agents = Arc::new(config.agents);
     let listener =
         TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, config.port.unwrap_or(47831))).await?;
     let address = listener.local_addr()?;
@@ -64,17 +80,11 @@ async fn main() -> Result<()> {
         while let Some(Incoming { request, reply }) = rx.recv().await {
             // A slow or wedged session must not block unrelated requests (for
             // example Cancel or a second conversation's prompt).
-            let (db, sessions, terminals, agents) = (
-                db.clone(),
-                sessions.clone(),
-                terminals.clone(),
-                agents.clone(),
-            );
+            let (db, sessions, terminals) = (db.clone(), sessions.clone(), terminals.clone());
             tokio::spawn(async move {
                 let id = request.id().to_owned();
                 if let Err(e) =
-                    dispatch::dispatch(&db, &sessions, &terminals, agents.as_ref(), request, &reply)
-                        .await
+                    dispatch::dispatch(&db, &sessions, &terminals, request, &reply).await
                 {
                     eprintln!("Request failed: {e:#}");
                     dispatch::deliver(&reply, error(&id, &e.to_string()));

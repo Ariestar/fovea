@@ -4,7 +4,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use common::{TempDir, snapshot_tree};
-use fovea_store::{Home, Line, MergeRecord, Message, MessageRole, Store, StoreError};
+use fovea_store::{
+    AgentProfile, ConversationScope, Home, Line, MergeRecord, Message, MessageRole, Project,
+    RunRecord, Store, StoreError,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -19,6 +22,14 @@ struct TestPayload {
     lines: Vec<Line>,
     messages: Vec<Message>,
     merges: Vec<MergeRecord>,
+    #[serde(default)]
+    projects: Vec<Project>,
+    #[serde(default)]
+    agents: Vec<AgentProfile>,
+    #[serde(default)]
+    scopes: Vec<ConversationScope>,
+    #[serde(default)]
+    runs: Vec<RunRecord>,
 }
 
 impl TestPayload {
@@ -257,7 +268,7 @@ fn export_import_roundtrip_preserves_ids_content_forks_and_sources() {
     assert!(!bundle_text.contains("only in home one"));
     let bundle_value: serde_json::Value = serde_json::from_slice(&bundle_before).unwrap();
     assert_eq!(bundle_value["format"], "fovea.home.bundle");
-    assert_eq!(bundle_value["format_version"], 2);
+    assert_eq!(bundle_value["format_version"], 3);
     assert_eq!(bundle_value["checksum"]["algorithm"], "sha256");
     assert_eq!(bundle_value["payload"]["home"]["id"], work.id.as_str());
     let lines_json = bundle_value["payload"]["lines"].as_array().unwrap();
@@ -709,7 +720,7 @@ fn corrupt_and_incompatible_inputs_are_rejected_without_side_effects() {
     );
 
     let mut changed = value.clone();
-    changed["format_version"] = 3.into();
+    changed["format_version"] = 4.into();
     changed["future_field"] = "from the future".into();
     reject_bundle(
         &tmp,
@@ -1107,7 +1118,7 @@ fn legacy_v1_bundles_import_without_merges() {
     assert_eq!(exported.merges, 0);
     let exported_value: serde_json::Value =
         serde_json::from_slice(&fs::read(&exported_path).unwrap()).unwrap();
-    assert_eq!(exported_value["format_version"], 2);
+    assert_eq!(exported_value["format_version"], 3);
     assert_eq!(exported_value["payload"]["merges"], serde_json::json!([]));
 
     // A version 1 envelope cannot smuggle merge data through an unknown payload field.

@@ -53,6 +53,8 @@ pub enum Request {
         text: String,
         #[serde(default, deserialize_with = "deserialize_optional_permission_mode")]
         permission_mode: Option<PermissionMode>,
+        #[serde(default)]
+        model: Option<String>,
     },
     Cancel {
         id: String,

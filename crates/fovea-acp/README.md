@@ -88,7 +88,10 @@ The bridge performs:
 
 1. `initialize` with protocol version `1`, no client filesystem or terminal
    capabilities, and client info for `fovea-acp`.
-2. `session/new` with the requested `cwd` and no MCP servers.
+2. `session/load` for a stored session id when the agent advertises
+   `agentCapabilities.loadSession`, falling back to `session/new` with the
+   requested `cwd` and no MCP servers; the created/loaded session id is reported
+   through the optional `SessionNotice` callback.
 3. `session/prompt` for each `Command::Prompt`, with a single text content block.
 4. `session/cancel` for `Command::Cancel` and prompt timeouts.
 5. Streams `session/update` notifications for the active prompt:
@@ -207,8 +210,13 @@ and may echo prompt contents. Failures are surfaced through the returned
 - Closing the command channel aborts work instead of draining it. A prompt sent
   just before the last sender is dropped can be cancelled as soon as the close
   is observed.
-- No client filesystem, terminal, MCP, authentication, or session-load support.
-  Agents that require them must fail or degrade on their own.
+- No client filesystem, terminal, MCP, or authentication support. Agents that
+  require them must fail or degrade on their own.
+- `session/load` is supported only when the agent advertises `loadSession`;
+  otherwise a fresh session is opened (session history is not replayed).
+- Permission previews carry tool kind, bounded details, unified diffs built
+  from ACP `diff` content items, and locations; other content block types are
+  still flattened or ignored.
 - Prompt text and `agent_message_chunk` text content only. Images, audio,
   embedded resources, and thought chunks are ignored. Tool details are a
   bounded summary, not a lossless transcript of diffs or raw payloads.

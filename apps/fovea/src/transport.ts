@@ -90,6 +90,10 @@ export type AgentEvent =
       seq?: number;
       requestId: string;
       title: string;
+      kind?: string;
+      details?: string;
+      diffs?: { path: string; patch: string }[];
+      locations?: { path: string; line?: number }[];
       options: PermissionOption[];
     }
   | { type: "done"; id: string; seq: number }

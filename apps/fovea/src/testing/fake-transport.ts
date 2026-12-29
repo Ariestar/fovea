@@ -35,6 +35,28 @@ interface FixtureAgent {
   model?: string;
   permissionMode?: "ask" | "full_access";
   workspace?: { name: string; path: string };
+  projectId?: string | null;
+  executable?: string;
+  args?: string[];
+  createdAt?: string;
+}
+
+interface FixtureProject {
+  id: string;
+  name: string;
+  path: string;
+  createdAt?: string;
+  homeId?: string;
+}
+
+interface FixtureScope {
+  lineId: string;
+  projectId: string | null;
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  agentId: string | null;
+  model: string | null;
+  permissionMode: "ask" | "full_access" | null;
 }
 
 interface ActivePrompt {
@@ -168,6 +190,40 @@ export class FakeTransport implements TransportLike {
   private readonly instructions = new Map<string, FixtureInstruction[]>();
   private readonly mergesByHome = new Map<string, FixtureMerge[]>();
   private readonly terminals = new Map<string, { homeId: string; agentId: string }>();
+  private readonly projects: FixtureProject[] = [
+    { id: "project_demo", name: "fovea-demo", path: "/workspace/fovea-demo", homeId: "home_studio" },
+    { id: "project_docs", name: "docs-site", path: "/workspace/docs-site", homeId: "home_studio" },
+  ];
+  private readonly activeRuns = new Map<string, unknown[]>();
+  private readonly persistedRuns: Record<string, unknown[]> = {
+    line_attention: [
+      {
+        id: "run-history-1",
+        conversationId: "line_attention",
+        userMessageId: "msg_a1",
+        assistantMessageId: "msg_a2",
+        agentId: "agent_claude",
+        model: "claude-sonnet-5-6",
+        permissionMode: "ask",
+        status: "completed",
+        error: null,
+        text: "",
+        tools: [
+          {
+            callId: "hist-tool-1",
+            title: "Run tests",
+            kind: "execute",
+            status: "completed",
+            details: "cargo test",
+          },
+        ],
+        plan: [{ content: "Inspect repo", priority: "high", status: "completed" }],
+        createdAt: "2026-12-03T09:01:00Z",
+        updatedAt: "2026-12-03T09:02:00Z",
+      },
+    ],
+  };
+  private readonly scopes = new Map<string, FixtureScope>();
   private readonly workspaceFiles = new Map<string, string>([
     ["README.md", "# Fovea\n\n演示工作区的 README。\n"],
     ["src/main.ts", "export const focus = 'fovea';\n"],
@@ -187,6 +243,9 @@ export class FakeTransport implements TransportLike {
         homeId: "home_studio",
         model: "claude-sonnet-5-6",
         permissionMode: "ask",
+        projectId: "project_demo",
+        executable: "/usr/local/bin/claude-agent",
+        args: ["--acp"],
         workspace: { name: "fovea-demo", path: "/workspace/fovea-demo" },
       },
       {
@@ -195,6 +254,9 @@ export class FakeTransport implements TransportLike {
         homeId: "home_studio",
         model: "gpt-5.2-codex",
         permissionMode: "full_access",
+        projectId: "project_demo",
+        executable: "/usr/local/bin/codex-agent",
+        args: ["--acp"],
         workspace: { name: "fovea-demo", path: "/workspace/fovea-demo" },
       },
       {
@@ -291,6 +353,7 @@ export class FakeTransport implements TransportLike {
 
   send(request: OutboundRequest): void {
     if (this.closed) return;
+    if ((request as { type: string }).type === "resume") return;
     if (request.type === "rpc") {
       this.handleRpc(request);
       return;
@@ -321,6 +384,11 @@ export class FakeTransport implements TransportLike {
     this.active.clear();
     this.terminals.clear();
     this.listeners.clear();
+  }
+
+  /** Test hook: exposes a daemon-style active run snapshot for `runs.active`. */
+  setActiveRuns(homeId: string, conversationId: string, runs: unknown[]): void {
+    this.activeRuns.set(`${homeId}:${conversationId}`, runs);
   }
 
   private emit(event: AgentEvent): void {
@@ -382,10 +450,170 @@ export class FakeTransport implements TransportLike {
         return this.agents
           .filter((agent) => !homeId || agent.homeId === homeId)
           .map((agent) => ({ ...agent }));
+      case "projects.list":
+        this.requireHome(homeId);
+        return this.projects
+          .filter((project) => (project.homeId ?? "home_studio") === homeId)
+          .map((project) => ({ ...project }));
+      case "projects.create": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "name", "path"], "projects.create");
+        const name = String(params.name ?? "").trim();
+        const path = String(params.path ?? "").trim();
+        if (!name || !path) throw new Error("project name and path are required");
+        if (!path.startsWith("/")) throw new Error("project path must be absolute");
+        if (this.projects.some((project) => project.path === path)) {
+          throw new Error("a project already exists at this path");
+        }
+        const project = { id: this.id("project"), name, path, homeId };
+        this.projects.push(project);
+        return { ...project };
+      }
+      case "projects.delete": {
+        this.requireHome(homeId);
+        const projectId = String(params.projectId ?? "");
+        const index = this.projects.findIndex((project) => project.id === projectId);
+        if (index < 0) throw new Error("project not found");
+        if (this.agents.some((agent) => agent.projectId === projectId)) {
+          throw new Error("project is still used by an agent");
+        }
+        this.projects.splice(index, 1);
+        return null;
+      }
+      case "agents.create":
+      case "agents.update": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "name", "executable", "args", "projectId", "model", "permissionMode"],
+          method,
+        );
+        const name = String(params.name ?? "").trim();
+        const executable = String(params.executable ?? "").trim();
+        if (!name || !executable || !executable.startsWith("/")) {
+          throw new Error("agent name and absolute executable are required");
+        }
+        const args = Array.isArray(params.args)
+          ? params.args.filter((item): item is string => typeof item === "string")
+          : [];
+        const projectId = typeof params.projectId === "string" ? params.projectId : null;
+        if (projectId && !this.projects.some((project) => project.id === projectId)) {
+          throw new Error("project not found");
+        }
+        const mode = params.permissionMode === "full_access" ? "full_access" : "ask";
+        const model = typeof params.model === "string" && params.model.trim() ? params.model.trim() : undefined;
+        if (method === "agents.update") {
+          const index = this.agents.findIndex((agent) => agent.id === params.agentId && agent.homeId === homeId);
+          if (index < 0) throw new Error("agent not found");
+          this.agents[index] = {
+            ...this.agents[index],
+            name,
+            executable,
+            args,
+            projectId,
+            ...(model ? { model } : { model: undefined }),
+            permissionMode: mode,
+          };
+          return { ...this.agents[index] };
+        }
+        const project = projectId ? this.projects.find((item) => item.id === projectId) : null;
+        const agent: FixtureAgent = {
+          id: this.id("agent"),
+          name,
+          homeId,
+          executable,
+          args,
+          projectId,
+          ...(model ? { model } : {}),
+          permissionMode: mode,
+          ...(project ? { workspace: { name: project.name, path: project.path } } : {}),
+        };
+        this.agents.push(agent);
+        return { ...agent };
+      }
+      case "agents.delete": {
+        this.requireHome(homeId);
+        const index = this.agents.findIndex((agent) => agent.id === params.agentId && agent.homeId === homeId);
+        if (index < 0) throw new Error("agent not found");
+        this.agents.splice(index, 1);
+        return null;
+      }
       case "conversations.list":
         return this.lines
           .filter((line) => this.homeOfLine(line.id) === homeId)
-          .map((line) => ({ ...line }));
+          .map((line) => this.withScope(line));
+      case "conversations.bindProject": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "conversationId", "projectId", "isolate"],
+          "conversations.bindProject",
+        );
+        const line = this.line(String(params.conversationId ?? ""));
+        if (!line || this.homeOfLine(line.id) !== homeId) throw new Error("line not found");
+        const projectId = typeof params.projectId === "string" ? params.projectId : null;
+        const project = projectId ? this.projects.find((item) => item.id === projectId) : null;
+        if (projectId && !project) throw new Error("project not found");
+        const isolate = params.isolate === true;
+        if (isolate && !project) throw new Error("isolate requires a project");
+        const current = this.scopeOf(line.id);
+        const next: FixtureScope = {
+          ...current,
+          projectId,
+          worktreePath: isolate ? `/workspace/worktrees/${line.id}` : null,
+          worktreeBranch: isolate ? `fovea/${line.id}` : null,
+        };
+        this.scopes.set(line.id, next);
+        return { ...next };
+      }
+      case "conversations.bindAgent": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "conversationId", "agentId", "model", "permissionMode"],
+          "conversations.bindAgent",
+        );
+        const line = this.line(String(params.conversationId ?? ""));
+        if (!line || this.homeOfLine(line.id) !== homeId) throw new Error("line not found");
+        const next = { ...this.scopeOf(line.id) };
+        if ("agentId" in params) {
+          const agentId = typeof params.agentId === "string" ? params.agentId : null;
+          if (agentId && !this.agents.some((agent) => agent.id === agentId && agent.homeId === homeId)) {
+            throw new Error("agent not found");
+          }
+          next.agentId = agentId;
+        }
+        if ("model" in params) {
+          next.model = typeof params.model === "string" && params.model.trim() ? params.model.trim() : null;
+        }
+        if ("permissionMode" in params) {
+          const mode = params.permissionMode;
+          if (mode !== null && mode !== "ask" && mode !== "full_access") {
+            throw new Error("invalid permissionMode");
+          }
+          next.permissionMode = mode;
+        }
+        this.scopes.set(line.id, next);
+        return { ...next };
+      }
+      case "worktrees.remove": {
+        this.requireHome(homeId);
+        const line = this.line(String(params.conversationId ?? ""));
+        if (!line || this.homeOfLine(line.id) !== homeId) throw new Error("line not found");
+        const next = { ...this.scopeOf(line.id), worktreePath: null, worktreeBranch: null };
+        this.scopes.set(line.id, next);
+        return { ...next };
+      }
+      case "runs.list": {
+        this.requireHome(homeId);
+        const conversationId = String(params.conversationId ?? "");
+        return (this.persistedRuns[conversationId] ?? []).map((run) => JSON.parse(JSON.stringify(run)) as unknown);
+      }
+      case "runs.active": {
+        this.requireHome(homeId);
+        const conversationId = String(params.conversationId ?? "");
+        return JSON.parse(JSON.stringify(this.activeRuns.get(`${homeId}:${conversationId}`) ?? [])) as unknown[];
+      }
       case "conversations.create": {
         const title = String(params.title ?? "新分支");
         if (!this.homes.some((home) => home.id === homeId)) throw new Error("home not found");
@@ -415,7 +643,8 @@ export class FakeTransport implements TransportLike {
         this.lines.push(line);
         this.messages.set(line.id, []);
         this.lineHomes.set(line.id, homeId);
-        return { ...line };
+        this.scopes.set(line.id, this.scopeOf(line.id));
+        return this.withScope(line);
       }
       case "messages.list": {
         const conversationId = String(params.conversationId ?? "");
@@ -677,7 +906,7 @@ export class FakeTransport implements TransportLike {
       }
       case "workspace.files": {
         this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId", "path"], "workspace.files");
+        this.rejectUnknownFields(params, ["homeId", "agentId", "path", "conversationId", "projectId"], "workspace.files");
         const path = typeof params.path === "string" ? params.path : "";
         if (path === "src") {
           return {
@@ -703,7 +932,7 @@ export class FakeTransport implements TransportLike {
       }
       case "workspace.read": {
         this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId", "path"], "workspace.read");
+        this.rejectUnknownFields(params, ["homeId", "agentId", "path", "conversationId", "projectId"], "workspace.read");
         const path = String(params.path ?? "");
         const text = this.workspaceFiles.get(path);
         if (text === undefined) throw new Error(`file not found: ${path}`);
@@ -713,7 +942,7 @@ export class FakeTransport implements TransportLike {
         this.requireHome(homeId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "path", "text", "baseRevision"],
+          ["homeId", "agentId", "path", "text", "baseRevision", "conversationId", "projectId"],
           "workspace.write",
         );
         const path = String(params.path ?? "");
@@ -728,7 +957,7 @@ export class FakeTransport implements TransportLike {
       }
       case "git.status": {
         this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId"], "git.status");
+        this.rejectUnknownFields(params, ["homeId", "agentId", "conversationId", "projectId"], "git.status");
         return {
           isGit: true,
           branch: "feat/attention-shell",
@@ -739,7 +968,7 @@ export class FakeTransport implements TransportLike {
       }
       case "git.diff": {
         this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId", "path"], "git.diff");
+        this.rejectUnknownFields(params, ["homeId", "agentId", "path", "conversationId", "projectId"], "git.diff");
         const path = typeof params.path === "string" ? params.path : null;
         return {
           path,
@@ -751,7 +980,7 @@ export class FakeTransport implements TransportLike {
         this.requireHome(homeId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "terminalId", "cols", "rows"],
+          ["homeId", "agentId", "terminalId", "cols", "rows", "conversationId", "projectId"],
           "terminal.start",
         );
         const terminalId = params.terminalId;
@@ -771,6 +1000,15 @@ export class FakeTransport implements TransportLike {
         this.terminals.set(terminalId, { homeId, agentId: agent.id });
         this.emit({ type: "terminal", id: terminalId, data: "fovea fake shell\r\n" });
         return { id: terminalId };
+      }
+      case "terminal.attach": {
+        this.rejectUnknownFields(params, ["homeId", "agentId", "id"], "terminal.attach");
+        const id = String(params.id ?? "");
+        const terminal = this.terminals.get(id);
+        if (!terminal || terminal.homeId !== homeId || terminal.agentId !== params.agentId) {
+          throw new Error("terminal not found");
+        }
+        return { id, data: "fovea fake shell\r\n", start: 0, end: 18 };
       }
       case "terminal.write": {
         this.rejectUnknownFields(
@@ -811,6 +1049,24 @@ export class FakeTransport implements TransportLike {
     }
   }
 
+  private scopeOf(lineId: string): FixtureScope {
+    return (
+      this.scopes.get(lineId) ?? {
+        lineId,
+        projectId: null,
+        worktreePath: null,
+        worktreeBranch: null,
+        agentId: null,
+        model: null,
+        permissionMode: null,
+      }
+    );
+  }
+
+  private withScope(line: FixtureLine): Record<string, unknown> {
+    return { ...line, ...this.scopeOf(line.id) };
+  }
+
   private readonly lineHomes = new Map<string, string>([
     ["line_attention", "home_studio"],
     ["line_dark", "home_studio"],
@@ -840,12 +1096,12 @@ export class FakeTransport implements TransportLike {
       this.emit({ type: "error", id: request.id, message: "agent not configured for this Home" });
       return;
     }
-    if (agent.permissionMode && request.permissionMode !== agent.permissionMode) {
-      this.emit({
-        type: "error",
-        id: request.id,
-        message: "prompt is missing the selected agent's permissionMode",
-      });
+    if (
+      request.permissionMode !== undefined &&
+      request.permissionMode !== "ask" &&
+      request.permissionMode !== "full_access"
+    ) {
+      this.emit({ type: "error", id: request.id, message: "invalid permissionMode" });
       return;
     }
     for (const prompt of this.active.values()) {
@@ -885,6 +1141,16 @@ export class FakeTransport implements TransportLike {
             id: request.id,
             requestId,
             title: "允许运行本地验证命令？",
+            kind: "execute",
+            details: "cargo test --workspace",
+            diffs: [
+              {
+                path: "src/main.ts",
+                patch:
+                  "--- a/src/main.ts\n+++ b/src/main.ts\n@@ -1 +1 @@\n-export const focus = 'old';\n+export const focus = 'fovea';\n",
+              },
+            ],
+            locations: [{ path: "src/main.ts", line: 1 }],
             options: [
               { optionId: "allow_once", name: "允许一次", kind: "allow_once" },
               { optionId: "allow_always", name: "始终允许", kind: "allow_always" },

@@ -34,7 +34,7 @@ cargo run --locked -p fovead -- fovead.json
 
 In another terminal, run `nsh run apps/fovea` (or `bun run dev`, which runs the same command). This is the only supported way to start the client: it opens offline, and the client never reads `FOVEA_LOCAL_*` or any other injected token from the environment. Connect to `ws://127.0.0.1:47831/ws` through the in-app Connect panel using the token from your local config. The token grants access to the daemon's Homes; keep it private. This starts with no agents configured.
 
-To enable execution, configure a trusted [ACP agent](crates/fovea-acp/README.md) in `agents`, keyed by an ID you choose. Each entry needs `name`, `homeId`, an absolute `executable`, optional `args`, and an absolute `cwd`. Restart the daemon after changing the configuration. The working directory is **not a sandbox**. Agents run with the daemon user's operating-system privileges.
+You can configure execution directly in the app: open 设置 →「工作区与 Agent」to add project folders and trusted [ACP agents](crates/fovea-acp/README.md) (executable, arguments, model, permission mode) for the current Home. The optional `agents` map in `fovead.json` only seeds profiles into each Home once on first start (each entry needs `name`, `homeId`, an absolute `executable`, optional `args`, an absolute `cwd`, and optional `model`/`permissionMode`); after seeding, profiles and projects are managed in the app without restarting the daemon. The working directory is **not a sandbox**. Agents run with the daemon user's operating-system privileges.
 
 ## Checks
 

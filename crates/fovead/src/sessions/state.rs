@@ -11,7 +11,7 @@ use tokio::task::AbortHandle;
 
 use super::actor::Runner;
 use super::events;
-use super::{Agent, Config, lock};
+use super::{Agent, Config, SessionSink, lock};
 
 /// Per-record bookkeeping allowance used for the replay byte budget.
 const REPLAY_EVENT_OVERHEAD_BYTES: usize = 24;
@@ -19,6 +19,7 @@ const REPLAY_EVENT_OVERHEAD_BYTES: usize = 24;
 pub(super) struct Inner {
     pub(super) runner: Runner,
     pub(super) state: Mutex<State>,
+    pub(super) session_sink: Option<SessionSink>,
 }
 
 impl Inner {
@@ -225,4 +226,5 @@ pub(super) struct SessionKey {
     pub(super) home: String,
     pub(super) conversation: String,
     pub(super) agent: String,
+    pub(super) cwd: std::path::PathBuf,
 }

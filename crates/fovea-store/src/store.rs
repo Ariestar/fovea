@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::bundle::{BundlePayload, decode_bundle, encode_bundle, validate_payload};
 use crate::error::StoreError;
+use crate::execution::{read_all_agents, read_all_projects, read_all_runs, read_all_scopes};
 use crate::model::{
     Home, Line, MergeRecord, Message, MessageRole, new_home_id, new_line_id, new_merge_id,
     new_message_id, now_rfc3339, validate_home_id, validate_home_name, validate_line_title,
@@ -21,7 +22,8 @@ const CATALOG_FILE: &str = "catalog.json";
 const CATALOG_VERSION: u32 = 1;
 const HOMES_DIR: &str = "homes";
 const HOME_DB_FILE: &str = "home.db";
-const HOME_SCHEMA_VERSION: i64 = 2;
+const HOME_SCHEMA_VERSION: i64 = 3;
+const PREVIOUS_SCHEMA_VERSION: i64 = 2;
 const LEGACY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_HOME_NAME: &str = "Home";
 /// Reserved file inside a Home directory for local credentials.
@@ -71,6 +73,62 @@ CREATE TABLE IF NOT EXISTS merges (
 );
 CREATE INDEX IF NOT EXISTS idx_merges_source ON merges(source_line_id);
 CREATE INDEX IF NOT EXISTS idx_merges_target ON merges(target_line_id);
+";
+
+/// Schema objects introduced by Home schema version 3: projects, agent profiles,
+/// per-conversation execution scope, persisted ACP session ids, and run history.
+const EXECUTION_SCHEMA_SQL: &str = "
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agents (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    executable TEXT NOT NULL,
+    args TEXT NOT NULL,
+    project_id TEXT REFERENCES projects(id),
+    model TEXT,
+    permission_mode TEXT NOT NULL DEFAULT 'ask' CHECK (permission_mode IN ('ask', 'full_access')),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agents_project ON agents(project_id);
+CREATE TABLE IF NOT EXISTS conversation_scopes (
+    line_id TEXT PRIMARY KEY REFERENCES lines(id) ON DELETE CASCADE,
+    project_id TEXT REFERENCES projects(id),
+    worktree_path TEXT,
+    worktree_branch TEXT,
+    agent_id TEXT,
+    model TEXT,
+    permission_mode TEXT CHECK (permission_mode IN ('ask', 'full_access') OR permission_mode IS NULL)
+);
+CREATE TABLE IF NOT EXISTS agent_sessions (
+    conversation_id TEXT NOT NULL REFERENCES lines(id) ON DELETE CASCADE,
+    agent_id TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, agent_id, cwd)
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    line_id TEXT NOT NULL REFERENCES lines(id) ON DELETE CASCADE,
+    user_message_id TEXT NOT NULL,
+    assistant_message_id TEXT,
+    agent_id TEXT NOT NULL,
+    model TEXT,
+    permission_mode TEXT NOT NULL CHECK (permission_mode IN ('ask', 'full_access')),
+    status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'cancelled', 'interrupted')),
+    error TEXT,
+    text TEXT NOT NULL DEFAULT '',
+    tools TEXT NOT NULL DEFAULT '[]',
+    plan TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_runs_line_created ON runs(line_id, created_at);
 ";
 
 /// Result of a successful offline Home export.
@@ -142,9 +200,11 @@ impl Store {
             None => initialize_first_home(&data_root)?,
         };
         let store = Self { data_root, catalog };
-        // Opening validates each Home database and upgrades legacy schema versions in place.
+        // Opening validates each Home database, upgrades legacy schema versions in
+        // place, and marks runs left active by a previous daemon as interrupted.
         for home in &store.catalog.homes {
-            store.open_home_conn(&home.id)?;
+            let conn = store.open_home_conn(&home.id)?;
+            Store::interrupt_running_runs(&conn)?;
         }
         Ok(store)
     }
@@ -457,6 +517,10 @@ impl Store {
             lines,
             messages,
             merges,
+            projects: read_all_projects(&conn)?,
+            agents: read_all_agents(&conn)?,
+            scopes: read_all_scopes(&conn)?,
+            runs: read_all_runs(&conn)?,
         };
         validate_payload(&payload).map_err(|reason| StoreError::CorruptHome {
             home_id: home_id.to_string(),
@@ -504,7 +568,7 @@ impl Store {
         Ok(self.home_dir(home_id)?.join(CREDENTIALS_FILE_NAME))
     }
 
-    fn open_home_conn(&self, home_id: &str) -> Result<Connection, StoreError> {
+    pub(crate) fn open_home_conn(&self, home_id: &str) -> Result<Connection, StoreError> {
         let home = self.get_home(home_id)?;
         let db_path = home_db_path(&self.data_root, home_id);
         if !db_path.is_file() {
@@ -517,7 +581,11 @@ impl Store {
         configure_conn(&conn)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         match version {
-            LEGACY_SCHEMA_VERSION => migrate_v1_to_v2(&mut conn, home_id)?,
+            LEGACY_SCHEMA_VERSION => {
+                migrate_v1_to_v2(&mut conn, home_id)?;
+                migrate_v2_to_v3(&mut conn, home_id)?;
+            }
+            PREVIOUS_SCHEMA_VERSION => migrate_v2_to_v3(&mut conn, home_id)?,
             HOME_SCHEMA_VERSION => {}
             other => {
                 return Err(StoreError::CorruptHome {
@@ -637,6 +705,10 @@ fn empty_payload(home: Home) -> BundlePayload {
         lines: Vec::new(),
         messages: Vec::new(),
         merges: Vec::new(),
+        projects: Vec::new(),
+        agents: Vec::new(),
+        scopes: Vec::new(),
+        runs: Vec::new(),
     }
 }
 
@@ -808,6 +880,72 @@ fn write_home_db(dir: &Path, payload: &BundlePayload) -> Result<(), StoreError> 
                 merge.created_at
             ])?;
         }
+        let mut insert_project = tx
+            .prepare("INSERT INTO projects (id, name, path, created_at) VALUES (?1, ?2, ?3, ?4)")?;
+        for project in &payload.projects {
+            insert_project.execute(params![
+                project.id,
+                project.name,
+                project.path,
+                project.created_at
+            ])?;
+        }
+        let mut insert_agent = tx.prepare(
+            "INSERT INTO agents (id, name, executable, args, project_id, model, permission_mode, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?;
+        for agent in &payload.agents {
+            let args_json = serde_json::to_string(&agent.args)
+                .map_err(|e| StoreError::InvalidInput(format!("agent args: {e}")))?;
+            insert_agent.execute(params![
+                agent.id,
+                agent.name,
+                agent.executable,
+                args_json,
+                agent.project_id,
+                agent.model,
+                agent.permission_mode,
+                agent.created_at
+            ])?;
+        }
+        let mut insert_scope = tx.prepare(
+            "INSERT INTO conversation_scopes
+             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for scope in &payload.scopes {
+            insert_scope.execute(params![
+                scope.line_id,
+                scope.project_id,
+                scope.worktree_path,
+                scope.worktree_branch,
+                scope.agent_id,
+                scope.model,
+                scope.permission_mode
+            ])?;
+        }
+        let mut insert_run = tx.prepare(
+            "INSERT INTO runs (id, line_id, user_message_id, assistant_message_id, agent_id, model, permission_mode, status, error, text, tools, plan, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        )?;
+        for run in &payload.runs {
+            insert_run.execute(params![
+                run.id,
+                run.line_id,
+                run.user_message_id,
+                run.assistant_message_id,
+                run.agent_id,
+                run.model,
+                run.permission_mode,
+                run.status.as_str(),
+                run.error,
+                run.text,
+                run.tools,
+                run.plan,
+                run.created_at,
+                run.updated_at
+            ])?;
+        }
     }
     tx.commit()?;
     let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
@@ -884,6 +1022,7 @@ fn configure_conn(conn: &Connection) -> Result<(), StoreError> {
 fn install_latest_schema(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(BASE_SCHEMA_SQL)?;
     conn.execute_batch(MERGES_SCHEMA_SQL)?;
+    conn.execute_batch(EXECUTION_SCHEMA_SQL)?;
     mark_schema_current(conn)
 }
 
@@ -893,6 +1032,24 @@ fn install_latest_schema(conn: &Connection) -> Result<(), StoreError> {
 fn migrate_v1_to_v2(conn: &mut Connection, home_id: &str) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(MERGES_SCHEMA_SQL)?;
+    tx.execute_batch("PRAGMA user_version = 2;")?;
+    tx.commit()?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version != PREVIOUS_SCHEMA_VERSION {
+        return Err(StoreError::CorruptHome {
+            home_id: home_id.to_string(),
+            reason: format!(
+                "schema migration left database at version {version} (expected {PREVIOUS_SCHEMA_VERSION})"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Upgrades schema version 2 to version 3 by adding execution tables only.
+fn migrate_v2_to_v3(conn: &mut Connection, home_id: &str) -> Result<(), StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(EXECUTION_SCHEMA_SQL)?;
     mark_schema_current(&tx)?;
     tx.commit()?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;

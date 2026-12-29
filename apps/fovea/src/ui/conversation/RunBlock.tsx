@@ -1,7 +1,7 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { Dot, Press } from "../atoms";
 import { MessageBody } from "../MessageBody";
-import type { PlanEntry, Run, ToolCall } from "../../model";
+import type { PersistedRun, PlanEntry, Run, ToolCall } from "../../model";
 import type { FoveaStore } from "../../store";
 
 function planStatus(status?: string): { mark: string; className: string } {
@@ -169,6 +169,72 @@ export function RunBlock(props: {
         else={<Text class="text-(--size-body) leading-[1.7] text-ink">…</Text>}
       >
         <MessageBody text={() => run().text} streaming />
+      </If>
+    </View>
+  );
+}
+
+
+/** Plan and folded tool calls restored from a persisted run (shown above its reply). */
+export function PersistedRunMeta(props: { run: () => PersistedRun }) {
+  const expanded = signal<Record<string, boolean>>({});
+  const run = () => props.run();
+  return (
+    <If when={(run().plan?.length ?? 0) > 0 || run().tools.length > 0}>
+      <View testID={`persisted-run-meta-${run().id}`} class="mb-[6px] flex-col gap-[3px]">
+        <If when={(run().plan?.length ?? 0) > 0}>
+          <PlanCard plan={() => run().plan ?? []} />
+        </If>
+        <If when={run().tools.length > 0}>
+          <View class="flex-col gap-[2px]">
+            <Each of={run().tools} key={(tool) => tool.callId}>
+              {(tool) => (
+                <ToolRow
+                  tool={tool}
+                  expanded={() => Boolean(expanded()[`${run().id}:${tool().callId}`])}
+                  onToggle={() =>
+                    expanded.update((all) => ({
+                      ...all,
+                      [`${run().id}:${tool().callId}`]: !all[`${run().id}:${tool().callId}`],
+                    }))
+                  }
+                />
+              )}
+            </Each>
+          </View>
+        </If>
+      </View>
+    </If>
+  );
+}
+
+function persistedStatus(status: PersistedRun["status"]): { tone: "idle" | "run" | "error" | "ok"; label: string } {
+  if (status === "completed") return { tone: "ok", label: "已完成" };
+  if (status === "cancelled") return { tone: "idle", label: "已取消" };
+  if (status === "interrupted") return { tone: "error", label: "已中断" };
+  if (status === "running") return { tone: "run", label: "运行中" };
+  return { tone: "error", label: "失败" };
+}
+
+/** A persisted run without a stored assistant message (failed/cancelled/interrupted). */
+export function PersistedRunRow(props: { run: () => PersistedRun }) {
+  const run = () => props.run();
+  const status = () => persistedStatus(run().status);
+  return (
+    <View testID={`persisted-run-${run().id}`} class="flex-col py-[8px]">
+      <View class="flex-row items-center gap-[8px] mb-[4px]">
+        <Dot tone={status().tone} />
+        <Text class="text-(--size-caption) text-muted-foreground">{status().label}</Text>
+        <View class="flex-1" />
+      </View>
+      <PersistedRunMeta run={run} />
+      <If when={run().text.length > 0}>
+        <MessageBody text={() => run().text} />
+      </If>
+      <If when={run().error}>
+        <Text class="mt-[4px] text-(--size-label) text-danger leading-[1.5]">
+          {run().error ?? ""}
+        </Text>
       </If>
     </View>
   );

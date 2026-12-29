@@ -56,9 +56,23 @@ fn main() {
             if let Some(id) = find_id(&line) {
                 if scenario == "wrong_protocol" {
                     respond(id, "{\"protocolVersion\":2,\"agentCapabilities\":{}}");
+                } else if scenario == "resume" {
+                    respond(
+                        id,
+                        "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}",
+                    );
                 } else {
                     respond(id, "{\"protocolVersion\":1,\"agentCapabilities\":{}}");
                 }
+            }
+            continue;
+        }
+
+        if line.contains("\"method\":\"session/load\"") {
+            if let Some(id) = find_id(&line) {
+                let _ = fs::write(dir.join("loaded"), &line);
+                respond(id, "{\"sessionId\":\"mock-session\"}");
+                let _ = fs::write(dir.join("ready"), "ready");
             }
             continue;
         }
@@ -96,7 +110,7 @@ fn main() {
                     }
                     // The first prompt is held open until cancelled or EOF.
                 }
-                "basic" => {
+                "basic" | "resume" => {
                     chunk("chunk-1");
                     chunk("chunk-2");
                     finish_prompt(id, "end_turn");
@@ -266,8 +280,9 @@ fn send_permission_request(id: u64, include_reject: bool) {
     } else {
         "{\"optionId\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"}"
     };
+    let tool_call = r#"{"toolCallId":"call-1","title":"Write a file","kind":"edit","status":"pending","rawInput":{"path":"src/lib.rs"},"content":[{"type":"diff","path":"src/lib.rs","oldText":"let x = 1;\n","newText":"let x = 2;\n"}],"locations":[{"path":"src/lib.rs","line":12}]}"#;
     send_raw(&format!(
-        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"toolCall\":{{\"toolCallId\":\"call-1\",\"title\":\"Write a file\",\"kind\":\"edit\",\"status\":\"pending\"}},\"options\":[{options}]}}}}"
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"toolCall\":{tool_call},\"options\":[{options}]}}}}"
     ));
 }
 

@@ -53,12 +53,52 @@ impl Default for Sessions {
     }
 }
 
+/// Identity of a persisted ACP session: one per `(home, conversation, agent, cwd)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionScope {
+    pub home: String,
+    pub conversation: String,
+    pub agent: String,
+    pub cwd: PathBuf,
+}
+
+/// Callback invoked whenever a fresh ACP session id is created or loaded.
+pub type SessionSink = Arc<dyn Fn(SessionScope, String) + Send + Sync>;
+pub(crate) type SessionNotice = Arc<dyn Fn(String) + Send + Sync>;
+
+/// Snapshot of a still-running run, used to reattach a freshly loaded client.
+#[derive(Clone, Debug)]
+pub struct ActiveRunSnapshot {
+    pub id: String,
+    pub home_id: String,
+    pub conversation_id: String,
+    pub agent_id: String,
+    pub seq: u64,
+    pub text: String,
+    pub tools: Vec<serde_json::Value>,
+    pub plan: Option<Vec<serde_json::Value>>,
+    pub permissions: Vec<serde_json::Value>,
+}
+
 impl Sessions {
     fn with_runner(config: Config, runner: Runner) -> Self {
         Self {
             inner: Arc::new(Inner {
                 runner,
                 state: Mutex::new(State::new(config)),
+                session_sink: None,
+            }),
+        }
+    }
+
+    /// Creates a daemon session manager that persists session ids through `sink`.
+    pub fn with_session_sink(sink: SessionSink) -> Self {
+        let runner: Runner = Arc::new(actor::spawn_acp);
+        Self {
+            inner: Arc::new(Inner {
+                runner,
+                state: Mutex::new(State::new(Config::default())),
+                session_sink: Some(sink),
             }),
         }
     }

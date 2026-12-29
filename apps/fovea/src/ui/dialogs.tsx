@@ -232,6 +232,7 @@ export function HomeDialog(props: {
         when={creating()}
         else={
           <Press
+            testID="home-create-toggle"
             onPress={() => creating.set(true)}
             disabled={!online()}
             label="新建 Home"
@@ -255,6 +256,7 @@ export function HomeDialog(props: {
             class={`${fieldClass} flex-1`}
           />
           <Press
+            testID="home-create-submit"
             onPress={() => {
               void create();
             }}
@@ -292,7 +294,7 @@ export function BranchDialog(props: {
   const title = signal(seedId ? seeded() || "新分支" : "未命名分支");
   const mode = signal<"blank" | "fork">(seedId ? "fork" : "blank");
   const chosen = signal<string[]>(seedId ? [seedId] : []);
-  const online = () => store.connection() === "online" && current() !== null;
+  const online = () => store.connection() === "online";
 
   const toggle = (id: string) => {
     chosen.update((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]));
@@ -300,10 +302,11 @@ export function BranchDialog(props: {
 
   const create = async () => {
     const conversation = current();
+    const fork = mode() === "fork" && conversation !== null;
     const created = await store.createConversation({
       title: title(),
-      parentId: mode() === "fork" ? conversation?.id ?? null : null,
-      messageIds: mode() === "fork" ? chosen() : [],
+      parentId: fork ? conversation.id : null,
+      messageIds: fork ? chosen() : [],
     });
     if (created) props.onOpenChange(false);
   };
@@ -342,7 +345,6 @@ export function BranchDialog(props: {
       <Tabs class="flex-row gap-[6px]" accessibilityLabel="分支方式">
         <Tab
           selected={mode() === "blank"}
-          disabled={!current()}
           onPress={() => mode.set("blank")}
           testID="branch-mode-blank"
           class="h-[30px] px-[10px] flex-1 items-center justify-center rounded-(--radius-control) border border-rule-soft selected:border-ink selected:bg-surface disabled:opacity-40"
@@ -421,7 +423,7 @@ export function BranchDialog(props: {
           onPress={() => {
             void create();
           }}
-          disabled={!online() || !title().trim()}
+          disabled={!online() || !title().trim() || (mode() === "fork" && !current())}
           testID="branch-create"
           label="创建分支"
           class="h-[30px] px-[13px] bg-ink"

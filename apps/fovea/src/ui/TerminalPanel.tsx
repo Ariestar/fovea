@@ -78,6 +78,7 @@ export function TerminalTab(props: { store: FoveaStore }) {
   const statusBadge = (session: TerminalSession) => {
     if (session.status === "starting") return <Badge text="启动中" tone="plain" />;
     if (session.status === "running") return <Badge text="运行中" tone="ok" />;
+    if (session.status === "reconnecting") return <Badge text="重连中" tone="warn" />;
     if (session.status === "error") return <Badge text="出错" tone="danger" />;
     return (
       <Badge

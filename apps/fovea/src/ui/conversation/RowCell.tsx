@@ -3,10 +3,15 @@ import type { ContextMenuEvent } from "nsh";
 import { Dot, Glyph, Press } from "../atoms";
 import { isReadingLayout, MessageBody } from "../MessageBody";
 import { MergeRow } from "./MergeRow";
-import { RunBlock } from "./RunBlock";
+import { PersistedRunMeta, PersistedRunRow, RunBlock } from "./RunBlock";
 import { Topology } from "./Topology";
 import type { Row } from "./rows";
-import type { ChatMessage, Conversation as ConversationInfo, RunNote } from "../../model";
+import type {
+  ChatMessage,
+  Conversation as ConversationInfo,
+  PersistedRun,
+  RunNote,
+} from "../../model";
 import type { FoveaStore } from "../../store";
 import { contentMax } from "../../theme";
 
@@ -30,6 +35,7 @@ export function RowCell(props: {
   const merge = () => props.row() as Extract<Row, { kind: "merge" }>;
   const run = () => props.row() as Extract<Row, { kind: "run" }>;
   const note = () => props.row() as Extract<Row, { kind: "note" }>;
+  const history = () => props.row() as Extract<Row, { kind: "history" }>;
   const armed = () =>
     kind() === "message" && props.armedMessageId() === message().message.id;
 
@@ -63,6 +69,7 @@ export function RowCell(props: {
             <MessageRow
               store={props.store}
               message={() => message().message}
+              run={() => message().run}
               armed={armed}
               onContextMenu={(event) => props.onMessageContextMenu(message().message.id, event)}
               agentName={() => props.store.agent()?.name ?? "Agent"}
@@ -84,6 +91,9 @@ export function RowCell(props: {
           </If>
           <If when={kind() === "note"}>
             <NoteRow store={props.store} note={() => note().note} />
+          </If>
+          <If when={kind() === "history"}>
+            <PersistedRunRow run={() => history().run} />
           </If>
         </View>
       </View>
@@ -126,6 +136,7 @@ function ArmBadge(props: { messageId: () => string }) {
 function MessageRow(props: {
   store: FoveaStore;
   message: () => ChatMessage;
+  run?: () => PersistedRun | undefined;
   armed: () => boolean;
   onContextMenu: (event: ContextMenuEvent) => void;
   agentName: () => string;
@@ -143,6 +154,9 @@ function MessageRow(props: {
               <ArmBadge messageId={() => props.message().id} />
             </If>
           </View>
+          <If when={props.run?.()}>
+            <PersistedRunMeta run={() => props.run!() as PersistedRun} />
+          </If>
           <MessageBody text={() => props.message().text} onContextMenu={props.onContextMenu} />
         </View>
       }

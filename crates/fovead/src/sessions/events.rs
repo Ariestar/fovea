@@ -72,6 +72,10 @@ pub(super) fn encode(event: Event, seq: u64) -> Value {
             id,
             request_id,
             title,
+            kind,
+            details,
+            diffs,
+            locations,
             options,
         } => {
             let options: Vec<Value> = options
@@ -84,12 +88,24 @@ pub(super) fn encode(event: Event, seq: u64) -> Value {
                     })
                 })
                 .collect();
+            let diffs: Vec<Value> = diffs
+                .into_iter()
+                .map(|diff| json!({"path": diff.path, "patch": diff.patch}))
+                .collect();
+            let locations: Vec<Value> = locations
+                .into_iter()
+                .map(|location| json!({"path": location.path, "line": location.line}))
+                .collect();
             json!({
                 "type": "permission",
                 "id": id,
                 "seq": seq,
                 "requestId": request_id,
                 "title": title,
+                "kind": kind,
+                "details": details,
+                "diffs": diffs,
+                "locations": locations,
                 "options": options
             })
         }
@@ -119,9 +135,4 @@ pub(crate) fn delta_text(frame: &Value) -> Option<&str> {
         Some("delta") => frame.get("text").and_then(Value::as_str),
         _ => None,
     }
-}
-
-/// Whether a session event frame is a successful `done`.
-pub(crate) fn is_done_frame(frame: &Value) -> bool {
-    frame.get("type").and_then(Value::as_str) == Some("done")
 }

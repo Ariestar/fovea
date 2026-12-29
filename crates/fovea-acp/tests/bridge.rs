@@ -139,6 +139,7 @@ async fn permission_requests_are_denied_when_user_rejects() {
             request_id,
             title,
             options,
+            ..
         } => {
             assert_eq!(id, "p1");
             assert_eq!(title, "Write a file");
@@ -706,4 +707,77 @@ async fn command_close_interrupts_hung_handshake() {
     );
 
     support::wait_process_gone(pid).await;
+}
+
+#[tokio::test]
+async fn resume_loads_the_stored_session_when_the_agent_supports_it() {
+    let mut harness = Harness::spawn_resume("resume", Some("stored-session"));
+    let noticed = harness.session_notice().await;
+    assert_eq!(noticed.as_deref(), Some("mock-session"));
+    let loaded = std::fs::read_to_string(harness.dir().join("loaded")).expect("session/load frame");
+    assert!(loaded.contains("\"method\":\"session/load\""));
+    assert!(loaded.contains("\"sessionId\":\"stored-session\""));
+    assert!(!harness.dir().join("new-session").exists());
+
+    harness.prompt("p1", "hello").await;
+    let mut deltas = Vec::new();
+    loop {
+        match harness.next_event().await {
+            Event::Delta { text, .. } => deltas.push(text),
+            Event::Done { id, .. } => {
+                assert_eq!(id, "p1");
+                break;
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(deltas, vec!["chunk-1".to_owned(), "chunk-2".to_owned()]);
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn agents_without_load_session_fall_back_to_a_fresh_session() {
+    let mut harness = Harness::spawn_resume("basic", Some("stored-session"));
+    assert_eq!(
+        harness.session_notice().await.as_deref(),
+        Some("mock-session")
+    );
+    assert!(!harness.dir().join("loaded").exists());
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn permission_requests_carry_tool_details_diff_and_locations() {
+    let mut harness = Harness::spawn("permission");
+    harness.prompt("p1", "write a file").await;
+    match harness.next_event().await {
+        Event::PermissionRequest {
+            title,
+            kind,
+            details,
+            diffs,
+            locations,
+            options,
+            ..
+        } => {
+            assert_eq!(title, "Write a file");
+            assert_eq!(kind.as_deref(), Some("edit"));
+            assert!(
+                details
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("src/lib.rs")
+            );
+            assert_eq!(diffs.len(), 1);
+            assert_eq!(diffs[0].path, "src/lib.rs");
+            assert!(diffs[0].patch.contains("-let x = 1;"));
+            assert!(diffs[0].patch.contains("+let x = 2;"));
+            assert_eq!(locations.len(), 1);
+            assert_eq!(locations[0].path, "src/lib.rs");
+            assert_eq!(locations[0].line, Some(12));
+            assert!(!options.is_empty());
+        }
+        other => panic!("expected permission request, got {other:?}"),
+    }
+    harness.finish().await.expect("clean shutdown");
 }

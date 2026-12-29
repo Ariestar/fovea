@@ -1739,4 +1739,62 @@ describe("structured events and permission decisions", () => {
     const error = await waitFor(() => recorder.errorFor("rpc-bad-term"), "terminal validation error");
     expect(error.message).toContain("terminalExit.exitCode");
   });
+
+  test("delivers permission evidence fields and rejects malformed diffs", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(
+          JSON.stringify({
+            type: "permission",
+            id: frame.id,
+            seq: 1,
+            requestId: "req-1",
+            title: "Write file",
+            kind: "edit",
+            details: "{\"path\":\"src/main.ts\"}",
+            diffs: [{ path: "src/main.ts", patch: "--- a/src/main.ts\n+++ b/src/main.ts\n" }],
+            locations: [{ path: "src/main.ts", line: 3 }],
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          }),
+        );
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-evidence"));
+    const event = await waitFor(
+      () => recorder.events.find((item) => item.type === "permission" && item.id === "p-evidence"),
+      "permission evidence",
+    );
+    expect(event.kind).toBe("edit");
+    expect(event.diffs).toEqual([
+      { path: "src/main.ts", patch: "--- a/src/main.ts\n+++ b/src/main.ts\n" },
+    ]);
+    expect(event.locations).toEqual([{ path: "src/main.ts", line: 3 }]);
+
+    const bad = fakeFovead({
+      onRequest(frame, socket) {
+        socket.send(
+          JSON.stringify({
+            type: "permission",
+            id: frame.id,
+            seq: 1,
+            requestId: "req-2",
+            title: "Write file",
+            diffs: [{ path: "src/main.ts", patch: 42 }],
+            options: [],
+          }),
+        );
+      },
+    });
+    const badTransport = transportFor({ url: bad.url, token: TOKEN });
+    const badRecorder = record(badTransport);
+    badTransport.send(prompt("p-bad-evidence"));
+    const error = await waitFor(
+      () => badRecorder.errorFor("p-bad-evidence"),
+      "permission evidence validation error",
+    );
+    expect(error.message).toContain("permission.diffs");
+  });
 });

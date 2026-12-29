@@ -14,6 +14,7 @@ import { RightPanel } from "./RightPanel";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import { Worktree } from "./Worktree";
+import { WorkbenchSettings } from "./WorkbenchSettings";
 import type { PaletteCommand } from "./CommandPalette";
 import type { FoveaStore } from "../store";
 import { rightWidth, sidebarWidth } from "../theme";
@@ -33,6 +34,7 @@ export function Shell(props: { store: FoveaStore }) {
   const paletteOpen = signal(false);
   const shortcutsOpen = signal(false);
   const worktreeOpen = signal(false);
+  const workbenchOpen = signal(false);
   const spotlight = signal(false);
   const composerFocus = signal(0);
   const instructionId = signal<string | null>(null);
@@ -48,7 +50,8 @@ export function Shell(props: { store: FoveaStore }) {
     connectOpen() ||
     thinkOpen() ||
     stashOpen() ||
-    worktreeOpen();
+    worktreeOpen() ||
+    workbenchOpen();
   const overlayOpen = () => dialogOpen() || paletteOpen() || shortcutsOpen();
   const toggleSpotlight = () => spotlight.set(!spotlight());
   const focusComposer = () => composerFocus.set(composerFocus() + 1);
@@ -214,6 +217,15 @@ export function Shell(props: { store: FoveaStore }) {
       run: toggleSpotlight,
     },
     {
+      id: "workbench-settings",
+      label: "Projects & Agents",
+      hint: "workspace",
+      icon: "⚙",
+      keywords: ["project", "workspace", "agent", "model", "项目", "工作区", "配置"],
+      disabled: !online(),
+      run: () => workbenchOpen.set(true),
+    },
+    {
       id: "shortcuts",
       label: "Keyboard shortcuts",
       hint: "?",
@@ -238,6 +250,7 @@ export function Shell(props: { store: FoveaStore }) {
       onOpenPalette={() => { onNavigate?.(); paletteOpen.set(true); }}
       onOpenShortcuts={() => { onNavigate?.(); shortcutsOpen.set(true); }}
       onOpenInstruction={(id) => { onNavigate?.(); instructionId.set(id); }}
+      onOpenWorkbench={() => { onNavigate?.(); workbenchOpen.set(true); }}
       onNavigate={onNavigate}
     />
   );
@@ -386,6 +399,11 @@ export function Shell(props: { store: FoveaStore }) {
           onSelect={(id) => void store.selectConversation(id)}
         />
       </If>
+      <WorkbenchSettings
+        store={store}
+        open={workbenchOpen()}
+        onOpenChange={(open) => workbenchOpen.set(open)}
+      />
       <If when={mergeSeed()}>
         <MergeDialog
           store={store}

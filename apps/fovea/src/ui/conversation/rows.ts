@@ -3,13 +3,22 @@ import type {
   ChatMessage,
   Conversation as ConversationInfo,
   ConversationMerge,
+  PersistedRun,
   Run,
   RunNote,
 } from "../../model";
 import type { FoveaStore } from "../../store";
 
 export type RowDraft =
-  | { kind: "message"; key: string; message: ChatMessage; index: number; dim: boolean }
+  | {
+      kind: "message";
+      key: string;
+      message: ChatMessage;
+      index: number;
+      dim: boolean;
+      run?: PersistedRun;
+    }
+  | { kind: "history"; key: string; run: PersistedRun; dim: boolean }
   | { kind: "fork"; key: string; child: ConversationInfo; dim: boolean }
   | { kind: "divider"; key: string; count: number; dim: boolean }
   | { kind: "merge"; key: string; merge: ConversationMerge; dim: boolean }
@@ -34,6 +43,25 @@ export function buildRows(store: FoveaStore): Row[] {
   const dividerAt = active ? reentryIndex(active.seenCount, messages) : -1;
   const run = store.runs()[key] ?? null;
   const notes = store.notes()[key] ?? [];
+  const persisted = store.persistedRunsFor(conversationId);
+  const byAssistant = new Map<string, PersistedRun>();
+  const orphansByUser = new Map<string, PersistedRun[]>();
+  for (const item of persisted) {
+    if (run && item.id === run.id) continue;
+    if (item.status === "running") continue;
+    if (item.assistantMessageId) {
+      byAssistant.set(item.assistantMessageId, item);
+    } else if (
+      item.text.length > 0 ||
+      item.error ||
+      item.tools.length > 0 ||
+      (item.plan?.length ?? 0) > 0
+    ) {
+      const list = orphansByUser.get(item.userMessageId) ?? [];
+      list.push(item);
+      orphansByUser.set(item.userMessageId, list);
+    }
+  }
   const result: Row[] = [];
   const push = (row: RowDraft) => {
     result.push({ ...row, first: false, last: false });
@@ -71,8 +99,21 @@ export function buildRows(store: FoveaStore): Row[] {
     if (index === dividerAt) {
       push({ kind: "divider", key: `divider-${index}`, count: messages.length - dividerAt, dim: false });
     }
-    push({ kind: "message", key: message.id, message, index, dim });
+    const historyRun = message.role === "assistant" ? byAssistant.get(message.id) : undefined;
+    push({
+      kind: "message",
+      key: message.id,
+      message,
+      index,
+      dim,
+      ...(historyRun ? { run: historyRun } : {}),
+    });
     pushForks(forksByMessage.get(message.id), dim);
+    if (message.role === "user") {
+      for (const orphan of orphansByUser.get(message.id) ?? []) {
+        push({ kind: "history", key: `history-${orphan.id}`, run: orphan, dim });
+      }
+    }
   });
   if (dividerAt === messages.length && dividerAt >= 0) {
     push({ kind: "divider", key: `divider-${dividerAt}`, count: 0, dim: false });

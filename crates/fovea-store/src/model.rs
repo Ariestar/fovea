@@ -10,6 +10,8 @@ pub(crate) const ID_HOME_PREFIX: &str = "home_";
 pub(crate) const ID_LINE_PREFIX: &str = "line_";
 pub(crate) const ID_MESSAGE_PREFIX: &str = "msg_";
 pub(crate) const ID_MERGE_PREFIX: &str = "merge_";
+pub(crate) const ID_PROJECT_PREFIX: &str = "project_";
+pub(crate) const ID_AGENT_PREFIX: &str = "agent_";
 
 const MAX_NAME_CHARS: usize = 200;
 const MAX_TITLE_CHARS: usize = 500;
@@ -115,6 +117,145 @@ impl FromStr for MessageRole {
             )),
         }
     }
+}
+
+/// A project folder bound to a Home.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub created_at: String,
+}
+
+/// A configured coding agent profile owned by a Home.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentProfile {
+    pub id: String,
+    pub name: String,
+    pub executable: String,
+    pub args: Vec<String>,
+    pub project_id: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: String,
+    pub created_at: String,
+}
+
+/// Per-conversation execution binding: project, worktree, and agent overrides.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationScope {
+    pub line_id: String,
+    pub project_id: Option<String>,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub agent_id: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+}
+
+/// Persisted ACP session id for one `(conversation, agent, cwd)` triple.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSession {
+    pub conversation_id: String,
+    pub agent_id: String,
+    pub cwd: String,
+    pub session_id: String,
+    pub updated_at: String,
+}
+
+/// Lifecycle of one persisted agent run.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RunStatus {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+impl RunStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    pub(crate) fn parse_db(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(Self::Running),
+            "completed" => Some(Self::Completed),
+            "failed" => Some(Self::Failed),
+            "cancelled" => Some(Self::Cancelled),
+            "interrupted" => Some(Self::Interrupted),
+            _ => None,
+        }
+    }
+}
+
+/// Persisted run summary: user/assistant message links, tool/plan snapshots and outcome.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RunRecord {
+    pub id: String,
+    pub line_id: String,
+    pub user_message_id: String,
+    pub assistant_message_id: Option<String>,
+    pub agent_id: String,
+    pub model: Option<String>,
+    pub permission_mode: String,
+    pub status: RunStatus,
+    pub error: Option<String>,
+    pub text: String,
+    /// JSON array of tool call snapshots (the store validates it is valid JSON).
+    pub tools: String,
+    /// JSON array of plan entries, or None when the agent never sent a plan.
+    pub plan: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+pub(crate) fn new_project_id() -> String {
+    format!("{ID_PROJECT_PREFIX}{}", Uuid::new_v4())
+}
+
+pub(crate) fn new_agent_id() -> String {
+    format!("{ID_AGENT_PREFIX}{}", Uuid::new_v4())
+}
+
+pub(crate) fn validate_permission_mode(value: &str) -> Result<(), String> {
+    match value {
+        "ask" | "full_access" => Ok(()),
+        _ => Err("permission_mode must be \"ask\" or \"full_access\"".to_string()),
+    }
+}
+
+pub(crate) fn validate_project_path(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("project path must not be empty".to_string());
+    }
+    if !std::path::Path::new(path).is_absolute() {
+        return Err("project path must be absolute".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_agent_executable(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("agent executable must not be empty".to_string());
+    }
+    if !std::path::Path::new(path).is_absolute() {
+        return Err("agent executable must be absolute".to_string());
+    }
+    Ok(())
 }
 
 pub(crate) fn new_home_id() -> String {

@@ -95,6 +95,19 @@ pub struct PlanEntry {
 
 /// One option offered by an ACP permission request.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionDiff {
+    pub path: String,
+    /// Unified diff (`--- a/...`, `+++ b/...`, `@@ ... @@`).
+    pub patch: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionLocation {
+    pub path: String,
+    pub line: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionOption {
     pub option_id: String,
     pub name: String,
@@ -145,6 +158,10 @@ pub enum Event {
         id: String,
         request_id: String,
         title: String,
+        kind: Option<String>,
+        details: Option<String>,
+        diffs: Vec<PermissionDiff>,
+        locations: Vec<PermissionLocation>,
         options: Vec<PermissionOption>,
     },
     /// The prompt with this id completed successfully.
@@ -164,6 +181,8 @@ pub enum Event {
 /// command channel. It returns `Err` when the agent cannot be spawned, fails
 /// the ACP handshake, closes its stdout, or encounters a fatal I/O error.
 /// Prompt-level failures are reported through [`Event::Error`] instead.
+pub type SessionNotice = std::sync::Arc<dyn Fn(String) + Send + Sync>;
+
 pub async fn run(
     executable: PathBuf,
     args: Vec<String>,
@@ -171,5 +190,30 @@ pub async fn run(
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) -> anyhow::Result<()> {
-    bridge::run(executable, args, cwd, commands, events).await
+    bridge::run(executable, args, cwd, None, None, commands, events).await
+}
+
+/// Like [`run`], but tries ACP `session/load` with `resume_session` first.
+///
+/// When the agent does not advertise `loadSession` or refuses the stored id,
+/// the bridge opens a fresh session and reports its id through `on_session`.
+pub async fn run_resume(
+    executable: PathBuf,
+    args: Vec<String>,
+    cwd: PathBuf,
+    resume_session: Option<String>,
+    on_session: Option<SessionNotice>,
+    commands: mpsc::Receiver<Command>,
+    events: mpsc::Sender<Event>,
+) -> anyhow::Result<()> {
+    bridge::run(
+        executable,
+        args,
+        cwd,
+        resume_session,
+        on_session,
+        commands,
+        events,
+    )
+    .await
 }

@@ -149,44 +149,49 @@ impl Env {
         let config_path = self.temp.path().join("fovead.json");
         std::fs::write(&config_path, serde_json::to_vec(&config).unwrap())
             .expect("write fovead config");
-
-        let mut child = Command::new(env!("CARGO_BIN_EXE_fovead"))
-            .arg(&config_path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("spawn fovead");
-        let stderr = child.stderr.take().expect("fovead stderr piped");
-        let mut lines = BufReader::new(stderr).lines();
-        let url = timeout(Duration::from_secs(15), async {
-            let mut seen = Vec::new();
-            while let Some(line) = lines.next_line().await.expect("read fovead stderr") {
-                seen.push(line.clone());
-                if let Some((_, rest)) = line.split_once("Fovea listening on ") {
-                    return rest.trim().to_owned();
-                }
-            }
-            panic!("fovead exited before listening:\n{}", seen.join("\n"));
-        })
-        .await
-        .expect("timed out waiting for fovead to listen");
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-
+        let (child, url) = spawn_fovead(&config_path).await;
         Daemon {
             child: Some(child),
             url,
             agent_dirs,
+            config_path,
             _temp: self.temp,
         }
     }
+}
+
+async fn spawn_fovead(config_path: &Path) -> (Child, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fovead"))
+        .arg(config_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn fovead");
+    let stderr = child.stderr.take().expect("fovead stderr piped");
+    let mut lines = BufReader::new(stderr).lines();
+    let url = timeout(Duration::from_secs(15), async {
+        let mut seen = Vec::new();
+        while let Some(line) = lines.next_line().await.expect("read fovead stderr") {
+            seen.push(line.clone());
+            if let Some((_, rest)) = line.split_once("Fovea listening on ") {
+                return rest.trim().to_owned();
+            }
+        }
+        panic!("fovead exited before listening:\n{}", seen.join("\n"));
+    })
+    .await
+    .expect("timed out waiting for fovead to listen");
+    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+    (child, url)
 }
 
 struct Daemon {
     child: Option<Child>,
     url: String,
     agent_dirs: HashMap<String, PathBuf>,
+    config_path: PathBuf,
     _temp: TempDir,
 }
 
@@ -213,6 +218,18 @@ impl Daemon {
 
     async fn connect(&self) -> Client {
         Client::connect(&self.url, TOKEN).await
+    }
+
+    /// Kills the daemon process and starts a fresh one with the same data/config.
+    async fn restart(mut self) -> Self {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        let (child, url) = spawn_fovead(&self.config_path).await;
+        self.child = Some(child);
+        self.url = url;
+        self
     }
 }
 
@@ -402,39 +419,330 @@ async fn agents_list_reports_model_and_permission_mode_defaults() {
         .find(|agent| agent["id"] == "plain")
         .expect("plain agent listed");
     let plain_dir = temp.join("agent-plain");
+    assert_eq!(plain["name"], "Agent plain");
+    assert_eq!(plain["homeId"], home_id);
+    assert_eq!(plain["model"], Value::Null);
+    assert_eq!(plain["permissionMode"], "ask");
     assert_eq!(
-        plain,
-        &json!({
-            "id": "plain",
-            "name": "Agent plain",
-            "homeId": home_id,
-            "model": null,
-            "permissionMode": "ask",
-            "workspace": {
-                "name": "agent-plain",
-                "path": plain_dir.to_string_lossy()
-            }
-        })
+        plain["workspace"],
+        json!({"name": "agent-plain", "path": plain_dir.to_string_lossy()})
     );
+    assert!(plain["projectId"].as_str().unwrap().starts_with("project_"));
+    assert!(
+        plain["executable"]
+            .as_str()
+            .unwrap()
+            .contains("fovea-acp-mock-agent")
+    );
+    assert_eq!(plain["args"][0], "basic");
     let full = agents
         .iter()
         .find(|agent| agent["id"] == "full")
         .expect("full agent listed");
     let full_dir = temp.join("agent-full");
+    assert_eq!(full["name"], "Agent full");
+    assert_eq!(full["homeId"], home_id);
+    assert_eq!(full["model"], "claude-opus-5-6");
+    assert_eq!(full["permissionMode"], "full_access");
     assert_eq!(
-        full,
-        &json!({
-            "id": "full",
-            "name": "Agent full",
-            "homeId": home_id,
-            "model": "claude-opus-5-6",
-            "permissionMode": "full_access",
-            "workspace": {
-                "name": "agent-full",
-                "path": full_dir.to_string_lossy()
-            }
-        })
+        full["workspace"],
+        json!({"name": "agent-full", "path": full_dir.to_string_lossy()})
     );
+}
+
+#[tokio::test]
+async fn session_and_run_history_survive_daemon_restart() {
+    let env = Env::new();
+    let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation_id = new_line(&env, &home_id, "Restart chat");
+    let temp = env.temp.path().to_path_buf();
+    let daemon = env
+        .start(vec![AgentSpec::new("resume", &home_id, "resume")])
+        .await;
+    let mut client = daemon.connect().await;
+    client
+        .send(prompt_frame(
+            "p-restart-1",
+            &home_id,
+            &conversation_id,
+            "resume",
+            "hello before restart",
+            None,
+        ))
+        .await;
+    let events = collect_terminal(&mut client).await;
+    assert!(
+        events.iter().any(|event| event["type"] == "done"),
+        "first run did not finish: {events:?}"
+    );
+    let runs = client
+        .rpc(
+            "runs.list",
+            json!({"homeId": home_id, "conversationId": conversation_id}),
+        )
+        .await;
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+    assert_eq!(runs[0]["status"], "completed");
+    assert_eq!(runs[0]["text"], "chunk-1chunk-2");
+    assert!(runs[0]["assistantMessageId"].is_string());
+    let loaded_path = temp.join("agent-resume").join("loaded");
+    assert!(!loaded_path.exists(), "first start must create a session");
+
+    drop(client);
+    let daemon = daemon.restart().await;
+    let mut client = daemon.connect().await;
+    client
+        .send(prompt_frame(
+            "p-restart-2",
+            &home_id,
+            &conversation_id,
+            "resume",
+            "hello after restart",
+            None,
+        ))
+        .await;
+    let events = collect_terminal(&mut client).await;
+    assert!(
+        events.iter().any(|event| event["type"] == "done"),
+        "second run did not finish: {events:?}"
+    );
+    let loaded = std::fs::read_to_string(&loaded_path).expect("session/load frame recorded");
+    assert!(loaded.contains("\"method\":\"session/load\""));
+    assert!(loaded.contains("\"sessionId\":\"mock-session\""));
+    let runs = client
+        .rpc(
+            "runs.list",
+            json!({"homeId": home_id, "conversationId": conversation_id}),
+        )
+        .await;
+    assert_eq!(runs.as_array().unwrap().len(), 2);
+
+    client.close().await;
+}
+
+#[tokio::test]
+async fn runs_persist_tool_calls_and_plans() {
+    let env = Env::new();
+    let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation_id = new_line(&env, &home_id, "Events chat");
+    let daemon = env
+        .start(vec![AgentSpec::new("events", &home_id, "events")])
+        .await;
+    let mut client = daemon.connect().await;
+    client
+        .send(prompt_frame(
+            "p-events",
+            &home_id,
+            &conversation_id,
+            "events",
+            "run tools",
+            None,
+        ))
+        .await;
+    let events = collect_terminal(&mut client).await;
+    assert!(
+        events.iter().any(|event| event["type"] == "done"),
+        "events run did not finish: {events:?}"
+    );
+    let runs = client
+        .rpc(
+            "runs.list",
+            json!({"homeId": home_id, "conversationId": conversation_id}),
+        )
+        .await;
+    let run = &runs[0];
+    assert_eq!(run["status"], "completed");
+    assert_eq!(run["text"], "finished");
+    let tools = run["tools"].as_array().unwrap();
+    assert!(
+        tools.iter().any(|tool| tool["callId"] == "call-1"
+            && tool["title"] == "Run command"
+            && tool["status"] == "completed"),
+        "persisted tools: {tools:?}"
+    );
+    let plan = run["plan"].as_array().unwrap();
+    assert_eq!(plan.len(), 2);
+    assert_eq!(plan[0]["content"], "Inspect repo");
+    client.close().await;
+}
+
+#[tokio::test]
+async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
+    let env = Env::new();
+    let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let temp = env.temp.path().to_path_buf();
+    let mock = env.mock.clone();
+    let project_dir = temp.join("demo-repo");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let output = StdCommand::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&project_dir, &["init", "-q"]);
+    std::fs::write(project_dir.join("a.txt"), "hello\n").unwrap();
+    git(&project_dir, &["add", "a.txt"]);
+    git(
+        &project_dir,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "init",
+        ],
+    );
+    let daemon = env.start(vec![]).await;
+    let mut client = daemon.connect().await;
+    let project = client
+        .rpc(
+            "projects.create",
+            json!({"homeId": home_id, "name": "Demo", "path": project_dir}),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap().to_owned();
+    let scratch = temp.join("custom-agent");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let agent = client
+        .rpc(
+            "agents.create",
+            json!({
+                "homeId": home_id,
+                "name": "Custom Agent",
+                "executable": mock,
+                "args": ["basic", scratch],
+                "projectId": project_id,
+                "model": "test-model",
+                "permissionMode": "ask"
+            }),
+        )
+        .await;
+    let agent_id = agent["id"].as_str().unwrap().to_owned();
+    assert_eq!(agent["projectId"], project_id);
+    assert_eq!(agent["workspace"]["name"], "Demo");
+
+    let line = client
+        .rpc(
+            "conversations.create",
+            json!({"homeId": home_id, "title": "Worktree work"}),
+        )
+        .await;
+    let line_id = line["id"].as_str().unwrap().to_owned();
+    let scope = client
+        .rpc(
+            "conversations.bindAgent",
+            json!({
+                "homeId": home_id,
+                "conversationId": line_id,
+                "agentId": agent_id,
+                "model": "override-model",
+                "permissionMode": "full_access"
+            }),
+        )
+        .await;
+    assert_eq!(scope["agentId"], agent_id);
+    assert_eq!(scope["model"], "override-model");
+    assert_eq!(scope["permissionMode"], "full_access");
+
+    let bound = client
+        .rpc(
+            "conversations.bindProject",
+            json!({
+                "homeId": home_id,
+                "conversationId": line_id,
+                "projectId": project_id,
+                "isolate": true
+            }),
+        )
+        .await;
+    let worktree = bound["worktreePath"].as_str().unwrap().to_owned();
+    assert!(worktree.contains("worktrees"), "worktree path: {worktree}");
+    assert_eq!(bound["worktreeBranch"], format!("fovea/{line_id}"));
+    assert!(Path::new(&worktree).is_dir());
+    let files = client
+        .rpc(
+            "workspace.files",
+            json!({
+                "homeId": home_id,
+                "agentId": agent_id,
+                "conversationId": line_id,
+                "path": ""
+            }),
+        )
+        .await;
+    assert!(
+        files["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "a.txt"),
+        "worktree files: {files}"
+    );
+    let git_status = client
+        .rpc(
+            "git.status",
+            json!({
+                "homeId": home_id,
+                "agentId": agent_id,
+                "conversationId": line_id
+            }),
+        )
+        .await;
+    assert_eq!(git_status["isGit"], true);
+    assert!(
+        git_status["branch"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("fovea/"),
+        "branch in worktree: {git_status}"
+    );
+
+    client
+        .send(prompt_frame(
+            "p-worktree",
+            &home_id,
+            &line_id,
+            &agent_id,
+            "run inside worktree",
+            None,
+        ))
+        .await;
+    let events = collect_terminal(&mut client).await;
+    assert!(
+        events.iter().any(|event| event["type"] == "done"),
+        "{events:?}"
+    );
+    let store = Store::open(temp.join("data")).unwrap();
+    assert_eq!(
+        store
+            .agent_session(&home_id, &line_id, &agent_id, &worktree)
+            .unwrap()
+            .as_deref(),
+        Some("mock-session")
+    );
+    let runs = store.list_runs(&home_id, &line_id).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].permission_mode, "full_access");
+    assert_eq!(runs[0].model.as_deref(), Some("override-model"));
+
+    let cleared = client
+        .rpc(
+            "worktrees.remove",
+            json!({"homeId": home_id, "conversationId": line_id}),
+        )
+        .await;
+    assert!(cleared["worktreePath"].is_null());
+    assert!(!Path::new(&worktree).exists());
 }
 
 #[tokio::test]

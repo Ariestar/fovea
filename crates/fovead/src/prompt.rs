@@ -8,16 +8,16 @@ use fovea_store::{Line, Message, Store};
 /// Builds the text sent to the agent for one prompt.
 ///
 /// A forked conversation carries selected message ids from its parent line.
-/// Those messages are read in selection order and prepended as a one-shot
-/// context block; the user's stored message stays exactly the original text.
-/// Conversations without selected context send the original text unchanged.
+/// Those messages are read in selection order and prepended once, on the
+/// branch's first prompt, as a context block; later prompts rely on the ACP
+/// session's own history. The user's stored message stays exactly the original text.
 pub(crate) fn agent_prompt_text(
     store: &Store,
     home_id: &str,
     line: &Line,
     text: &str,
 ) -> Result<String> {
-    if line.selected_message_ids.is_empty() {
+    if line.selected_message_ids.is_empty() || !store.list_messages(home_id, &line.id)?.is_empty() {
         return Ok(text.to_owned());
     }
     let parent_id = line

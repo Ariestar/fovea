@@ -11,7 +11,12 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::{Command, Event, PermissionMode, PermissionOption, PlanEntry};
+use similar::TextDiff;
+
+use crate::{
+    Command, Event, PermissionDiff, PermissionLocation, PermissionMode, PermissionOption,
+    PlanEntry, SessionNotice,
+};
 
 /// The only ACP protocol version this client implements.
 const ACP_PROTOCOL_VERSION: u64 = 1;
@@ -34,6 +39,8 @@ pub(crate) async fn run(
     executable: PathBuf,
     args: Vec<String>,
     cwd: PathBuf,
+    resume_session: Option<String>,
+    on_session: Option<SessionNotice>,
     mut commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) -> Result<()> {
@@ -67,6 +74,7 @@ pub(crate) async fn run(
 
     let mut session = Session {
         session_id: String::new(),
+        resume_session,
         out_tx,
         agent_rx,
         next_rpc_id: 1,
@@ -87,6 +95,9 @@ pub(crate) async fn run(
             .await?;
         if !ready {
             return Ok(());
+        }
+        if let Some(notice) = &on_session {
+            notice(session.session_id.clone());
         }
         session
             .event_loop(commands, events, timeouts.prompt, pending_commands)
@@ -219,6 +230,7 @@ enum AgentEvent {
 
 struct Session {
     session_id: String,
+    resume_session: Option<String>,
     out_tx: mpsc::Sender<String>,
     agent_rx: mpsc::Receiver<AgentEvent>,
     next_rpc_id: u64,
@@ -372,6 +384,30 @@ impl Session {
             );
         }
 
+        let can_load = initialize
+            .pointer("/agentCapabilities/loadSession")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if can_load && let Some(resume) = self.resume_session.clone() {
+            let load_id = self
+                .send_request(
+                    "session/load",
+                    json!({ "sessionId": resume, "cwd": cwd, "mcpServers": [] }),
+                )
+                .await?;
+            if let Ok(Some(response)) = self
+                .wait_for_response(load_id, deadline, "session/load", commands, pending)
+                .await
+            {
+                self.session_id = response
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or(resume);
+                return Ok(true);
+            }
+        }
         let session_new_id = self
             .send_request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
             .await?;
@@ -855,6 +891,11 @@ impl Session {
 
         let title = permission_title(message);
         let options = permission_options(message);
+        let tool_call = message.pointer("/params/toolCall").unwrap_or(&Value::Null);
+        let kind = text_field(tool_call, "kind");
+        let details = tool_details(tool_call);
+        let diffs = permission_diffs(tool_call);
+        let locations = permission_locations(tool_call);
         let Some((prompt_id, permission_mode, cancel_requested)) = active.as_ref().map(|prompt| {
             (
                 prompt.id.clone(),
@@ -889,6 +930,10 @@ impl Session {
                 id: prompt_id,
                 request_id,
                 title,
+                kind,
+                details,
+                diffs,
+                locations,
                 options,
             })
             .await
@@ -1058,6 +1103,54 @@ fn permission_title(message: &Value) -> String {
         })
         .unwrap_or("Permission requested")
         .to_owned()
+}
+
+fn permission_diffs(tool_call: &Value) -> Vec<PermissionDiff> {
+    let Some(content) = tool_call.get("content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut diffs = Vec::new();
+    for item in content {
+        if item.get("type").and_then(Value::as_str) != Some("diff") {
+            continue;
+        }
+        let path = item
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .unwrap_or("file");
+        let old_text = item.get("oldText").and_then(Value::as_str).unwrap_or("");
+        let new_text = item.get("newText").and_then(Value::as_str).unwrap_or("");
+        let patch = TextDiff::from_lines(old_text, new_text)
+            .unified_diff()
+            .header(&format!("a/{path}"), &format!("b/{path}"))
+            .to_string();
+        diffs.push(PermissionDiff {
+            path: path.to_owned(),
+            patch: bounded_details(&patch).unwrap_or_default(),
+        });
+    }
+    diffs
+}
+
+fn permission_locations(tool_call: &Value) -> Vec<PermissionLocation> {
+    let Some(locations) = tool_call.get("locations").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    locations
+        .iter()
+        .filter_map(|location| {
+            let path = location
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())?;
+            let line = location.get("line").and_then(Value::as_u64);
+            Some(PermissionLocation {
+                path: path.to_owned(),
+                line,
+            })
+        })
+        .collect()
 }
 
 fn permission_options(message: &Value) -> Vec<PermissionOption> {

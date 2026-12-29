@@ -7,7 +7,7 @@ import type {
   TerminalEvent,
   TerminalExitEvent,
 } from "./protocol";
-import type { TransportConfig, TransportLike } from "./protocol";
+import type { PermissionMode, TransportConfig, TransportLike } from "./protocol";
 import { ConnectionRuntime } from "./connection";
 import type { ConnectionState, ReconnectOptions } from "./connection";
 export type { ConnectionState } from "./connection";
@@ -31,6 +31,12 @@ import {
   toMerge,
   toMergeList,
   toMessage,
+  toPermissionSnapshots,
+  toPersistedRun,
+  toPlanEntries,
+  toProject,
+  toScopeFields,
+  toToolCalls,
   toWorkspaceFile,
   toWorkspaceListing,
   upsertPermissionPrompt,
@@ -49,7 +55,9 @@ import type {
   InstructionView,
   PendingMessage,
   PermissionPrompt,
+  PersistedRun,
   PlanEntry,
+  ProjectInfo,
   ReadingPosition,
   Run,
   RunNote,
@@ -96,7 +104,7 @@ export interface MergeResult {
   error: string | null;
 }
 
-export type TerminalStatus = "starting" | "running" | "exited" | "error";
+export type TerminalStatus = "starting" | "running" | "reconnecting" | "exited" | "error";
 
 export interface TerminalSession {
   id: string;
@@ -130,6 +138,7 @@ export class FoveaStore {
   readonly homes = signal<HomeInfo[]>([]);
   readonly homeId = signal<string | null>(null);
   readonly agents = signal<AgentInfo[]>([]);
+  readonly projects = signal<ProjectInfo[]>([]);
   readonly conversations = signal<Conversation[]>([]);
   readonly draftParentId = signal<string | null>(null);
   /** Messages selected when a branch draft was opened from the transcript. */
@@ -154,6 +163,11 @@ export class FoveaStore {
   readonly gitStatus = signal<GitStatus | null>(null);
   readonly gitDiff = signal<GitDiff | null>(null);
   readonly workspaceError = signal<string | null>(null);
+  readonly persistedRuns = signal<Record<string, PersistedRun[]>>({});
+  readonly draftProjectId = signal<string | null>(null);
+  readonly draftIsolateWorktree = signal(false);
+  readonly draftModel = signal<string | null>(null);
+  readonly draftPermissionMode = signal<PermissionMode | null>(null);
   readonly terminals = signal<Record<string, TerminalSession>>({});
   readonly activeTerminal = signal<string | null>(null);
   private readonly agentSelection = signal<string | null>(null);
@@ -170,6 +184,7 @@ export class FoveaStore {
   private attentionVersion = 0;
   private workspaceVersion = 0;
   private noticeToken = 0;
+  private readonly terminalQueues = new Map<string, { pending: string; busy: boolean }>();
 
   constructor(options: StoreOptions) {
     this.options = options;
@@ -276,7 +291,60 @@ export class FoveaStore {
     return agents[0].id;
   }
   private restoreAgentSelection(homeId: string | null, key: string | null): void {
+    const conversation =
+      homeId && key
+        ? this.conversations().find(
+            (item) => conversationKey(homeId, item.id) === key,
+          ) ?? null
+        : null;
+    if (
+      conversation?.agentId &&
+      this.agents().some((agent) => agent.id === conversation.agentId)
+    ) {
+      this.agentSelection.set(conversation.agentId);
+      return;
+    }
     this.agentSelection.set(this.resolveStoredAgent(homeId, key));
+  }
+
+  /** Effective permission mode: conversation override, draft override, then Agent. */
+  effectivePermissionMode(): PermissionMode | undefined {
+    const conversation = this.conversation();
+    if (conversation?.permissionMode) return conversation.permissionMode;
+    if (this.conversationId() === null) {
+      const draft = this.draftPermissionMode();
+      if (draft) return draft;
+    }
+    return this.agent()?.permissionMode;
+  }
+
+  /** Effective model: conversation override, draft override, then Agent. */
+  effectiveModel(): string | null {
+    const conversation = this.conversation();
+    if (conversation?.model) return conversation.model;
+    if (this.conversationId() === null) {
+      const draft = this.draftModel();
+      if (draft) return draft;
+    }
+    return this.agent()?.model ?? null;
+  }
+
+  /** Project bound to the open conversation/draft, falling back to the Agent default. */
+  effectiveProject(): ProjectInfo | null {
+    const projects = this.projects();
+    const conversation = this.conversation();
+    const id =
+      conversation?.projectId ??
+      (this.conversationId() === null ? this.draftProjectId() : null) ??
+      this.agent()?.projectId ??
+      null;
+    return id ? projects.find((project) => project.id === id) ?? null : null;
+  }
+
+  effectiveIsolate(): boolean {
+    const conversation = this.conversation();
+    if (conversation) return Boolean(conversation.worktreePath);
+    return this.draftIsolateWorktree();
   }
 
   tree() {
@@ -341,8 +409,21 @@ export class FoveaStore {
       this.failConnection(error);
       return;
     }
-    if (state !== "online" && Object.keys(this.terminals()).length > 0) {
-      // Terminals are owned by the socket: a closed connection kills them.
+    if (state === "connecting" && Object.keys(this.terminals()).length > 0) {
+      // The daemon keeps PTYs alive across a reconnect; mark them while the
+      // replacement socket attaches to their retained output.
+      this.terminals.update((all) => {
+        const next: Record<string, TerminalSession> = {};
+        for (const [id, terminal] of Object.entries(all)) {
+          next[id] =
+            terminal.status === "running" || terminal.status === "starting"
+              ? { ...terminal, status: "reconnecting" }
+              : terminal;
+        }
+        return next;
+      });
+    } else if ((state === "offline" || state === "error") && Object.keys(this.terminals()).length > 0) {
+      this.terminalQueues.clear();
       batch(() => {
         this.terminals.set({});
         this.activeTerminal.set(null);
@@ -350,6 +431,9 @@ export class FoveaStore {
     }
     this.connection.set(state);
     this.connectionError.set(error);
+    if (state === "online" && Object.values(this.terminals()).some((terminal) => terminal.status === "reconnecting")) {
+      void this.reattachTerminals();
+    }
   }
 
   disconnect(): void {
@@ -428,15 +512,18 @@ export class FoveaStore {
       return;
     }
     const homeId = chosenHome.id;
-    const [rawAgents, rawConversations] = await Promise.all([
+    const [rawAgents, rawConversations, rawProjects] = await Promise.all([
       client.rpc<unknown[]>("agents.list", { homeId }),
       client.rpc<unknown[]>("conversations.list", { homeId }),
+      client.rpc<unknown[]>("projects.list", { homeId }),
     ]);
     if (session !== this.session) return;
     const agents = parseAgents(rawAgents, homeId);
     const conversations = parseConversations(rawConversations);
+    const projects = parseProjects(rawProjects);
     batch(() => {
       this.agents.set(agents);
+      this.projects.set(projects);
       this.conversations.set(conversations);
     });
     const openId = this.conversationId();
@@ -452,6 +539,8 @@ export class FoveaStore {
       }
       await this.loadMerges(homeId, openId, session);
       if (session !== this.session) return;
+      void this.loadRuns(homeId, openId, session);
+      void this.attachActiveRuns(homeId, openId, session);
     } else if (openId !== null) {
       const target =
         conversations.find((item) => item.id === this.prefs.lastConversationByHome[homeId]) ??
@@ -494,20 +583,28 @@ export class FoveaStore {
     const client = this.client;
     if (!client) throw new Error("尚未连接");
     const version = ++this.homeVersion;
-    const [rawAgents, rawConversations] = await Promise.all([
+    const [rawAgents, rawConversations, rawProjects] = await Promise.all([
       client.rpc<unknown[]>("agents.list", { homeId }),
       client.rpc<unknown[]>("conversations.list", { homeId }),
+      client.rpc<unknown[]>("projects.list", { homeId }),
     ]);
     if (session !== this.session || version !== this.homeVersion) return;
     const agents = parseAgents(rawAgents, homeId);
     const conversations = parseConversations(rawConversations);
+    const projects = parseProjects(rawProjects);
     batch(() => {
       this.homeId.set(homeId);
       this.agents.set(agents);
+      this.projects.set(projects);
       this.conversations.set(conversations);
+      this.persistedRuns.set({});
       this.attention.set(null);
       this.attentionError.set(null);
       this.merges.set({});
+      this.draftProjectId.set(null);
+      this.draftIsolateWorktree.set(false);
+      this.draftModel.set(null);
+      this.draftPermissionMode.set(null);
     });
     this.prefs.lastHomeId = homeId;
     this.agentSelection.set(this.resolveStoredAgent(homeId, null));
@@ -557,9 +654,226 @@ export class FoveaStore {
     this.agentSelection.set(target);
     const key = this.agentKey();
     if (key) this.prefs.agentByConversation[key] = target;
+    const conversationId = this.conversationId();
+    if (conversationId && this.connection() === "online") {
+      void this.bindAgentScope(conversationId, { agentId: target }).then((ok) => {
+        if (ok) void this.refreshWorkspace();
+      });
+    }
     this.touch();
     void this.refreshWorkspace();
     return true;
+  }
+
+  private applyScope(conversationId: string, raw: unknown): void {
+    const scope = toScopeFields(raw);
+    this.conversations.update((list) =>
+      list.map((conversation) =>
+        conversation.id === conversationId
+          ? {
+              ...conversation,
+              projectId: scope.projectId ?? undefined,
+              worktreePath: scope.worktreePath ?? undefined,
+              worktreeBranch: scope.worktreeBranch ?? undefined,
+              agentId: scope.agentId ?? undefined,
+              model: scope.model ?? undefined,
+              permissionMode: scope.permissionMode ?? undefined,
+            }
+          : conversation,
+      ),
+    );
+  }
+
+  private async bindAgentScope(
+    conversationId: string,
+    fields: {
+      agentId?: string;
+      model?: string | null;
+      permissionMode?: PermissionMode | null;
+    },
+  ): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return false;
+    const params: Record<string, unknown> = { homeId: home, conversationId };
+    if (fields.agentId !== undefined) params.agentId = fields.agentId;
+    if ("model" in fields) params.model = fields.model;
+    if ("permissionMode" in fields) params.permissionMode = fields.permissionMode;
+    try {
+      const raw = await client.rpc<unknown>("conversations.bindAgent", params);
+      if (client !== this.client) return false;
+      this.applyScope(conversationId, raw);
+      return true;
+    } catch (error) {
+      if (client === this.client) this.showNotice(`更新对话执行设置失败：${messageOf(error)}`);
+      return false;
+    }
+  }
+
+  /** Binds a project (and optionally an isolated Git worktree) to the draft/open conversation. */
+  async setProject(projectId: string | null, isolate = false): Promise<boolean> {
+    const conversationId = this.conversationId();
+    if (!conversationId) {
+      batch(() => {
+        this.draftProjectId.set(projectId);
+        this.draftIsolateWorktree.set(Boolean(projectId) && isolate);
+      });
+      return true;
+    }
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return false;
+    try {
+      const raw = await client.rpc<unknown>("conversations.bindProject", {
+        homeId: home,
+        conversationId,
+        projectId,
+        isolate: Boolean(projectId) && isolate,
+      });
+      if (client !== this.client) return false;
+      this.applyScope(conversationId, raw);
+      void this.refreshWorkspace();
+      return true;
+    } catch (error) {
+      if (client === this.client) {
+        this.showNotice(`绑定项目失败：${messageOf(error)}`);
+      }
+      return false;
+    }
+  }
+
+  async removeWorktree(): Promise<boolean> {
+    const conversationId = this.conversationId();
+    const client = this.client;
+    const home = this.homeId();
+    if (!conversationId || !client || !home) return false;
+    try {
+      const raw = await client.rpc<unknown>("worktrees.remove", {
+        homeId: home,
+        conversationId,
+      });
+      if (client !== this.client) return false;
+      this.applyScope(conversationId, raw);
+      void this.refreshWorkspace();
+      return true;
+    } catch (error) {
+      if (client === this.client) this.showNotice(`移除 Worktree 失败：${messageOf(error)}`);
+      return false;
+    }
+  }
+
+  async setPermissionMode(mode: PermissionMode | null): Promise<boolean> {
+    const conversationId = this.conversationId();
+    if (!conversationId) {
+      this.draftPermissionMode.set(mode);
+      return true;
+    }
+    return this.bindAgentScope(conversationId, { permissionMode: mode });
+  }
+
+  async setModel(model: string | null): Promise<boolean> {
+    const clean = model?.trim() ? model.trim() : null;
+    const conversationId = this.conversationId();
+    if (!conversationId) {
+      this.draftModel.set(clean);
+      return true;
+    }
+    return this.bindAgentScope(conversationId, { model: clean });
+  }
+
+  // ------------------------------------------------------------ projects/agents
+
+  async createProject(name: string, path: string): Promise<ProjectInfo | null> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return null;
+    try {
+      const raw = await client.rpc<unknown>("projects.create", {
+        homeId: home,
+        name: name.trim(),
+        path: path.trim(),
+      });
+      const project = toProject(raw);
+      if (!project) throw new Error("fovead 返回的项目无效");
+      this.projects.update((list) => [...list, project]);
+      return project;
+    } catch (error) {
+      this.showNotice(`添加项目失败：${messageOf(error)}`);
+      return null;
+    }
+  }
+
+  async deleteProject(projectId: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return false;
+    try {
+      await client.rpc<unknown>("projects.delete", { homeId: home, projectId });
+      if (client !== this.client) return false;
+      this.projects.update((list) => list.filter((project) => project.id !== projectId));
+      return true;
+    } catch (error) {
+      this.showNotice(`删除项目失败：${messageOf(error)}`);
+      return false;
+    }
+  }
+
+  async saveAgent(input: {
+    id?: string;
+    name: string;
+    executable: string;
+    args: string[];
+    projectId: string | null;
+    model: string | null;
+    permissionMode: PermissionMode;
+  }): Promise<AgentInfo | null> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return null;
+    try {
+      const params: Record<string, unknown> = {
+        homeId: home,
+        name: input.name.trim(),
+        executable: input.executable.trim(),
+        args: input.args,
+        projectId: input.projectId,
+        model: input.model?.trim() ? input.model.trim() : null,
+        permissionMode: input.permissionMode,
+      };
+      if (input.id) params.agentId = input.id;
+      const raw = await client.rpc<unknown>(
+        input.id ? "agents.update" : "agents.create",
+        params,
+      );
+      if (client !== this.client) return null;
+      const agent = toAgent(raw);
+      if (!agent) throw new Error("fovead 返回的 Agent 无效");
+      this.agents.update((list) =>
+        input.id ? list.map((item) => (item.id === agent.id ? agent : item)) : [...list, agent],
+      );
+      void this.refreshWorkspace();
+      return agent;
+    } catch (error) {
+      this.showNotice(`保存 Agent 失败：${messageOf(error)}`);
+      return null;
+    }
+  }
+
+  async deleteAgent(agentId: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return false;
+    try {
+      await client.rpc<unknown>("agents.delete", { homeId: home, agentId });
+      if (client !== this.client) return false;
+      this.agents.update((list) => list.filter((agent) => agent.id !== agentId));
+      if (this.selectedAgentId() === agentId) this.agentSelection.set(null);
+      void this.refreshWorkspace();
+      return true;
+    } catch (error) {
+      this.showNotice(`删除 Agent 失败：${messageOf(error)}`);
+      return false;
+    }
   }
 
   // ---------------------------------------------------------- conversations
@@ -581,6 +895,10 @@ export class FoveaStore {
     }
     this.draftParentId.set(null);
     this.draftContextIds.set([]);
+    this.draftProjectId.set(null);
+    this.draftIsolateWorktree.set(false);
+    this.draftModel.set(null);
+    this.draftPermissionMode.set(null);
     this.conversationId.set(targetId);
     this.reentry.set(null);
     this.restoreAgentSelection(home, home && targetId ? conversationKey(home, targetId) : null);
@@ -602,6 +920,8 @@ export class FoveaStore {
     }
     if (conversation?.parentId) void this.loadBranchContext(conversation, session);
     void this.loadMerges(home, targetId, session);
+    void this.loadRuns(home, targetId, session);
+    void this.attachActiveRuns(home, targetId, session);
     this.touch();
   }
 
@@ -617,6 +937,75 @@ export class FoveaStore {
     this.prefs.seenCounts[current.key] = total;
     this.reentry.set(null);
     this.touch();
+  }
+
+  private async loadRuns(
+    homeId: string,
+    conversationId: string,
+    session = this.session,
+  ): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    try {
+      const raw = await client.rpc<unknown>("runs.list", { homeId, conversationId });
+      if (session !== this.session || client !== this.client) return;
+      const runs = Array.isArray(raw)
+        ? raw.map(toPersistedRun).filter((run): run is PersistedRun => run !== null)
+        : [];
+      const key = conversationKey(homeId, conversationId);
+      this.persistedRuns.update((all) => ({ ...all, [key]: runs }));
+    } catch {
+      // Older daemons without run history still render message history.
+    }
+  }
+
+  /** Reattaches to runs still active in the daemon after a window/app reload. */
+  private async attachActiveRuns(
+    homeId: string,
+    conversationId: string,
+    session = this.session,
+  ): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    let raw: unknown;
+    try {
+      raw = await client.rpc<unknown>("runs.active", { homeId, conversationId });
+    } catch {
+      return;
+    }
+    if (session !== this.session || client !== this.client) return;
+    const key = conversationKey(homeId, conversationId);
+    if (this.runs()[key]) return;
+    const list = Array.isArray(raw) ? raw : [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      const id = typeof record.id === "string" ? record.id : null;
+      const agentId = typeof record.agentId === "string" ? record.agentId : null;
+      const seq =
+        typeof record.seq === "number" && Number.isSafeInteger(record.seq) && record.seq >= 0
+          ? record.seq
+          : null;
+      if (!id || !agentId || seq === null) continue;
+      const agentName = this.agents().find((agent) => agent.id === agentId)?.name ?? agentId;
+      const run: Run = {
+        id,
+        homeId,
+        conversationId,
+        agentId,
+        agentName,
+        userText: "",
+        text: typeof record.text === "string" ? record.text : "",
+        status: "streaming",
+        startedAt: this.now(),
+        tools: toToolCalls(record.tools),
+        plan: toPlanEntries(record.plan),
+        permissions: toPermissionSnapshots(record.permissions),
+      };
+      this.runs.update((all) => ({ ...all, [key]: run }));
+      this.runtime.resumeRun(id, seq);
+      break;
+    }
   }
 
   async refreshMessages(
@@ -662,6 +1051,13 @@ export class FoveaStore {
     title: string;
     parentId?: string | null;
     messageIds?: string[];
+    scope?: {
+      agentId: string;
+      projectId: string | null;
+      isolate: boolean;
+      model: string | null;
+      permissionMode: PermissionMode | null;
+    };
   }): Promise<Conversation | null> {
     const client = this.client;
     const home = this.homeId();
@@ -684,10 +1080,27 @@ export class FoveaStore {
       const conversation = toConversation(value);
       if (!conversation) throw new Error("fovead 返回的分支无效");
       this.conversations.update((list) => [...list, conversation]);
+      const scope = input.scope ?? {
+        agentId: this.selectedAgentId() ?? "",
+        projectId: null,
+        isolate: false,
+        model: null,
+        permissionMode: null,
+      };
+      let bound = true;
+      if (scope.agentId) {
+        bound = await this.applyNewScope(conversation.id, scope.agentId, {
+          projectId: scope.projectId,
+          isolate: scope.isolate,
+          model: scope.model,
+          permissionMode: scope.permissionMode,
+        });
+      }
       await this.openConversation(conversation.id, { initial: true });
       if (conversation.parentId) this.prefs.seenCounts[conversationKey(home, conversation.id)] = 0;
       this.touch();
-      return conversation;
+      if (!bound) return null;
+      return this.conversation() ?? conversation;
     } catch (error) {
       this.showNotice(`新建分支失败：${messageOf(error)}`);
       return null;
@@ -724,6 +1137,10 @@ export class FoveaStore {
     batch(() => {
       this.draftParentId.set(parent);
       this.draftContextIds.set(contextIds);
+      this.draftProjectId.set(null);
+      this.draftIsolateWorktree.set(false);
+      this.draftModel.set(null);
+      this.draftPermissionMode.set(null);
       this.conversationId.set(null);
       this.agentSelection.set(chosen);
       this.reentry.set(null);
@@ -896,6 +1313,12 @@ export class FoveaStore {
     return null;
   }
 
+  /** Persisted run snapshots for a conversation (tool/plan history). */
+  persistedRunsFor(conversationId?: string | null): PersistedRun[] {
+    const key = this.key(null, conversationId);
+    return key ? this.persistedRuns()[key] ?? [] : [];
+  }
+
   /** Persisted merges into this conversation (never merges made by other branches). */
   mergesFor(conversationId?: string | null): ConversationMerge[] {
     const id = conversationId ?? this.conversationId();
@@ -1041,6 +1464,12 @@ export class FoveaStore {
       const incoming = {
         requestId: event.requestId,
         title: event.title,
+        ...(event.kind ? { kind: event.kind } : {}),
+        ...(event.details ? { details: event.details } : {}),
+        ...(event.diffs && event.diffs.length > 0 ? { diffs: event.diffs } : {}),
+        ...(event.locations && event.locations.length > 0
+          ? { locations: event.locations }
+          : {}),
         options: event.options.map((option) => ({
           optionId: option.optionId,
           name: option.name,
@@ -1084,6 +1513,7 @@ export class FoveaStore {
     }
     // The refresh clears the local echo once the stored message is visible.
     void this.refreshMessages(run.homeId, run.conversationId);
+    void this.loadRuns(run.homeId, run.conversationId);
     // A completed (or failed) turn may change what needs attention.
     void this.refreshAttention(run.homeId);
   }
@@ -1177,9 +1607,18 @@ export class FoveaStore {
       this.showNotice("请选择 Agent，或先 Park 这条想法");
       return "no-agent";
     }
+    const draftScope = {
+      projectId: this.draftProjectId(),
+      isolate: this.draftIsolateWorktree(),
+      model: this.draftModel(),
+      permissionMode: this.draftPermissionMode(),
+    };
     let conversationId = this.conversationId();
     if (!conversationId) {
-      const created = await this.createConversationForText(trimmed);
+      const created = await this.createConversationForText(trimmed, {
+        agentId: agent.id,
+        ...draftScope,
+      });
       if (!created) return "ignored";
       conversationId = created.id;
     }
@@ -1191,6 +1630,8 @@ export class FoveaStore {
     // The chosen Agent follows the first message into the new conversation.
     this.agentSelection.set(agent.id);
     this.prefs.agentByConversation[activeKey] = agent.id;
+    const effectiveMode = this.effectivePermissionMode();
+    const effectiveModel = this.effectiveModel();
     if (scratch) this.setDraft(scratch, "");
     this.setDraft(activeKey, "");
     const runId = frameId("p");
@@ -1201,7 +1642,7 @@ export class FoveaStore {
       conversationId,
       agentId: agent.id,
       agentName: agent.name,
-      ...(agent.permissionMode ? { permissionMode: agent.permissionMode } : {}),
+      ...(effectiveMode ? { permissionMode: effectiveMode } : {}),
       userText: trimmed,
       text: "",
       status: "streaming",
@@ -1224,17 +1665,74 @@ export class FoveaStore {
       conversationId,
       agentId: agent.id,
       text: trimmed,
-      ...(agent.permissionMode ? { permissionMode: agent.permissionMode } : {}),
+      ...(effectiveMode ? { permissionMode: effectiveMode } : {}),
+      ...(effectiveModel ? { model: effectiveModel } : {}),
     };
     this.runtime.sendPrompt(request);
     return "prompted";
   }
-  private async createConversationForText(text: string): Promise<Conversation | null> {
+  private async applyNewScope(
+    conversationId: string,
+    agentId: string,
+    scope: {
+      projectId: string | null;
+      isolate: boolean;
+      model: string | null;
+      permissionMode: PermissionMode | null;
+    },
+  ): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return false;
+    if (scope.isolate && !scope.projectId) {
+      this.showNotice("独立 Worktree 需要先选择项目");
+      return false;
+    }
+    if (scope.projectId || scope.isolate) {
+      try {
+        const raw = await client.rpc<unknown>("conversations.bindProject", {
+          homeId: home,
+          conversationId,
+          projectId: scope.projectId,
+          isolate: Boolean(scope.projectId) && scope.isolate,
+        });
+        if (client !== this.client) return false;
+        this.applyScope(conversationId, raw);
+      } catch (error) {
+        if (client === this.client) this.showNotice(`绑定项目失败：${messageOf(error)}`);
+        return false;
+      }
+    }
+    const params: Record<string, unknown> = { homeId: home, conversationId, agentId };
+    if (scope.model) params.model = scope.model;
+    if (scope.permissionMode) params.permissionMode = scope.permissionMode;
+    try {
+      const raw = await client.rpc<unknown>("conversations.bindAgent", params);
+      if (client !== this.client) return false;
+      this.applyScope(conversationId, raw);
+    } catch (error) {
+      if (client === this.client) this.showNotice(`绑定 Agent 失败：${messageOf(error)}`);
+      return false;
+    }
+    return true;
+  }
+
+  private async createConversationForText(
+    text: string,
+    scope: {
+      agentId: string;
+      projectId: string | null;
+      isolate: boolean;
+      model: string | null;
+      permissionMode: PermissionMode | null;
+    },
+  ): Promise<Conversation | null> {
     const parentId = this.draftParentId();
     return this.createConversation({
       title: titleFromText(text),
       parentId,
       messageIds: parentId ? this.draftContextIds().slice() : [],
+      scope,
     });
   }
   cancelRun(): void {
@@ -1274,6 +1772,18 @@ export class FoveaStore {
     this.touch();
   }
 
+  /** Routing fields shared by workspace, git, and terminal RPCs. */
+  private workspaceTarget(agentId: string): Record<string, unknown> {
+    const home = this.homeId();
+    const conversationId = this.conversationId();
+    const projectId = conversationId ? null : this.effectiveProject()?.id ?? null;
+    return {
+      homeId: home,
+      agentId,
+      ...(conversationId ? { conversationId } : projectId ? { projectId } : {}),
+    };
+  }
+
   private clearWorkspace(): void {
     batch(() => {
       this.workspace.set(null);
@@ -1295,9 +1805,10 @@ export class FoveaStore {
       return;
     }
     try {
+      const target = this.workspaceTarget(agent.id);
       const [rawListing, rawStatus] = await Promise.all([
-        client.rpc<unknown>("workspace.files", { homeId: home, agentId: agent.id, path: "" }),
-        client.rpc<unknown>("git.status", { homeId: home, agentId: agent.id }),
+        client.rpc<unknown>("workspace.files", { ...target, path: "" }),
+        client.rpc<unknown>("git.status", target),
       ]);
       if (version !== this.workspaceVersion || client !== this.client) return;
       const listing = toWorkspaceListing(rawListing);
@@ -1326,8 +1837,7 @@ export class FoveaStore {
     const version = ++this.workspaceVersion;
     try {
       const raw = await client.rpc<unknown>("workspace.files", {
-        homeId: home,
-        agentId: agent.id,
+        ...this.workspaceTarget(agent.id),
         path,
       });
       if (version !== this.workspaceVersion || client !== this.client) return;
@@ -1353,8 +1863,7 @@ export class FoveaStore {
     const version = ++this.workspaceVersion;
     try {
       const raw = await client.rpc<unknown>("workspace.read", {
-        homeId: home,
-        agentId: agent.id,
+        ...this.workspaceTarget(agent.id),
         path,
       });
       if (version !== this.workspaceVersion || client !== this.client) return;
@@ -1382,8 +1891,7 @@ export class FoveaStore {
     }
     try {
       const raw = await client.rpc<unknown>("workspace.write", {
-        homeId: home,
-        agentId: agent.id,
+        ...this.workspaceTarget(agent.id),
         path: file.path,
         text,
         baseRevision: file.revision,
@@ -1407,7 +1915,7 @@ export class FoveaStore {
     const agent = this.agent();
     if (!client || !home || !agent) return;
     try {
-      const raw = await client.rpc<unknown>("git.status", { homeId: home, agentId: agent.id });
+      const raw = await client.rpc<unknown>("git.status", this.workspaceTarget(agent.id));
       if (client !== this.client || this.agent()?.id !== agent.id) return;
       const status = toGitStatus(raw);
       if (!status) throw new Error("git response invalid");
@@ -1427,7 +1935,7 @@ export class FoveaStore {
     if (!client || !home || !agent) return;
     const version = ++this.workspaceVersion;
     try {
-      const params: Record<string, unknown> = { homeId: home, agentId: agent.id };
+      const params: Record<string, unknown> = { ...this.workspaceTarget(agent.id) };
       if (path) params.path = path;
       const raw = await client.rpc<unknown>("git.diff", params);
       if (version !== this.workspaceVersion || client !== this.client) return;
@@ -1447,6 +1955,51 @@ export class FoveaStore {
   terminalsFor(homeId: string, agentId: string): TerminalSession[] {
     return Object.values(this.terminals()).filter(
       (terminal) => terminal.homeId === homeId && terminal.agentId === agentId,
+    );
+  }
+
+  /** Reattaches live PTYs from the daemon after an automatic reconnect. */
+  private async reattachTerminals(): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    const pending = Object.values(this.terminals()).filter(
+      (terminal) => terminal.status === "reconnecting",
+    );
+    await Promise.all(
+      pending.map(async (terminal) => {
+        try {
+          const raw = await client.rpc<unknown>("terminal.attach", {
+            homeId: terminal.homeId,
+            agentId: terminal.agentId,
+            id: terminal.id,
+          });
+          if (client !== this.client) return;
+          const record =
+            raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+          const data = record && typeof record.data === "string" ? record.data : null;
+          const start =
+            record && typeof record.start === "number" && Number.isSafeInteger(record.start)
+              ? record.start
+              : null;
+          if (data === null || start === null) throw new Error("terminal attach response invalid");
+          this.updateTerminal(terminal.id, (current) => ({
+            ...current,
+            output: data,
+            outputStart: start,
+            status: "running",
+            error: null,
+          }));
+          void this.flushTerminalInput(terminal.id);
+        } catch (error) {
+          if (client !== this.client) return;
+          this.terminalQueues.delete(terminal.id);
+          this.updateTerminal(terminal.id, (current) => ({
+            ...current,
+            status: "error",
+            error: `终端已结束或无法重连：${messageOf(error)}`,
+          }));
+        }
+      }),
     );
   }
 
@@ -1475,6 +2028,7 @@ export class FoveaStore {
     });
     try {
       await client.rpc("terminal.start", {
+        ...this.workspaceTarget(agentId),
         homeId,
         agentId,
         terminalId: id,
@@ -1485,6 +2039,7 @@ export class FoveaStore {
       this.updateTerminal(id, (terminal) =>
         terminal.status === "starting" ? { ...terminal, status: "running" } : terminal,
       );
+      if (this.terminals()[id]?.status === "running") void this.flushTerminalInput(id);
     } catch (error) {
       this.updateTerminal(id, (terminal) => ({
         ...terminal,
@@ -1496,19 +2051,63 @@ export class FoveaStore {
   }
 
   terminalInput(id: string, data: string): void {
+    const terminal = this.terminals()[id];
+    if (
+      !terminal ||
+      !this.client ||
+      terminal.status === "exited" ||
+      terminal.status === "error"
+    ) {
+      return;
+    }
+    const queue = this.terminalQueues.get(id) ?? { pending: "", busy: false };
+    queue.pending += data;
+    this.terminalQueues.set(id, queue);
+    void this.flushTerminalInput(id);
+  }
+
+  /** Sends terminal input FIFO: one write RPC in flight, later keys coalesced. */
+  private async flushTerminalInput(id: string): Promise<void> {
+    const queue = this.terminalQueues.get(id);
     const client = this.client;
     const terminal = this.terminals()[id];
-    if (!client || !terminal || terminal.status === "exited" || terminal.status === "error") return;
-    void client
-      .rpc("terminal.write", {
+    if (!queue || queue.busy || !client || !terminal) return;
+    if (terminal.status !== "running") return;
+    if (queue.pending.length === 0) {
+      this.terminalQueues.delete(id);
+      return;
+    }
+    let end = Math.min(16_384, queue.pending.length);
+    // Never split a surrogate pair between two RPC chunks.
+    if (end < queue.pending.length && end > 0) {
+      const code = queue.pending.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+    }
+    const chunk = queue.pending.slice(0, end);
+    queue.pending = queue.pending.slice(end);
+    queue.busy = true;
+    try {
+      await client.rpc("terminal.write", {
         homeId: terminal.homeId,
         agentId: terminal.agentId,
         id,
-        data,
-      })
-      .catch((error: unknown) => {
-        this.updateTerminal(id, (current) => ({ ...current, error: messageOf(error) }));
+        data: chunk,
       });
+    } catch (error) {
+      queue.busy = false;
+      queue.pending = "";
+      this.terminalQueues.delete(id);
+      this.updateTerminal(id, (current) => ({ ...current, error: messageOf(error) }));
+      return;
+    }
+    queue.busy = false;
+    if (this.terminalQueues.get(id) === queue) {
+      if (queue.pending.length > 0 && this.client === client) {
+        void this.flushTerminalInput(id);
+      } else if (queue.pending.length === 0) {
+        this.terminalQueues.delete(id);
+      }
+    }
   }
 
   resizeTerminal(id: string, cols: number, rows: number): void {
@@ -1531,6 +2130,7 @@ export class FoveaStore {
   closeTerminal(id: string): void {
     const terminal = this.terminals()[id];
     if (!terminal) return;
+    this.terminalQueues.delete(id);
     batch(() => {
       this.terminals.update((all) => {
         const next = { ...all };
@@ -1687,6 +2287,12 @@ function parseAgents(raw: unknown, homeId: string): AgentInfo[] {
         .map(toAgent)
         .filter((agent): agent is AgentInfo => agent !== null)
         .filter((agent) => !agent.homeId || agent.homeId === homeId)
+    : [];
+}
+
+function parseProjects(raw: unknown): ProjectInfo[] {
+  return Array.isArray(raw)
+    ? raw.map(toProject).filter((project): project is ProjectInfo => project !== null)
     : [];
 }
 

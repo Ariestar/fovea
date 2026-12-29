@@ -48,17 +48,20 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 ## 已接通的真实能力
 
 - Home、分支、选中上下文分叉、手动合流记录与离线 Home 迁移。
-- ACP Agent 会话：流式回复、工具调用、Plan、权限请求/决策、Ask/Full access 策略、取消；多个 Agent 会话独立运行。
+- 每个 Home 自带 Projects / Agents 配置：在设置 →「工作区与 Agent」中维护项目目录与 ACP Agent（可执行文件、参数、默认项目、模型、权限）；从 `fovead.json` 迁入的 Agent 首次启动时写入 Home，之后由存储与 UI 管理。新建 Home 也能直接配置项目与 Agent、创建首条分支并发送。
+- ACP Agent 会话：流式回复、工具调用、Plan、权限请求/决策、Ask/Full access 策略、取消；多个 Agent 会话独立运行。权限请求携带工具 kind、命令/参数详情、文件位置与统一 Diff 预览。
+- 对话执行范围：Composer 可切换项目、独立 Git Worktree、模型与 Ask / Full Access；范围持久化到对话，Workspace / Git / Terminal 与 Agent 进程按绑定的 worktree → project → Agent 默认项目解析工作目录，未隔离时回到项目目录。
+- ACP 会话与 Run 历史：按 `(conversation, agent, cwd)` 持久化 ACP session id，新进程启动时支持 `session/load` 恢复；Run 的正文、工具调用、Plan、状态与错误落库并在转写中恢复；窗口重新加载可发现活动 Run 并通过 `resume` 重挂载；daemon 重启会把未结束 Run 标记为中断。
 - 对话拓扑、Markdown 阅读、快速分叉、右键分叉菜单、证据查看与复制。
-- 右栏 `Context` / `Files` / `Git` / `Terminal`：文件目录浏览、代码查看与编辑保存（`Editor`），Git 分支与工作区变更状态、按文件或全量查看 Diff（`DiffView`），数据来自选中 Agent 的配置工作目录。路径限定在工作区内；文件读取与写入上限 512 KiB、Diff 512 KiB 截断；保存为原子替换并校验打开时的版本，文件被外部改动时拒绝覆盖。
-- `Terminal`：通过 `portable-pty` 在选中 Agent 的工作目录启动原生 Shell，输出经连接以终端帧流式推送并由 `nsh/base` 的 `Terminal` 仿真渲染；支持输入、尺寸同步、多终端切换与关闭，终端属于当前连接并在断开或关闭时终止。
+- 右栏 `Context` / `Files` / `Git` / `Terminal`：文件目录浏览、代码查看与编辑保存（`Editor`），Git 分支与工作区变更状态、按文件或全量查看 Diff（`DiffView`），数据来自当前对话绑定的 worktree / project（回退 Agent 默认项目）。路径限定在工作区内；文件读取与写入上限 512 KiB、Diff 512 KiB 截断；保存为原子替换并校验打开时的版本，文件被外部改动时拒绝覆盖；未跟踪文件也能查看新增内容 Diff。
+- `Terminal`：通过 `portable-pty` 在对话绑定的工作目录启动原生 Shell，输出由 `nsh/base` 的 `Terminal` 仿真渲染；输入在客户端按终端 FIFO 合批串行发送，尺寸同步；终端由 daemon 保留有界输出缓冲，断线重连后 `terminal.attach` 重放快照并继续推流，显式关闭或进程退出才结束。
 - 左侧按状态分成扁平的 `Working` / `Snoozed` / `Quiet` 三层：当前、运行中或有未读/错误的对话归 Working；其余归 Quiet；分支可 Snooze 到 Snoozed 并 Wake，状态随本机偏好持久化。
 - Attention 指令队列、条件指令创建/取消、注意力数据刷新。
 - Park / Parked、Contemplate、原生设置面板（跟随系统/浅色/深色与按模式风格）、原生系统菜单。
 - 全局快捷键：`Mod+K` 命令面板、`P` Park、`T` Contemplate、`F` Spotlight、`?` / `Ctrl+/` 快捷键说明、`Esc` 关闭（输入时不抢焦点）。
 - Worktree 总览：从顶栏或命令面板查看当前 Home 的分支来源、运行中会话、本机错误、Needs you / Parked 统计和已配置 Agent 权限。
 - Spotlight：聚焦当前对话，隐藏侧栏与右栏；可随时恢复，输入框内按 `F` 不触发。
-- 断线自动重连：非预期断线按有界退避重连，重连后只对活动 run 发送 `resume { id, after }` 续传，不重发 prompt；凭据只保留内存。
+- 断线自动重连：非预期断线按有界退避重连，重连后只对活动 run 发送 `resume { id, after }` 续传，不重发 prompt，并重新附着仍存活的终端；凭据只保留内存。
 
 ## 代码结构
 
@@ -81,7 +84,8 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 ## 当前已知边界
 
 - `conversations` 尚无重命名/删除接口；分支标题在首句或创建时确定。
-- 部分 Agent 的 `model` 仅作为配置展示，ACP v1 会话未提供通用模型设置字段。
-- daemon 重启会结束内存中的 Agent 会话；实时 run 事件/工具结果尚未全部持久化。
-- Git 状态与 Diff 仍为只读；新建/删除/重命名文件、PR 创建/评审、Worktree 创建与 Proof/Before-After 证据面板、远程环境管理尚未接入。
+- 模型覆盖会持久化到对话并记录进 Run，但 ACP v1 没有通用模型切换字段；实际切换能力取决于具体 Agent。未声明 `loadSession` 的 Agent 在 daemon 重启或会话驱逐后会新建 ACP Session（Fovea 消息历史仍在，但 Agent 上下文不保证恢复）。
+- daemon 重启会结束进行中的 Agent 进程；已落库的 Run 会标记为 interrupted，支持 `session/load` 的 Agent 在下一次发送时恢复 ACP 会话。
+- Git 状态与 Diff 仍为只读；无 stage/commit/history 操作。新建/删除/重命名文件、PR 创建/评审、完整 Git 面板与 Proof/Before-After 证据面板、远程环境管理尚未接入。
+- Worktree 删除会先关闭占用它的对话 Agent 会话；Linux/macOS 上终端与项目目录行为尚未真机验证。
 - `fovea-connect` 的 SSH/Tailscale 能力仍是独立工具，客户端多环境连接管理还在重构中。

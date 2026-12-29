@@ -4,7 +4,6 @@
 //! configuration. Clients never pass filesystem roots; relative paths are
 //! confined to that canonical directory.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -14,8 +13,6 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::config::Profile;
-
 const MAX_ENTRIES: usize = 1000;
 const MAX_FILE_BYTES: usize = 512 * 1024;
 const MAX_WRITE_BYTES: usize = 512 * 1024;
@@ -24,77 +21,32 @@ const SKIPPED_DIRS: [&str; 3] = [".git", "node_modules", "target"];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Target {
-    home_id: String,
-    agent_id: String,
-}
-
-/// Target fields shared by every workspace, git, and terminal RPC; each
-/// method validates its own remaining parameters.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentRef {
-    home_id: String,
-    agent_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WriteParams {
-    home_id: String,
-    agent_id: String,
     path: String,
     text: String,
     base_revision: String,
 }
 
-/// Returns the configured agent for `workspace.*` / `git.*` requests.
-pub(crate) fn profile_for(agents: &BTreeMap<String, Profile>, params: &Value) -> Result<Profile> {
-    let target: AgentRef =
-        serde_json::from_value(params.clone()).context("invalid workspace target")?;
-    agents
-        .get(&target.agent_id)
-        .filter(|profile| profile.home_id == target.home_id)
-        .cloned()
-        .context("agent not configured for this Home")
-}
-
-/// Runs one read-only workspace RPC against the configured agent directory.
-pub(crate) fn call(profile: &Profile, method: &str, params: Value) -> Result<Value> {
-    let root = profile.cwd.canonicalize().with_context(|| {
-        format!(
-            "workspace directory is not available: {}",
-            profile.cwd.display()
-        )
-    })?;
-    if method == "workspace.write" {
-        let params: WriteParams =
-            serde_json::from_value(params).context("invalid workspace.write params")?;
-        ensure!(
-            params.home_id == profile.home_id && !params.agent_id.is_empty(),
-            "invalid workspace target"
-        );
-        return write_text_file(&root, &params.path, &params.text, &params.base_revision);
-    }
+/// Runs one workspace RPC against the already-resolved workspace directory.
+pub(crate) fn call(root: &Path, method: &str, params: Value) -> Result<Value> {
+    let root = root
+        .canonicalize()
+        .with_context(|| format!("workspace directory is not available: {}", root.display()))?;
     let Value::Object(mut fields) = params else {
         bail!("invalid workspace params");
     };
-    let path = match fields.remove("path") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(path)) => Some(path),
-        Some(_) => bail!("invalid workspace path"),
-    };
-    let target: Target =
-        serde_json::from_value(Value::Object(fields)).context("invalid workspace target")?;
-    ensure!(
-        target.home_id == profile.home_id && !target.agent_id.is_empty(),
-        "invalid workspace target"
-    );
+    // Routing fields were resolved to `root` by the dispatcher; drop them before
+    // each method validates its own parameters.
+    for key in ["homeId", "agentId", "conversationId", "projectId"] {
+        fields.remove(key);
+    }
     match method {
         "workspace.files" => {
+            let path = take_path(&mut fields)?;
             let relative = path.unwrap_or_default();
             let dir = resolve_existing(&root, &relative)?;
             ensure!(dir.is_dir(), "path is not a directory");
+            ensure!(fields.is_empty(), "unexpected workspace.files params");
             let entries = list_dir(&dir, &relative)?;
             Ok(json!({
                 "path": relative,
@@ -103,7 +55,8 @@ pub(crate) fn call(profile: &Profile, method: &str, params: Value) -> Result<Val
             }))
         }
         "workspace.read" => {
-            let path = path.context("path must not be empty")?;
+            let path = take_path(&mut fields)?.context("path must not be empty")?;
+            ensure!(fields.is_empty(), "unexpected workspace.read params");
             validate_relative(&path)?;
             ensure!(!path.is_empty(), "path must not be empty");
             let file = resolve_existing(&root, &path)?;
@@ -116,15 +69,33 @@ pub(crate) fn call(profile: &Profile, method: &str, params: Value) -> Result<Val
                 "revision": content.revision,
             }))
         }
-        "git.status" => git_status(&root),
+        "workspace.write" => {
+            let params: WriteParams = serde_json::from_value(Value::Object(fields))
+                .context("invalid workspace.write params")?;
+            write_text_file(&root, &params.path, &params.text, &params.base_revision)
+        }
+        "git.status" => {
+            ensure!(fields.is_empty(), "unexpected git.status params");
+            git_status(&root)
+        }
         "git.diff" => {
-            let relative = path.filter(|path| !path.is_empty());
+            let relative = take_path(&mut fields)?;
+            let relative = relative.filter(|path| !path.is_empty());
+            ensure!(fields.is_empty(), "unexpected git.diff params");
             if let Some(path) = &relative {
                 validate_relative(path)?;
             }
             git_diff(&root, relative.as_deref())
         }
         _ => bail!("unknown workspace method"),
+    }
+}
+
+fn take_path(fields: &mut serde_json::Map<String, Value>) -> Result<Option<String>> {
+    match fields.remove("path") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(path)) => Ok(Some(path)),
+        Some(_) => bail!("invalid workspace path"),
     }
 }
 
@@ -408,8 +379,31 @@ fn git_diff(root: &Path, path: Option<&str>) -> Result<Value> {
     if let Some(path) = path {
         args.push(path);
     }
-    let output = run_git(root, &args)?;
-    if !output.status.success() {
+    let mut output = run_git(root, &args)?;
+    // `git diff` omits untracked files; synthesize their patch with --no-index.
+    if let Some(path) = path {
+        let tracked = run_git(root, &["ls-files", "--error-unmatch", "--", path])
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+        if !tracked {
+            let untracked = run_git(
+                root,
+                &[
+                    "diff",
+                    "--no-index",
+                    "--no-ext-diff",
+                    "--no-color",
+                    "--",
+                    "/dev/null",
+                    path,
+                ],
+            )?;
+            if untracked.status.success() || untracked.status.code() == Some(1) {
+                output = untracked;
+            }
+        }
+    }
+    if !output.status.success() && output.status.code() != Some(1) {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
     let mut bytes = output.stdout;
@@ -427,23 +421,99 @@ fn git_diff(root: &Path, path: Option<&str>) -> Result<Value> {
     }))
 }
 
+/// Canonical data-directory location of a conversation's Fovea worktree.
+pub(crate) fn worktree_path(data_root: &Path, home_id: &str, conversation_id: &str) -> PathBuf {
+    data_root
+        .join("worktrees")
+        .join(home_id)
+        .join(conversation_id)
+}
+
+/// Creates an isolated Git worktree for one conversation.
+pub(crate) fn create_worktree(
+    project_path: &Path,
+    worktree_path: &Path,
+    branch: &str,
+) -> Result<()> {
+    let project = project_path.canonicalize().with_context(|| {
+        format!(
+            "project directory is not available: {}",
+            project_path.display()
+        )
+    })?;
+    ensure!(git_repo(&project)?, "project is not a Git repository");
+    ensure!(
+        branch
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_')),
+        "invalid worktree branch"
+    );
+    ensure!(
+        !worktree_path.exists(),
+        "worktree directory already exists: {}",
+        worktree_path.display()
+    );
+    if let Some(parent) = worktree_path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let path_text = worktree_path
+        .to_str()
+        .context("worktree path is not UTF-8")?;
+    let output = run_git(
+        &project,
+        &["worktree", "add", "-b", branch, path_text, "HEAD"],
+    )?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Removes a Fovea-created worktree and its branch; retries on Windows while
+/// a just-closed agent process releases its working directory handle.
+pub(crate) fn remove_worktree(
+    project_path: &Path,
+    worktree_path: &Path,
+    branch: &str,
+) -> Result<()> {
+    let project = project_path.canonicalize().with_context(|| {
+        format!(
+            "project directory is not available: {}",
+            project_path.display()
+        )
+    })?;
+    ensure!(git_repo(&project)?, "project is not a Git repository");
+    let path_text = worktree_path
+        .to_str()
+        .context("worktree path is not UTF-8")?;
+    let mut last_error = String::new();
+    let mut removed = false;
+    for attempt in 0..40 {
+        let output = run_git(&project, &["worktree", "remove", "--force", path_text])?;
+        if output.status.success() || !worktree_path.exists() {
+            removed = true;
+            break;
+        }
+        last_error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if attempt < 39 {
+            std::thread::sleep(std::time::Duration::from_millis(75));
+        }
+    }
+    if !removed {
+        bail!("{last_error}");
+    }
+    let _ = run_git(&project, &["worktree", "prune"]);
+    if !branch.is_empty() {
+        let _ = run_git(&project, &["branch", "-D", branch]);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
-
-    fn profile(cwd: &Path) -> Profile {
-        Profile {
-            name: "Test".into(),
-            home_id: "home-1".into(),
-            executable: PathBuf::from("/bin/true"),
-            args: Vec::new(),
-            cwd: cwd.to_path_buf(),
-            model: None,
-            permission_mode: fovea_acp::PermissionMode::Ask,
-        }
-    }
 
     #[test]
     fn list_and_read_are_confined_to_the_workspace() {
@@ -452,9 +522,9 @@ mod tests {
         fs::create_dir_all(dir.path().join("node_modules")).unwrap();
         fs::write(dir.path().join("src/main.ts"), "export const x = 1;\n").unwrap();
         fs::write(dir.path().join("notes.md"), "# hi\n").unwrap();
-        let profile = profile(dir.path());
+        let root = dir.path();
         let listed = call(
-            &profile,
+            root,
             "workspace.files",
             json!({"homeId":"home-1","agentId":"a","path":""}),
         )
@@ -467,7 +537,7 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["src", "notes.md"]);
         let read = call(
-            &profile,
+            root,
             "workspace.read",
             json!({"homeId":"home-1","agentId":"a","path":"src/main.ts"}),
         )
@@ -475,7 +545,7 @@ mod tests {
         assert_eq!(read["text"], "export const x = 1;\n");
         for path in ["../outside", "/etc/passwd", "src/../../outside"] {
             let result = call(
-                &profile,
+                root,
                 "workspace.read",
                 json!({"homeId":"home-1","agentId":"a","path":path}),
             );
@@ -487,10 +557,10 @@ mod tests {
     fn binary_files_are_rejected() {
         let dir = tempdir().unwrap();
         fs::write(dir.path().join("bin.dat"), [0u8, 1, 2]).unwrap();
-        let profile = profile(dir.path());
+        let root = dir.path();
         assert!(
             call(
-                &profile,
+                root,
                 "workspace.read",
                 json!({"homeId":"home-1","agentId":"a","path":"bin.dat"})
             )
@@ -527,39 +597,45 @@ mod tests {
             "init",
         ]);
         fs::write(dir.path().join("a.txt"), "new\n").unwrap();
-        let profile = profile(dir.path());
-        let status = call(
-            &profile,
-            "git.status",
-            json!({"homeId":"home-1","agentId":"a"}),
-        )
-        .unwrap();
+        let root = dir.path();
+        let status = call(root, "git.status", json!({"homeId":"home-1","agentId":"a"})).unwrap();
         assert_eq!(status["isGit"], true);
         assert!(status["branch"].as_str().is_some());
         assert_eq!(status["files"][0]["path"], "a.txt");
         let diff = call(
-            &profile,
+            root,
             "git.diff",
             json!({"homeId":"home-1","agentId":"a","path":"a.txt"}),
         )
         .unwrap();
         assert!(diff["patch"].as_str().unwrap().contains("-old"));
         assert!(diff["patch"].as_str().unwrap().contains("+new"));
+        fs::write(dir.path().join("new.txt"), "fresh\n").unwrap();
+        let untracked = call(
+            root,
+            "git.diff",
+            json!({"homeId":"home-1","agentId":"a","path":"new.txt"}),
+        )
+        .unwrap();
+        assert!(
+            untracked["patch"].as_str().unwrap().contains("+fresh"),
+            "untracked patch: {untracked}"
+        );
     }
     #[test]
     fn writes_existing_text_files_with_revision_guard() {
         let dir = tempdir().unwrap();
         fs::write(dir.path().join("notes.md"), "v1\n").unwrap();
-        let profile = profile(dir.path());
+        let root = dir.path();
         let loaded = call(
-            &profile,
+            root,
             "workspace.read",
             json!({"homeId":"home-1","agentId":"a","path":"notes.md"}),
         )
         .unwrap();
         let rev = loaded["revision"].as_str().unwrap();
         let saved = call(
-            &profile,
+            root,
             "workspace.write",
             json!({
                 "homeId":"home-1",
@@ -576,7 +652,7 @@ mod tests {
             "v2\n"
         );
         let stale = call(
-            &profile,
+            root,
             "workspace.write",
             json!({
                 "homeId":"home-1",
@@ -592,7 +668,7 @@ mod tests {
             "v2\n"
         );
         let escaped = call(
-            &profile,
+            root,
             "workspace.write",
             json!({
                 "homeId":"home-1",

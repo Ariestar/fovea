@@ -136,3 +136,127 @@ test("Terminal tab starts a workspace shell and closes it", async () => {
   await app.waitFor("id:terminal-open");
   await app.waitUntil(() => !app.shows("id:terminal-view"));
 });
+
+test("Composer switches model and permission mode, and binds a project worktree", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+
+  await app.waitFor("id:model-chip");
+  expect(app.texts("id:model-chip").join(" ")).toContain("claude-sonnet-5-6");
+  await app.press("id:model-chip");
+  await app.waitFor("id:model-option-gpt-5_2-codex");
+  await app.press("id:model-option-gpt-5_2-codex");
+  await app.waitUntil(() => app.texts("id:model-chip").join(" ").includes("gpt-5.2-codex"));
+
+  expect(app.texts("id:permission-label").join(" ")).toContain("Ask");
+  await app.press("id:permission-badge");
+  await app.waitFor("id:permission-mode-full_access");
+  await app.press("id:permission-mode-full_access");
+  await app.waitUntil(() =>
+    app.texts("id:permission-label").join(" ").includes("完全访问"),
+  );
+
+  await app.press("id:project-chip");
+  await app.waitFor("id:project-option-project_docs");
+  await app.press("id:project-option-project_docs");
+  await app.waitUntil(() => app.texts("id:project-chip").join(" ").includes("docs-site"));
+  await app.press("id:project-chip");
+  await app.waitFor("id:worktree-toggle");
+  await app.press("id:worktree-toggle");
+  await app.waitFor("id:project-worktree-badge");
+  expect(app.texts("id:project-chip").join(" ")).toContain("docs-site");
+});
+
+test("Persisted run tools and plan are restored in the transcript", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+  await app.waitFor("id:persisted-run-meta-run-history-1");
+  expect(joined(app)).toContain("Inspect repo");
+  expect(joined(app)).toContain("Run tests");
+});
+
+test("Permission requests show command details, locations, and diffs", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+  await app.waitFor("id:composer");
+  await app.type("id:composer", "需要权限");
+  await app.press("id:send");
+  await app.waitUntil(() => joined(app).includes("允许运行本地验证命令？"));
+  await app.waitUntil(() => joined(app).includes("cargo test --workspace"));
+  expect(joined(app)).toContain("src/main.ts:1");
+  expect(joined(app)).toContain("execute");
+});
+
+test("Workbench settings adds a project and an agent", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+  await app.press("id:open-settings");
+  await app.waitFor("id:open-workbench");
+  await app.press("id:open-workbench");
+  await app.waitFor("id:workbench-tab-projects");
+  expect(joined(app)).toContain("/workspace/fovea-demo");
+
+  await app.type("id:project-name-input", "new-proj");
+  await app.type("id:project-path-input", "/workspace/new-proj");
+  await app.press("id:project-add");
+  await app.waitUntil(() => joined(app).includes("/workspace/new-proj"));
+
+  await app.press("id:workbench-tab-agents");
+  await app.waitFor("id:agent-name-input");
+  await app.type("id:agent-name-input", "Added Agent");
+  await app.type("id:agent-executable-input", "/usr/local/bin/added-agent");
+  await app.type("id:agent-model-input", "added-model");
+  await app.press("id:agent-project-option-2");
+  await app.press("id:agent-save");
+  await app.waitUntil(() => joined(app).includes("Added Agent"));
+  await app.press("id:workbench-close");
+  await app.waitUntil(() => !app.shows("id:workbench-tab-projects"));
+});
+
+test("A new Home can add a project and agent, create a branch, and send", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+
+  await app.press("id:home-chip");
+  await app.waitFor("id:home-create-toggle");
+  await app.press("id:home-create-toggle");
+  await app.waitFor("id:home-name");
+  await app.type("id:home-name", "Fresh Home");
+  await app.press("id:home-create-submit");
+  await app.waitUntil(() => joined(app).includes("Fresh Home"));
+  await app.waitUntil(() => joined(app).includes("未配置 Agent"));
+
+  await app.press("id:open-settings");
+  await app.waitFor("id:open-workbench");
+  await app.press("id:open-workbench");
+  await app.waitFor("id:workbench-tab-projects");
+  await app.type("id:project-name-input", "fresh-project");
+  await app.type("id:project-path-input", "/workspace/fresh-project");
+  await app.press("id:project-add");
+  await app.waitUntil(() => joined(app).includes("/workspace/fresh-project"));
+  await app.press("id:workbench-tab-agents");
+  await app.waitFor("id:agent-name-input");
+  await app.type("id:agent-name-input", "Fresh Agent");
+  await app.type("id:agent-executable-input", "/usr/local/bin/fresh-agent");
+  await app.type("id:agent-model-input", "fresh-model");
+  await app.press("id:agent-project-option-0");
+  await app.press("id:agent-save");
+  await app.waitUntil(() => joined(app).includes("Fresh Agent"));
+  await app.press("id:workbench-close");
+  await app.waitUntil(() => !app.shows("id:workbench-tab-projects"));
+
+  await app.press("id:new-branch-top");
+  await app.waitFor("id:branch-title");
+  await app.type("id:branch-title", "First branch");
+  await app.press("id:branch-create");
+  await app.waitUntil(() => joined(app).includes("First branch"));
+  await app.waitFor("id:composer");
+  await app.type("id:composer", "开始执行");
+  await app.press("id:send");
+  await app.waitUntil(() => joined(app).includes("收到。"));
+});

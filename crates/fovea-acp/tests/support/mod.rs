@@ -86,10 +86,21 @@ pub struct Harness {
     events: mpsc::Receiver<Event>,
     task: Option<JoinHandle<anyhow::Result<()>>>,
     dir: TempDir,
+    notice: Option<mpsc::Receiver<String>>,
 }
 
 impl Harness {
     pub fn spawn(scenario: &str) -> Self {
+        Self::spawn_inner(scenario, None)
+    }
+
+    /// Runs the bridge with an optional stored ACP session id and returns the
+    /// session notice channel alongside it.
+    pub fn spawn_resume(scenario: &str, session_id: Option<&str>) -> Self {
+        Self::spawn_inner(scenario, session_id.map(str::to_owned))
+    }
+
+    fn spawn_inner(scenario: &str, resume_session: Option<String>) -> Self {
         let dir = TempDir::new(scenario);
         let executable = mock_agent();
         let args = vec![
@@ -99,15 +110,38 @@ impl Harness {
         let cwd = dir.path().to_path_buf();
         let (command_tx, command_rx) = mpsc::channel(16);
         let (event_tx, event_rx) = mpsc::channel(16);
+        let (notice_tx, notice_rx) = mpsc::channel::<String>(4);
         let task = tokio::spawn(async move {
-            fovea_acp::run(executable, args, cwd, command_rx, event_tx).await
+            let notice = std::sync::Arc::new(move |session_id: String| {
+                let _ = notice_tx.try_send(session_id);
+            });
+            fovea_acp::run_resume(
+                executable,
+                args,
+                cwd,
+                resume_session,
+                Some(notice),
+                command_rx,
+                event_tx,
+            )
+            .await
         });
         Self {
             commands: Some(command_tx),
             events: event_rx,
             task: Some(task),
             dir,
+            notice: Some(notice_rx),
         }
+    }
+
+    /// Takes the session id reported by the bridge handshake (created or loaded).
+    pub async fn session_notice(&mut self) -> Option<String> {
+        let mut rx = self.notice.take()?;
+        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .ok()
+            .flatten()
     }
 
     pub fn dir(&self) -> &Path {

@@ -17,6 +17,17 @@ export interface AgentInfo {
   permissionMode?: PermissionMode;
   /** Configured working directory of the agent, shown/read through workspace RPCs. */
   workspace?: { name: string; path: string };
+  projectId?: string;
+  executable?: string;
+  args?: string[];
+  createdAt?: string;
+}
+
+export interface ProjectInfo {
+  id: string;
+  name: string;
+  path: string;
+  createdAt?: string;
 }
 export interface ToolCall {
   callId: string;
@@ -35,10 +46,22 @@ export interface PermissionOption {
   name: string;
   kind: string;
 }
+export interface PermissionDiff {
+  path: string;
+  patch: string;
+}
+export interface PermissionLocation {
+  path: string;
+  line?: number;
+}
 /** A permission request waiting in the active run; answers are per requestId. */
 export interface PermissionPrompt {
   requestId: string;
   title: string;
+  kind?: string;
+  details?: string;
+  diffs?: PermissionDiff[];
+  locations?: PermissionLocation[];
   options: PermissionOption[];
   busy: boolean;
   pendingOptionId: string | null;
@@ -52,6 +75,49 @@ export interface Conversation {
   parentId: string | null;
   contextMessageIds: string[];
   createdAt: string | null;
+  projectId?: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  agentId?: string;
+  model?: string;
+  permissionMode?: PermissionMode;
+}
+
+export type PersistedRunStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+
+/** One persisted run summary from `runs.list`, attached to the assistant message. */
+export interface PersistedRun {
+  id: string;
+  conversationId: string;
+  userMessageId: string;
+  assistantMessageId: string | null;
+  agentId: string;
+  model: string | null;
+  permissionMode: PermissionMode;
+  status: PersistedRunStatus;
+  error: string | null;
+  text: string;
+  tools: ToolCall[];
+  plan: PlanEntry[] | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface ActiveRunSnapshot {
+  id: string;
+  homeId: string;
+  conversationId: string;
+  agentId: string;
+  seq: number;
+  text: string;
+  tools: ToolCall[];
+  plan: PlanEntry[] | null;
+  permissions: PermissionPrompt[];
 }
 
 export type MessageRole = "user" | "assistant";
@@ -140,12 +206,24 @@ export function toConversation(value: unknown): Conversation | null {
   const id = asString(raw.id);
   const title = asString(raw.title);
   if (!id || !title) return null;
+  const projectId = asString(raw.projectId) ?? asString(raw.project_id);
+  const worktreePath = asString(raw.worktreePath) ?? asString(raw.worktree_path);
+  const worktreeBranch = asString(raw.worktreeBranch) ?? asString(raw.worktree_branch);
+  const agentId = asString(raw.agentId) ?? asString(raw.agent_id);
+  const model = asString(raw.model);
+  const permissionMode = toPermissionMode(raw.permissionMode ?? raw.permission_mode);
   return {
     id,
     title,
     parentId: asString(raw.parent_line_id) ?? asString(raw.parentId),
     contextMessageIds: asStringArray(raw.selected_message_ids ?? raw.selectedMessageIds),
     createdAt: asString(raw.created_at) ?? asString(raw.createdAt),
+    ...(projectId ? { projectId } : {}),
+    ...(worktreePath ? { worktreePath } : {}),
+    ...(worktreeBranch ? { worktreeBranch } : {}),
+    ...(agentId ? { agentId } : {}),
+    ...(model ? { model } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
   };
 }
 
@@ -177,6 +255,10 @@ export function toAgent(value: unknown): AgentInfo | null {
   const workspaceRaw = asRecord(raw.workspace);
   const workspaceName = workspaceRaw ? asString(workspaceRaw.name) : null;
   const workspacePath = workspaceRaw ? asString(workspaceRaw.path) : null;
+  const projectId = asString(raw.projectId) ?? asString(raw.project_id);
+  const executable = asString(raw.executable);
+  const args = Array.isArray(raw.args) ? asStringArray(raw.args) : undefined;
+  const createdAt = asString(raw.createdAt) ?? asString(raw.created_at);
   return {
     id,
     name,
@@ -184,6 +266,188 @@ export function toAgent(value: unknown): AgentInfo | null {
     ...(model ? { model } : {}),
     ...(permissionMode ? { permissionMode } : {}),
     ...(workspaceName && workspacePath ? { workspace: { name: workspaceName, path: workspacePath } } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(executable ? { executable } : {}),
+    ...(args ? { args } : {}),
+    ...(createdAt ? { createdAt } : {}),
+  };
+}
+
+export interface ScopeFields {
+  projectId: string | null;
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  agentId: string | null;
+  model: string | null;
+  permissionMode: PermissionMode | null;
+}
+
+export function toScopeFields(value: unknown): ScopeFields {
+  const raw = asRecord(value);
+  const mode = raw ? toPermissionMode(raw.permissionMode ?? raw.permission_mode) : undefined;
+  return {
+    projectId: raw ? (asString(raw.projectId) ?? asString(raw.project_id)) : null,
+    worktreePath: raw ? (asString(raw.worktreePath) ?? asString(raw.worktree_path)) : null,
+    worktreeBranch: raw ? (asString(raw.worktreeBranch) ?? asString(raw.worktree_branch)) : null,
+    agentId: raw ? (asString(raw.agentId) ?? asString(raw.agent_id)) : null,
+    model: raw ? asString(raw.model) : null,
+    permissionMode: mode ?? null,
+  };
+}
+
+export function toProject(value: unknown): ProjectInfo | null {
+  const raw = asRecord(value);
+  if (!raw) return null;
+  const id = asString(raw.id);
+  const name = asString(raw.name);
+  const path = asString(raw.path);
+  if (!id || !name || !path) return null;
+  const createdAt = asString(raw.createdAt) ?? asString(raw.created_at);
+  return { id, name, path, ...(createdAt ? { createdAt } : {}) };
+}
+
+export function toPermissionDiff(value: unknown): PermissionDiff | null {
+  const raw = asRecord(value);
+  if (!raw || typeof raw.path !== "string" || typeof raw.patch !== "string") return null;
+  return { path: raw.path, patch: raw.patch };
+}
+
+export function toPermissionLocation(value: unknown): PermissionLocation | null {
+  const raw = asRecord(value);
+  if (!raw || typeof raw.path !== "string") return null;
+  const line = typeof raw.line === "number" && Number.isSafeInteger(raw.line) ? raw.line : undefined;
+  return { path: raw.path, ...(line !== undefined ? { line } : {}) };
+}
+
+export function toToolCalls(value: unknown): ToolCall[] {
+  if (!Array.isArray(value)) return [];
+  const tools: ToolCall[] = [];
+  for (const item of value) {
+    const raw = asRecord(item);
+    if (!raw) continue;
+    const callId = asString(raw.callId);
+    const title = typeof raw.title === "string" ? raw.title : callId;
+    if (!callId || title === null) continue;
+    const kind = asString(raw.kind);
+    const status = asString(raw.status);
+    const details = asString(raw.details);
+    tools.push({
+      callId,
+      title,
+      ...(kind ? { kind } : {}),
+      ...(status ? { status } : {}),
+      ...(details ? { details } : {}),
+    });
+  }
+  return tools;
+}
+
+export function toPlanEntries(value: unknown): PlanEntry[] | null {
+  if (!Array.isArray(value)) return null;
+  const entries: PlanEntry[] = [];
+  for (const item of value) {
+    const raw = asRecord(item);
+    if (!raw || typeof raw.content !== "string") continue;
+    const priority = asString(raw.priority);
+    const status = asString(raw.status);
+    entries.push({
+      content: raw.content,
+      ...(priority ? { priority } : {}),
+      ...(status ? { status } : {}),
+    });
+  }
+  return entries;
+}
+
+export function toPermissionSnapshots(value: unknown): PermissionPrompt[] {
+  if (!Array.isArray(value)) return [];
+  const prompts: PermissionPrompt[] = [];
+  for (const item of value) {
+    const raw = asRecord(item);
+    if (!raw) continue;
+    const requestId = asString(raw.requestId);
+    const title = asString(raw.title);
+    if (!requestId || !title) continue;
+    const options: PermissionOption[] = [];
+    if (Array.isArray(raw.options)) {
+      for (const option of raw.options) {
+        const entry = asRecord(option);
+        const optionId = entry ? asString(entry.optionId) : null;
+        if (!entry || !optionId) continue;
+        options.push({
+          optionId,
+          name: asString(entry.name) ?? optionId,
+          kind: asString(entry.kind) ?? "",
+        });
+      }
+    }
+    const kind = asString(raw.kind);
+    const details = asString(raw.details);
+    const diffs = Array.isArray(raw.diffs)
+      ? raw.diffs.map(toPermissionDiff).filter((diff): diff is PermissionDiff => diff !== null)
+      : [];
+    const locations = Array.isArray(raw.locations)
+      ? raw.locations
+          .map(toPermissionLocation)
+          .filter((location): location is PermissionLocation => location !== null)
+      : [];
+    prompts.push({
+      requestId,
+      title,
+      ...(kind ? { kind } : {}),
+      ...(details ? { details } : {}),
+      ...(diffs.length > 0 ? { diffs } : {}),
+      ...(locations.length > 0 ? { locations } : {}),
+      options,
+      busy: false,
+      pendingOptionId: null,
+      error: null,
+    });
+  }
+  return prompts;
+}
+
+export function toPersistedRun(value: unknown): PersistedRun | null {
+  const raw = asRecord(value);
+  if (!raw) return null;
+  const id = asString(raw.id);
+  const conversationId = asString(raw.conversationId) ?? asString(raw.conversation_id);
+  const userMessageId = asString(raw.userMessageId) ?? asString(raw.user_message_id);
+  const agentId = asString(raw.agentId) ?? asString(raw.agent_id);
+  const status = raw.status;
+  if (
+    !id ||
+    !conversationId ||
+    !userMessageId ||
+    !agentId ||
+    (status !== "running" &&
+      status !== "completed" &&
+      status !== "failed" &&
+      status !== "cancelled" &&
+      status !== "interrupted")
+  ) {
+    return null;
+  }
+  const permissionMode = toPermissionMode(raw.permissionMode) ?? "ask";
+  const assistantMessageId =
+    asString(raw.assistantMessageId) ?? asString(raw.assistant_message_id);
+  const model = asString(raw.model);
+  const error = asString(raw.error);
+  return {
+    id,
+    conversationId,
+    userMessageId,
+    assistantMessageId,
+    agentId,
+    model,
+    permissionMode,
+    status,
+    error,
+    text: typeof raw.text === "string" ? raw.text : "",
+    tools: toToolCalls(raw.tools),
+    plan: toPlanEntries(raw.plan),
+    createdAt: asString(raw.createdAt) ?? asString(raw.created_at),
+    updatedAt: asString(raw.updatedAt) ?? asString(raw.updated_at),
   };
 }
 
@@ -344,8 +608,24 @@ export function mergeToolCall(
 /** Adds or refreshes a permission request; a duplicate keeps its pending state. */
 export function upsertPermissionPrompt(
   prompts: readonly PermissionPrompt[],
-  incoming: { requestId: string; title: string; options: PermissionOption[] },
+  incoming: {
+    requestId: string;
+    title: string;
+    kind?: string;
+    details?: string;
+    diffs?: PermissionDiff[];
+    locations?: PermissionLocation[];
+    options: PermissionOption[];
+  },
 ): PermissionPrompt[] {
+  const preview = {
+    ...(incoming.kind ? { kind: incoming.kind } : {}),
+    ...(incoming.details ? { details: incoming.details } : {}),
+    ...(incoming.diffs && incoming.diffs.length > 0 ? { diffs: incoming.diffs } : {}),
+    ...(incoming.locations && incoming.locations.length > 0
+      ? { locations: incoming.locations }
+      : {}),
+  };
   const index = prompts.findIndex((prompt) => prompt.requestId === incoming.requestId);
   if (index < 0) {
     return [
@@ -353,6 +633,7 @@ export function upsertPermissionPrompt(
       {
         requestId: incoming.requestId,
         title: incoming.title,
+        ...preview,
         options: incoming.options,
         busy: false,
         pendingOptionId: null,
@@ -362,7 +643,7 @@ export function upsertPermissionPrompt(
   }
   return prompts.map((prompt, at) =>
     at === index
-      ? { ...prompt, title: incoming.title, options: incoming.options }
+      ? { ...prompt, title: incoming.title, ...preview, options: incoming.options }
       : prompt,
   );
 }

@@ -5,24 +5,26 @@ use sha2::{Digest, Sha256};
 
 use crate::error::StoreError;
 use crate::model::{
-    Home, Line, MergeRecord, Message, now_rfc3339, validate_home_id, validate_home_name,
-    validate_line_id, validate_line_title, validate_merge_id, validate_merge_summary,
-    validate_message_content, validate_message_id, validate_selected_context, validate_timestamp,
-    validate_unique_message_ids,
+    AgentProfile, ConversationScope, Home, Line, MergeRecord, Message, Project, RunRecord,
+    now_rfc3339, validate_agent_executable, validate_home_id, validate_home_name, validate_line_id,
+    validate_line_title, validate_merge_id, validate_merge_summary, validate_message_content,
+    validate_message_id, validate_permission_mode, validate_project_path,
+    validate_selected_context, validate_timestamp, validate_unique_message_ids,
 };
 
 /// Marker written to every exported Home bundle.
 pub const BUNDLE_FORMAT: &str = "fovea.home.bundle";
-/// Bundle schema version written by this build (includes merge records).
-pub const BUNDLE_FORMAT_VERSION: u32 = 2;
-/// Older bundle schema version still accepted on import (no merge records).
+/// Bundle schema version written by this build (execution configuration and history).
+pub const BUNDLE_FORMAT_VERSION: u32 = 3;
+/// Older bundle schema versions still accepted on import.
 const LEGACY_BUNDLE_FORMAT_VERSION: u32 = 1;
+const PREVIOUS_BUNDLE_FORMAT_VERSION: u32 = 2;
 /// Hard size limit for one bundle file (64 MiB) on both export and import.
 pub const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 
 const CHECKSUM_ALGORITHM: &str = "sha256";
 
-/// All logical content of one Home, as carried by a version 2 bundle.
+/// All logical content of one Home, as carried by a version 3 bundle.
 ///
 /// Field order is part of the checksum contract: the SHA-256 digest is taken over the
 /// compact JSON serialization of this struct in declaration order. New fields are appended
@@ -34,6 +36,14 @@ pub(crate) struct BundlePayload {
     pub lines: Vec<Line>,
     pub messages: Vec<Message>,
     pub merges: Vec<MergeRecord>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
+    #[serde(default)]
+    pub agents: Vec<AgentProfile>,
+    #[serde(default)]
+    pub scopes: Vec<ConversationScope>,
+    #[serde(default)]
+    pub runs: Vec<RunRecord>,
 }
 
 /// Logical payload of a legacy version 1 bundle (before merge records existed).
@@ -43,6 +53,16 @@ struct BundlePayloadV1 {
     home: Home,
     lines: Vec<Line>,
     messages: Vec<Message>,
+}
+
+/// Logical payload of a version 2 bundle (before projects/agents/run history existed).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BundlePayloadV2 {
+    home: Home,
+    lines: Vec<Line>,
+    messages: Vec<Message>,
+    merges: Vec<MergeRecord>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -242,6 +262,106 @@ pub(crate) fn validate_payload(payload: &BundlePayload) -> Result<(), String> {
         }
     }
 
+    let mut project_ids: HashSet<&str> = HashSet::new();
+    for project in &payload.projects {
+        if project.id.trim().is_empty() {
+            return Err("project.id must not be empty".to_string());
+        }
+        if !project_ids.insert(project.id.as_str()) {
+            return Err(format!("duplicate project id: {}", project.id));
+        }
+        if project.name.trim().is_empty() {
+            return Err(format!("project {} name must not be empty", project.id));
+        }
+        validate_project_path(&project.path).map_err(|e| format!("project {}: {e}", project.id))?;
+        validate_timestamp(&project.created_at)
+            .map_err(|e| format!("project {}: {e}", project.id))?;
+    }
+    let mut agent_ids: HashSet<&str> = HashSet::new();
+    for agent in &payload.agents {
+        if agent.id.trim().is_empty() {
+            return Err("agent.id must not be empty".to_string());
+        }
+        if !agent_ids.insert(agent.id.as_str()) {
+            return Err(format!("duplicate agent id: {}", agent.id));
+        }
+        if agent.name.trim().is_empty() {
+            return Err(format!("agent {} name must not be empty", agent.id));
+        }
+        validate_agent_executable(&agent.executable)
+            .map_err(|e| format!("agent {}: {e}", agent.id))?;
+        validate_permission_mode(&agent.permission_mode)
+            .map_err(|e| format!("agent {}: {e}", agent.id))?;
+        if let Some(project_id) = &agent.project_id
+            && !project_ids.contains(project_id.as_str())
+        {
+            return Err(format!(
+                "agent {} references unknown project {project_id}",
+                agent.id
+            ));
+        }
+        validate_timestamp(&agent.created_at).map_err(|e| format!("agent {}: {e}", agent.id))?;
+    }
+    let mut scope_lines: HashSet<&str> = HashSet::new();
+    for scope in &payload.scopes {
+        if !lines_by_id.contains_key(scope.line_id.as_str()) {
+            return Err(format!("scope references unknown line {}", scope.line_id));
+        }
+        if !scope_lines.insert(scope.line_id.as_str()) {
+            return Err(format!("duplicate scope for line {}", scope.line_id));
+        }
+        if let Some(project_id) = &scope.project_id
+            && !project_ids.contains(project_id.as_str())
+        {
+            return Err(format!(
+                "scope {} references unknown project {project_id}",
+                scope.line_id
+            ));
+        }
+        if let Some(agent_id) = &scope.agent_id
+            && !agent_ids.contains(agent_id.as_str())
+        {
+            return Err(format!(
+                "scope {} references unknown agent {agent_id}",
+                scope.line_id
+            ));
+        }
+        if let Some(mode) = &scope.permission_mode {
+            validate_permission_mode(mode).map_err(|e| format!("scope {}: {e}", scope.line_id))?;
+        }
+    }
+    let mut run_ids: HashSet<&str> = HashSet::new();
+    for run in &payload.runs {
+        if run.id.trim().is_empty() {
+            return Err("run.id must not be empty".to_string());
+        }
+        if !run_ids.insert(run.id.as_str()) {
+            return Err(format!("duplicate run id: {}", run.id));
+        }
+        if !lines_by_id.contains_key(run.line_id.as_str()) {
+            return Err(format!(
+                "run {} references unknown line {}",
+                run.id, run.line_id
+            ));
+        }
+        validate_permission_mode(&run.permission_mode)
+            .map_err(|e| format!("run {}: {e}", run.id))?;
+        validate_timestamp(&run.created_at).map_err(|e| format!("run {}: {e}", run.id))?;
+        validate_timestamp(&run.updated_at).map_err(|e| format!("run {}: {e}", run.id))?;
+        let tools: serde_json::Value =
+            serde_json::from_str(&run.tools).map_err(|e| format!("run {} tools: {e}", run.id))?;
+        if !tools.is_array() {
+            return Err(format!("run {} tools must be a JSON array", run.id));
+        }
+        if let Some(plan) = &run.plan {
+            let plan: serde_json::Value =
+                serde_json::from_str(plan).map_err(|e| format!("run {} plan: {e}", run.id))?;
+            if !plan.is_array() {
+                return Err(format!("run {} plan must be a JSON array", run.id));
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -320,13 +440,29 @@ pub(crate) fn decode_bundle(bytes: &[u8]) -> Result<BundlePayload, StoreError> {
             lines: legacy.lines,
             messages: legacy.messages,
             merges: Vec::new(),
+            projects: Vec::new(),
+            agents: Vec::new(),
+            scopes: Vec::new(),
+            runs: Vec::new(),
+        }
+    } else if version == u64::from(PREVIOUS_BUNDLE_FORMAT_VERSION) {
+        let previous = verify_envelope::<BundlePayloadV2>(value)?;
+        BundlePayload {
+            home: previous.home,
+            lines: previous.lines,
+            messages: previous.messages,
+            merges: previous.merges,
+            projects: Vec::new(),
+            agents: Vec::new(),
+            scopes: Vec::new(),
+            runs: Vec::new(),
         }
     } else if version == u64::from(BUNDLE_FORMAT_VERSION) {
         verify_envelope::<BundlePayload>(value)?
     } else {
         return Err(StoreError::IncompatibleBundle {
             reason: format!(
-                "unsupported bundle format_version {version} (this build supports {LEGACY_BUNDLE_FORMAT_VERSION} and {BUNDLE_FORMAT_VERSION})"
+                "unsupported bundle format_version {version} (this build supports {LEGACY_BUNDLE_FORMAT_VERSION}, {PREVIOUS_BUNDLE_FORMAT_VERSION} and {BUNDLE_FORMAT_VERSION})"
             ),
         });
     };

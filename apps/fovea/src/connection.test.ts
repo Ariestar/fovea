@@ -216,8 +216,26 @@ class FakeBackend {
           },
         ]);
         return;
+      case "projects.list":
+        reply([]);
+        return;
       case "conversations.list":
         reply(this.lines.map((line) => ({ ...line })));
+        return;
+      case "runs.list":
+      case "runs.active":
+        reply([]);
+        return;
+      case "conversations.bindAgent":
+        reply({
+          lineId: String(params.conversationId ?? ""),
+          projectId: null,
+          worktreePath: null,
+          worktreeBranch: null,
+          agentId: typeof params.agentId === "string" ? params.agentId : null,
+          model: typeof params.model === "string" ? params.model : null,
+          permissionMode: typeof params.permissionMode === "string" ? params.permissionMode : null,
+        });
         return;
       case "messages.list": {
         const conversationId = String(params.conversationId ?? "");

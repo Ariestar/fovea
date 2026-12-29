@@ -69,6 +69,47 @@ impl Config {
     }
 }
 
+/// Seeds agent profiles from the JSON config into each Home's store once.
+///
+/// Existing stored agents with the same id are left untouched: after the first
+/// run the store is authoritative and the UI can create/edit/delete profiles.
+pub(crate) fn seed_agents(store: &mut Store, agents: &BTreeMap<String, Profile>) -> Result<()> {
+    for (id, profile) in agents {
+        if store.get_agent(&profile.home_id, id).is_ok() {
+            continue;
+        }
+        let cwd = profile.cwd.to_string_lossy().into_owned();
+        let project_id = match store
+            .list_projects(&profile.home_id)?
+            .into_iter()
+            .find(|project| project.path == cwd)
+        {
+            Some(project) => project.id,
+            None => {
+                let name = profile
+                    .cwd
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("workspace");
+                store.create_project(&profile.home_id, name, &cwd)?.id
+            }
+        };
+        let executable = profile.executable.to_string_lossy().into_owned();
+        store.create_agent(
+            &profile.home_id,
+            Some(id),
+            &profile.name,
+            &executable,
+            &profile.args,
+            Some(&project_id),
+            profile.model.as_deref(),
+            profile.permission_mode.as_str(),
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

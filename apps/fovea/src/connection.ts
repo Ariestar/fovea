@@ -344,6 +344,18 @@ export class ConnectionRuntime {
     client.resume(cursor.id, cursor.lastSeq);
   }
 
+  /** Reattaches to a run discovered after connect without re-sending a prompt. */
+  resumeRun(runId: string, after: number): void {
+    const client = this.clientValue;
+    if (!client || this.manual) return;
+    this.cursors.start(runId);
+    const cursor = this.cursors.get(runId);
+    if (!cursor) return;
+    if (after > cursor.lastSeq) cursor.lastSeq = after;
+    cursor.pendingResume = true;
+    client.resume(runId, after);
+  }
+
   private closeActiveClient(): void {
     if (this.offRun) {
       this.offRun();

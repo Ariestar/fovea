@@ -1,7 +1,7 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import type { InputRef } from "nsh";
-import { Input, Popover } from "nsh/base";
-import { Badge, Dot, Glyph, Press } from "./atoms";
+import { DiffView, Input, Popover } from "nsh/base";
+import { Badge, Dot, Glyph, Hairline, Press } from "./atoms";
 import { transitionStyle } from "./motion";
 import type { AgentInfo, PermissionPrompt } from "../model";
 import type { FoveaStore } from "../store";
@@ -33,14 +33,15 @@ function permissionInfo(store: FoveaStore): PermissionBadgeInfo {
       label: "未配置 Agent：Send 不会执行，可选择 Agent 或先 Park",
     };
   }
-  if (agent.permissionMode === "ask") {
+  const mode = store.effectivePermissionMode();
+  if (mode === "ask") {
     return {
       text: "Ask · 询问权限",
       tone: "neutral",
       label: "权限模式 Ask：Agent 执行前会询问权限",
     };
   }
-  if (agent.permissionMode === "full_access") {
+  if (mode === "full_access") {
     return {
       text: "完全访问",
       tone: "danger",
@@ -75,13 +76,6 @@ function agentPermissionLabel(agent: AgentInfo): string {
   if (agent.permissionMode === "full_access") return "完全访问";
   if (agent.permissionMode === "ask") return "Ask";
   return "权限未声明";
-}
-function homeProjectLabel(store: FoveaStore): string {
-  const home = store.home();
-  const homeName = home?.name ?? (store.connection() === "offline" ? "未连接" : "无 Home");
-  // A conversation is still project-less; the workspace belongs to the selected Agent.
-  const workspace = store.agent()?.workspace;
-  return `${homeName} · ${workspace?.name ?? "无项目"}`;
 }
 function branchLabel(store: FoveaStore): string {
   const conversation = store.conversation();
@@ -207,6 +201,7 @@ export function Composer(props: ComposerProps) {
         />
         <View class="flex-row items-center gap-[6px]">
           <PermissionBadge store={store} />
+          <ModelChip store={store} />
           <View class="flex-1 min-w-0" />
           <If when={online()}>
             <Popover
@@ -367,8 +362,10 @@ export function Composer(props: ComposerProps) {
             class="shrink text-(--size-caption) text-muted-foreground"
             style={{ numberOfLines: 1 }}
           >
-            {homeProjectLabel(store)}
+            {store.home()?.name ?? (store.connection() === "offline" ? "未连接" : "无 Home")}
           </Text>
+          <Text class="text-(--size-caption) text-subtle">·</Text>
+          <ProjectChip store={store} />
           <Text class="text-(--size-caption) text-subtle">·</Text>
           <Text
             testID="composer-branch"
@@ -394,25 +391,288 @@ export function Composer(props: ComposerProps) {
 }
 function PermissionBadge(props: { store: FoveaStore }) {
   const info = () => permissionInfo(props.store);
+  const open = signal(false);
+  const current = () => props.store.effectivePermissionMode();
+  const choose = (mode: "ask" | "full_access") => {
+    void props.store.setPermissionMode(mode);
+    open.set(false);
+  };
   return (
-    <View
-      testID="permission-badge"
-      accessibilityLabel={info().label}
-      class={`h-[26px] shrink-0 flex-row items-center rounded-full border px-[8px] ${permissionBadgeClass(info().tone)}`}
+    <Popover
+      open={open()}
+      onOpenChange={(event) => open.set(event.open)}
+      placement="top"
+      align="start"
+      offset={8}
+      popupClass="w-[248px] rounded-(--radius-panel) border border-rule bg-popover p-[8px]"
+      popupStyle={transitionStyle("opacity, transform", "fast", "enter")}
+      popupStartingStyle={{ opacity: 0, transform: "translateY(8px) scale(0.97)" }}
+      popupEndingStyle={{ opacity: 0, transform: "translateY(4px) scale(0.98)" }}
+      trigger={
+        <Press
+          testID="permission-badge"
+          label={info().label}
+          expanded={open()}
+          class={`h-[26px] shrink-0 flex-row items-center rounded-full border px-[8px] ${permissionBadgeClass(info().tone)}`}
+        >
+          <If when={info().tone === "danger"}>
+            <Dot tone="error" />
+          </If>
+          <Text
+            testID="permission-label"
+            class={`text-(--size-caption) font-medium ${info().tone === "danger" ? "ml-[5px]" : ""}`}
+            style={{ numberOfLines: 1 }}
+          >
+            {info().text}
+          </Text>
+        </Press>
+      }
     >
-      <If when={info().tone === "danger"}>
-        <Dot tone="error" />
-      </If>
-      <Text
-        testID="permission-label"
-        class={`text-(--size-caption) font-medium ${info().tone === "danger" ? "ml-[5px]" : ""}`}
-        style={{ numberOfLines: 1 }}
-      >
-        {info().text}
-      </Text>
-    </View>
+      <View class="flex-col gap-[3px]">
+        <Text class="px-[6px] pt-[2px] pb-[5px] text-(--size-caption) text-subtle">
+          Agent 执行权限
+        </Text>
+        <Press
+          testID="permission-mode-ask"
+          label="切换为 Ask 询问权限"
+          onPress={() => choose("ask")}
+          class={`min-h-[38px] px-[8px] justify-start gap-[8px] rounded-(--radius-control) border ${
+            current() === "ask" ? "border-ring bg-surface" : "border-transparent"
+          }`}
+        >
+          <View class="flex-col flex-1 min-w-0 gap-[1px]">
+            <Text class="text-(--size-label) text-ink">Ask · 询问权限</Text>
+            <Text class="text-(--size-caption) text-subtle">工具执行前停下来问你</Text>
+          </View>
+          <If when={current() === "ask"}>
+            <Dot tone="ok" />
+          </If>
+        </Press>
+        <Press
+          testID="permission-mode-full_access"
+          label="切换为完全访问"
+          onPress={() => choose("full_access")}
+          class={`min-h-[38px] px-[8px] justify-start gap-[8px] rounded-(--radius-control) border ${
+            current() === "full_access" ? "border-danger bg-danger-bg" : "border-transparent"
+          }`}
+        >
+          <View class="flex-col flex-1 min-w-0 gap-[1px]">
+            <Text class="text-(--size-label) text-danger">完全访问</Text>
+            <Text class="text-(--size-caption) text-subtle">Agent 可直接执行工具操作</Text>
+          </View>
+          <If when={current() === "full_access"}>
+            <Dot tone="error" />
+          </If>
+        </Press>
+      </View>
+    </Popover>
   );
 }
+
+function ModelChip(props: { store: FoveaStore }) {
+  const store = props.store;
+  const open = signal(false);
+  const models = () => {
+    const set = new Set<string>();
+    for (const agent of store.agents()) {
+      if (agent.model) set.add(agent.model);
+    }
+    const active = store.effectiveModel();
+    if (active) set.add(active);
+    return Array.from(set);
+  };
+  return (
+    <Popover
+      open={open()}
+      onOpenChange={(event) => open.set(event.open)}
+      placement="top"
+      align="start"
+      offset={8}
+      popupClass="w-[260px] rounded-(--radius-panel) border border-rule bg-popover p-[8px]"
+      popupStyle={transitionStyle("opacity, transform", "fast", "enter")}
+      popupStartingStyle={{ opacity: 0, transform: "translateY(8px) scale(0.97)" }}
+      popupEndingStyle={{ opacity: 0, transform: "translateY(4px) scale(0.98)" }}
+      trigger={
+        <Press
+          testID="model-chip"
+          label="选择模型"
+          expanded={open()}
+          class="h-[26px] max-w-[150px] shrink px-[7px] rounded-full border border-rule-soft bg-surface gap-[4px]"
+        >
+          <Text class="shrink min-w-0 text-(--size-caption) font-mono text-muted-foreground" style={{ numberOfLines: 1 }}>
+            {store.effectiveModel() ?? "默认模型"}
+          </Text>
+          <Glyph mark="▾" />
+        </Press>
+      }
+    >
+      <View class="flex-col gap-[2px]">
+        <Text class="px-[6px] pt-[2px] pb-[5px] text-(--size-caption) text-subtle">模型</Text>
+        <Press
+          testID="model-option-default"
+          label="跟随 Agent 默认模型"
+          onPress={() => {
+            void store.setModel(null);
+            open.set(false);
+          }}
+          class={`min-h-[32px] px-[8px] justify-start rounded-(--radius-control) border ${
+            store.conversation()?.model === undefined && store.draftModel() === null
+              ? "border-ring bg-surface"
+              : "border-transparent"
+          }`}
+        >
+          <Text class="text-(--size-label) text-muted-foreground">跟随 Agent 默认</Text>
+        </Press>
+        <Each of={models()} key={(model) => model}>
+          {(model) => (
+            <Press
+              testID={`model-option-${testIdPart(model())}`}
+              label={`选择模型 ${model()}`}
+              onPress={() => {
+                void store.setModel(model());
+                open.set(false);
+              }}
+              class={`min-h-[32px] px-[8px] justify-start gap-[8px] rounded-(--radius-control) border ${
+                store.effectiveModel() === model() ? "border-ring bg-surface" : "border-transparent"
+              }`}
+            >
+              <Text class="flex-1 min-w-0 text-(--size-label) font-mono text-ink" style={{ numberOfLines: 1 }}>
+                {model()}
+              </Text>
+              <If when={store.effectiveModel() === model()}>
+                <Dot tone="ok" />
+              </If>
+            </Press>
+          )}
+        </Each>
+        <If when={models().length === 0}>
+          <Text class="px-[8px] py-[6px] text-(--size-caption) text-subtle">
+            在设置里为 Agent 配置模型。
+          </Text>
+        </If>
+      </View>
+    </Popover>
+  );
+}
+
+function ProjectChip(props: { store: FoveaStore }) {
+  const store = props.store;
+  const open = signal(false);
+  const project = () => store.effectiveProject();
+  const isolate = () => store.effectiveIsolate();
+  const choose = (projectId: string | null) => {
+    void store.setProject(projectId, false).then((ok) => {
+      if (ok) open.set(false);
+    });
+  };
+  const toggleWorktree = () => {
+    const current = project();
+    if (!current) return;
+    void store.setProject(current.id, !isolate());
+  };
+  return (
+    <Popover
+      open={open()}
+      onOpenChange={(event) => open.set(event.open)}
+      placement="top"
+      align="start"
+      offset={8}
+      popupClass="w-[288px] rounded-(--radius-panel) border border-rule bg-popover p-[8px]"
+      popupStyle={transitionStyle("opacity, transform", "fast", "enter")}
+      popupStartingStyle={{ opacity: 0, transform: "translateY(8px) scale(0.97)" }}
+      popupEndingStyle={{ opacity: 0, transform: "translateY(4px) scale(0.98)" }}
+      trigger={
+        <Press
+          testID="project-chip"
+          label="选择项目与 Worktree"
+          expanded={open()}
+          class="h-[24px] max-w-[160px] shrink px-[5px] rounded-(--radius-control) gap-[4px]"
+        >
+          <Text class="shrink min-w-0 text-(--size-caption) text-muted-foreground" style={{ numberOfLines: 1 }}>
+            {project()?.name ?? "无项目"}
+          </Text>
+          <If when={isolate()}>
+            <Text testID="project-worktree-badge" class="text-(--size-caption) font-mono text-warn">⑃</Text>
+          </If>
+          <Glyph mark="▾" />
+        </Press>
+      }
+    >
+      <View class="flex-col gap-[2px]">
+        <Text class="px-[6px] pt-[2px] pb-[5px] text-(--size-caption) text-subtle">
+          Project
+        </Text>
+        <Each of={store.projects()} key={(item) => item.id}>
+          {(item) => (
+            <Press
+              testID={`project-option-${item().id}`}
+              label={`选择项目 ${item().name}`}
+              onPress={() => choose(item().id)}
+              class={`min-h-[40px] px-[8px] py-[5px] justify-start gap-[8px] rounded-(--radius-control) border ${
+                project()?.id === item().id ? "border-ring bg-surface" : "border-transparent"
+              }`}
+            >
+              <View class="flex-col flex-1 min-w-0 gap-[1px]">
+                <Text class="text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
+                  {item().name}
+                </Text>
+                <Text class="text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
+                  {item().path}
+                </Text>
+              </View>
+              <If when={project()?.id === item().id}>
+                <Dot tone="ok" />
+              </If>
+            </Press>
+          )}
+        </Each>
+        <Press
+          testID="project-option-none"
+          label="不绑定项目"
+          onPress={() => choose(null)}
+          class={`min-h-[30px] px-[8px] justify-start rounded-(--radius-control) border ${
+            !project() ? "border-ring bg-surface" : "border-transparent"
+          }`}
+        >
+          <Text class="text-(--size-label) text-muted-foreground">无项目</Text>
+        </Press>
+        <If when={store.projects().length === 0}>
+          <Text class="px-[8px] py-[5px] text-(--size-caption) text-subtle">
+            在设置 → 工作区与 Agent 添加项目文件夹。
+          </Text>
+        </If>
+        <If when={project()}>
+          <Hairline />
+          <Press
+            testID="worktree-toggle"
+            label="切换独立 Git Worktree"
+            onPress={toggleWorktree}
+            class="min-h-[48px] px-[8px] py-[6px] justify-start gap-[8px] rounded-(--radius-control) border border-transparent"
+          >
+            <View
+              class={`w-[16px] h-[16px] shrink-0 rounded-[4px] border items-center justify-center ${
+                isolate() ? "border-ink bg-ink" : "border-rule bg-background"
+              }`}
+            >
+              <If when={isolate()}>
+                <Text class="text-(--size-caption) text-background">✓</Text>
+              </If>
+            </View>
+            <View class="flex-col flex-1 min-w-0 gap-[1px]">
+              <Text class="text-(--size-label) text-ink">独立 Git Worktree</Text>
+              <Text class="text-(--size-caption) text-subtle" style={{ numberOfLines: 2 }}>
+                {store.conversation()?.worktreeBranch
+                  ? `分支 ${store.conversation()?.worktreeBranch}`
+                  : "为这条对话创建独立目录与分支"}
+              </Text>
+            </View>
+          </Press>
+        </If>
+      </View>
+    </Popover>
+  );
+}
+
 function PermissionCard(props: {
   store: FoveaStore;
   prompt: () => PermissionPrompt;
@@ -428,6 +688,11 @@ function PermissionCard(props: {
       prompt.pendingOptionId
     );
   };
+  const details = () => props.prompt().details ?? "";
+  const diffs = () => props.prompt().diffs ?? [];
+  const locations = () => props.prompt().locations ?? [];
+  const hasEvidence = () =>
+    details().trim().length > 0 || diffs().length > 0 || locations().length > 0;
   return (
     <View
       testID={`permission-${testIdPart(props.prompt().requestId)}`}
@@ -442,7 +707,59 @@ function PermissionCard(props: {
         >
           {props.prompt().title}
         </Text>
+        <If when={props.prompt().kind}>
+          <Badge text={props.prompt().kind ?? ""} />
+        </If>
       </View>
+      <If when={hasEvidence()}>
+        <View
+          testID={`permission-evidence-${testIdPart(props.prompt().requestId)}`}
+          class="flex-col gap-[6px] rounded-(--radius-control) border border-rule-soft bg-surface p-[7px]"
+        >
+          <If when={locations().length > 0}>
+            <View class="flex-col gap-[1px]">
+              <Each of={locations()} key={(location) => `${location.path}:${location.line ?? 0}`}>
+                {(location) => (
+                  <Text
+                    class="text-(--size-caption) font-mono text-muted-foreground"
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {location().path}
+                    {location().line !== undefined ? `:${location().line}` : ""}
+                  </Text>
+                )}
+              </Each>
+            </View>
+          </If>
+          <If when={details().trim().length > 0}>
+            <Scroll class="max-h-[120px]" contentClass="pr-[4px]">
+              <View selectable>
+                <Text class="font-mono text-(--size-caption) leading-[1.55] text-ink">
+                  {details()}
+                </Text>
+              </View>
+            </Scroll>
+          </If>
+          <Each of={diffs()} key={(diff) => diff.path}>
+            {(diff, index) => (
+              <View
+                testID={`permission-diff-${testIdPart(props.prompt().requestId)}-${index()}`}
+                class="flex-col gap-[3px] rounded-(--radius-control) border border-rule-soft bg-card overflow-hidden"
+              >
+                <Text
+                  class="px-[7px] py-[4px] border-b border-rule-soft text-(--size-caption) font-mono text-subtle"
+                  style={{ numberOfLines: 1 }}
+                >
+                  {diff().path}
+                </Text>
+                <Scroll class="max-h-[220px]" contentClass="p-[4px]">
+                  <DiffView patch={diff().patch} fontSize={11} lineHeight={1.5} />
+                </Scroll>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
       <View class="flex-col gap-[5px]">
         <Each of={props.prompt().options} key={(option) => option.optionId}>
           {(option, index) => (
