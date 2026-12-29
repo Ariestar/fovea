@@ -14,7 +14,7 @@ import { RightPanel } from "./RightPanel";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import { Worktree } from "./Worktree";
-import type { PaletteCommand } from "./commands";
+import type { PaletteCommand } from "./CommandPalette";
 import type { FoveaStore } from "../store";
 import { rightWidth, sidebarWidth } from "../theme";
 
