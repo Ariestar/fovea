@@ -363,7 +363,7 @@ describe("offline and configuration", () => {
 });
 
 describe("authenticated protocol", () => {
-  test("sends auth first, then numbers deltas and done with seq", async () => {
+  test("sends auth first, then deltas and done with seq", async () => {
     const fake = fakeFovead({
       onRequest(frame, socket) {
         if (frame.type !== "prompt") return;

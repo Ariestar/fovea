@@ -45,10 +45,13 @@ import type { AgentEvent, Request, Transport } from "./transport";
  * one uses the scheme default, 443 for wss); paths are exact or prefix-based.
  * An app **with** `"capabilities"` may reach only the listed hosts, so a
  * user-typed host needs a matching static grant — either its exact host, a
- * wildcard covering it, or `"hosts": ["*"]` (`http[].host: "*"`) at the cost
- * of allowing any host. An app **without** `"capabilities"` is unrestricted.
- * This bridge cannot change `nsh.json`; the host must be granted by the app
- * owner for a sandboxed/packaged build.
+ * wildcard covering it, or an `http` rule whose `host` is `"*"` (still narrow
+ * it with GET, `https`, and `paths: ["/ws"]`) at the cost of allowing any
+ * host. `"hosts": ["*"]` is broader still: any method and scheme. An app
+ * **without** `"capabilities"` is unrestricted. This bridge cannot change
+ * `nsh.json`; the host must be granted by the app owner for a
+ * sandboxed/packaged build. A missing grant surfaces as the WebSocket's
+ * error/close before `ready`, and queued requests fail offline.
  *
  * fovead itself serves plain `ws` on loopback. A remote deployment needs a TLS
  * terminator (reverse proxy or tunnel) that forwards `/ws` to fovead over
@@ -477,6 +480,12 @@ class Bridge implements Transport {
       this.protocolError("received a binary frame instead of JSON text");
       return;
     }
+    if (utf8Bytes(data) > MAX_FRAME_BYTES) {
+      this.protocolError(
+        `received a frame larger than fovead's ${MAX_FRAME_BYTES}-byte message limit`,
+      );
+      return;
+    }
 
     let parsed: unknown;
     try {
@@ -689,7 +698,9 @@ class Bridge implements Transport {
 
   private protocolError(reason: string): void {
     this.terminate(
-      `offline: protocol error: ${reason}; the bridge closed the connection and requests were not retried`,
+      `offline: protocol error: ${truncate(
+        reason,
+      )}; the bridge closed the connection and requests were not retried`,
       CLOSE_PROTOCOL,
       "protocol error",
     );
