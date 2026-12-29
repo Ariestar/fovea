@@ -18,6 +18,7 @@ use crate::config::Profile;
 
 const MAX_ENTRIES: usize = 1000;
 const MAX_FILE_BYTES: usize = 512 * 1024;
+const MAX_WRITE_BYTES: usize = 512 * 1024;
 const MAX_DIFF_BYTES: usize = 512 * 1024;
 const SKIPPED_DIRS: [&str; 3] = [".git", "node_modules", "target"];
 
@@ -28,9 +29,28 @@ struct Target {
     agent_id: String,
 }
 
+/// Target fields shared by every workspace, git, and terminal RPC; each
+/// method validates its own remaining parameters.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentRef {
+    home_id: String,
+    agent_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WriteParams {
+    home_id: String,
+    agent_id: String,
+    path: String,
+    text: String,
+    base_revision: String,
+}
+
 /// Returns the configured agent for `workspace.*` / `git.*` requests.
 pub(crate) fn profile_for(agents: &BTreeMap<String, Profile>, params: &Value) -> Result<Profile> {
-    let target: Target =
+    let target: AgentRef =
         serde_json::from_value(params.clone()).context("invalid workspace target")?;
     agents
         .get(&target.agent_id)
@@ -47,6 +67,15 @@ pub(crate) fn call(profile: &Profile, method: &str, params: Value) -> Result<Val
             profile.cwd.display()
         )
     })?;
+    if method == "workspace.write" {
+        let params: WriteParams =
+            serde_json::from_value(params).context("invalid workspace.write params")?;
+        ensure!(
+            params.home_id == profile.home_id && !params.agent_id.is_empty(),
+            "invalid workspace target"
+        );
+        return write_text_file(&root, &params.path, &params.text, &params.base_revision);
+    }
     let Value::Object(mut fields) = params else {
         bail!("invalid workspace params");
     };
@@ -55,8 +84,12 @@ pub(crate) fn call(profile: &Profile, method: &str, params: Value) -> Result<Val
         Some(Value::String(path)) => Some(path),
         Some(_) => bail!("invalid workspace path"),
     };
-    let _: Target =
+    let target: Target =
         serde_json::from_value(Value::Object(fields)).context("invalid workspace target")?;
+    ensure!(
+        target.home_id == profile.home_id && !target.agent_id.is_empty(),
+        "invalid workspace target"
+    );
     match method {
         "workspace.files" => {
             let relative = path.unwrap_or_default();
@@ -80,6 +113,7 @@ pub(crate) fn call(profile: &Profile, method: &str, params: Value) -> Result<Val
                 "path": path,
                 "text": content.text,
                 "truncated": content.truncated,
+                "revision": content.revision,
             }))
         }
         "git.status" => git_status(&root),
@@ -173,6 +207,7 @@ fn list_dir(dir: &Path, relative: &str) -> Result<Entries> {
 struct TextFile {
     text: String,
     truncated: bool,
+    revision: String,
 }
 
 fn read_text_file(path: &Path) -> Result<TextFile> {
@@ -189,8 +224,79 @@ fn read_text_file(path: &Path) -> Result<TextFile> {
         }
     }
     ensure!(!bytes.contains(&0), "binary files are not shown as text");
+    let revision = revision(&bytes);
     let text = String::from_utf8(bytes).context("file is not UTF-8 text")?;
-    Ok(TextFile { text, truncated })
+    Ok(TextFile {
+        text,
+        truncated,
+        revision,
+    })
+}
+
+fn revision(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}:{}", bytes.len())
+}
+
+fn write_text_file(root: &Path, relative: &str, text: &str, base_revision: &str) -> Result<Value> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    validate_relative(relative)?;
+    ensure!(!relative.is_empty(), "path must not be empty");
+    ensure!(text.len() <= MAX_WRITE_BYTES, "file is too large to save");
+    ensure!(!text.contains('\0'), "binary text is not allowed");
+    let file = resolve_existing(root, relative)?;
+    ensure!(file.is_file(), "path is not a regular file");
+    let current = read_text_file(&file)?;
+    ensure!(!current.truncated, "file is too large to edit");
+    ensure!(
+        current.revision == base_revision,
+        "file changed on disk since it was opened"
+    );
+    let parent = file.parent().context("file has no parent directory")?;
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("invalid file name")?;
+    let temp = parent.join(format!(
+        ".{name}.fovea-{}-{}.tmp",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    let result = (|| -> Result<()> {
+        let mut handle = options
+            .open(&temp)
+            .with_context(|| format!("creating temporary file for {relative}"))?;
+        handle
+            .write_all(text.as_bytes())
+            .with_context(|| format!("writing {relative}"))?;
+        handle
+            .sync_all()
+            .with_context(|| format!("syncing {relative}"))?;
+        if let Ok(metadata) = fs::metadata(&file) {
+            let _ = fs::set_permissions(&temp, metadata.permissions());
+        }
+        fs::rename(&temp, &file).with_context(|| format!("replacing {relative}"))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result?;
+    Ok(json!({
+        "path": relative,
+        "text": text,
+        "truncated": false,
+        "revision": revision(text.as_bytes()),
+    }))
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
@@ -439,5 +545,63 @@ mod tests {
         .unwrap();
         assert!(diff["patch"].as_str().unwrap().contains("-old"));
         assert!(diff["patch"].as_str().unwrap().contains("+new"));
+    }
+    #[test]
+    fn writes_existing_text_files_with_revision_guard() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("notes.md"), "v1\n").unwrap();
+        let profile = profile(dir.path());
+        let loaded = call(
+            &profile,
+            "workspace.read",
+            json!({"homeId":"home-1","agentId":"a","path":"notes.md"}),
+        )
+        .unwrap();
+        let rev = loaded["revision"].as_str().unwrap();
+        let saved = call(
+            &profile,
+            "workspace.write",
+            json!({
+                "homeId":"home-1",
+                "agentId":"a",
+                "path":"notes.md",
+                "text":"v2\n",
+                "baseRevision":rev
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["text"], "v2\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("notes.md")).unwrap(),
+            "v2\n"
+        );
+        let stale = call(
+            &profile,
+            "workspace.write",
+            json!({
+                "homeId":"home-1",
+                "agentId":"a",
+                "path":"notes.md",
+                "text":"v3\n",
+                "baseRevision":rev
+            }),
+        );
+        assert!(stale.is_err());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("notes.md")).unwrap(),
+            "v2\n"
+        );
+        let escaped = call(
+            &profile,
+            "workspace.write",
+            json!({
+                "homeId":"home-1",
+                "agentId":"a",
+                "path":"../escape.txt",
+                "text":"x",
+                "baseRevision":"any"
+            }),
+        );
+        assert!(escaped.is_err());
     }
 }

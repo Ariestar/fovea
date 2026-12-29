@@ -1,7 +1,12 @@
 import { selectedStyles, type Scheme } from "./theme";
 import { batch, signal } from "nsh";
 import { FoveaClient, frameId } from "./client";
-import type { PromptRequest, RunEvent } from "./protocol";
+import type {
+  PromptRequest,
+  RunEvent,
+  TerminalEvent,
+  TerminalExitEvent,
+} from "./protocol";
 import type { TransportConfig, TransportLike } from "./protocol";
 import { ConnectionRuntime } from "./connection";
 import type { ConnectionState, ReconnectOptions } from "./connection";
@@ -91,6 +96,24 @@ export interface MergeResult {
   error: string | null;
 }
 
+export type TerminalStatus = "starting" | "running" | "exited" | "error";
+
+export interface TerminalSession {
+  id: string;
+  homeId: string;
+  agentId: string;
+  /** Retained output; oldest characters drop once it exceeds the cap. */
+  output: string;
+  /** Number of characters dropped from the front of `output`. */
+  outputStart: number;
+  status: TerminalStatus;
+  exitCode: number | null;
+  error: string | null;
+}
+
+const MAX_TERMINAL_OUTPUT = 512 * 1024;
+const TERMINAL_TRIM_CHARS = 128 * 1024;
+
 export interface StoreOptions {
   connect(config: TransportConfig): TransportLike;
   prefs: UiPrefs;
@@ -131,6 +154,8 @@ export class FoveaStore {
   readonly gitStatus = signal<GitStatus | null>(null);
   readonly gitDiff = signal<GitDiff | null>(null);
   readonly workspaceError = signal<string | null>(null);
+  readonly terminals = signal<Record<string, TerminalSession>>({});
+  readonly activeTerminal = signal<string | null>(null);
   private readonly agentSelection = signal<string | null>(null);
   readonly styles = signal(selectedStyles());
   readonly theme = signal<ThemeMode>("system");
@@ -163,6 +188,7 @@ export class FoveaStore {
         onState: (state, error) => this.applyConnectionState(state, error),
         onRunEvent: (event) => this.handleRunEvent(event),
         onResumeRejected: (runId, message) => this.settleRejectedRun(runId, message),
+        onTerminalEvent: (event) => this.handleTerminalEvent(event),
       },
       options.reconnect,
     );
@@ -314,6 +340,13 @@ export class FoveaStore {
     if (error !== null) {
       this.failConnection(error);
       return;
+    }
+    if (state !== "online" && Object.keys(this.terminals()).length > 0) {
+      // Terminals are owned by the socket: a closed connection kills them.
+      batch(() => {
+        this.terminals.set({});
+        this.activeTerminal.set(null);
+      });
     }
     this.connection.set(state);
     this.connectionError.set(error);
@@ -1336,6 +1369,57 @@ export class FoveaStore {
     }
   }
 
+  /** Saves the open text file atomically; rejects if it changed on disk. */
+  async saveWorkspaceFile(text: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    const file = this.workspaceFile();
+    if (!client || !home || !agent || !file) return false;
+    if (!file.revision) {
+      this.workspaceError.set("当前文件不可编辑");
+      return false;
+    }
+    try {
+      const raw = await client.rpc<unknown>("workspace.write", {
+        homeId: home,
+        agentId: agent.id,
+        path: file.path,
+        text,
+        baseRevision: file.revision,
+      });
+      if (client !== this.client) return false;
+      const saved = toWorkspaceFile(raw);
+      if (!saved) throw new Error("file response invalid");
+      this.workspaceFile.set(saved);
+      this.workspaceError.set(null);
+      void this.refreshGit();
+      return true;
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+      return false;
+    }
+  }
+
+  private async refreshGit(): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return;
+    try {
+      const raw = await client.rpc<unknown>("git.status", { homeId: home, agentId: agent.id });
+      if (client !== this.client || this.agent()?.id !== agent.id) return;
+      const status = toGitStatus(raw);
+      if (!status) throw new Error("git response invalid");
+      batch(() => {
+        this.gitStatus.set(status);
+        this.gitDiff.set(null);
+      });
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+    }
+  }
+
   async loadGitDiff(path?: string | null): Promise<void> {
     const client = this.client;
     const home = this.homeId();
@@ -1356,6 +1440,147 @@ export class FoveaStore {
         this.workspaceError.set(messageOf(error));
       }
     }
+  }
+
+  // ------------------------------------------------------------------ terminal
+
+  terminalsFor(homeId: string, agentId: string): TerminalSession[] {
+    return Object.values(this.terminals()).filter(
+      (terminal) => terminal.homeId === homeId && terminal.agentId === agentId,
+    );
+  }
+
+  selectTerminal(id: string): void {
+    if (this.terminals()[id]) this.activeTerminal.set(id);
+  }
+
+  /** Starts a shell in the selected agent's workspace and returns its id. */
+  async startTerminal(homeId: string, agentId: string): Promise<string | null> {
+    const client = this.client;
+    if (!client) return null;
+    const id = frameId("term");
+    const session: TerminalSession = {
+      id,
+      homeId,
+      agentId,
+      output: "",
+      outputStart: 0,
+      status: "starting",
+      exitCode: null,
+      error: null,
+    };
+    batch(() => {
+      this.terminals.update((all) => ({ ...all, [id]: session }));
+      this.activeTerminal.set(id);
+    });
+    try {
+      await client.rpc("terminal.start", {
+        homeId,
+        agentId,
+        terminalId: id,
+        cols: 80,
+        rows: 24,
+      });
+      if (client !== this.client) return id;
+      this.updateTerminal(id, (terminal) =>
+        terminal.status === "starting" ? { ...terminal, status: "running" } : terminal,
+      );
+    } catch (error) {
+      this.updateTerminal(id, (terminal) => ({
+        ...terminal,
+        status: "error",
+        error: messageOf(error),
+      }));
+    }
+    return id;
+  }
+
+  terminalInput(id: string, data: string): void {
+    const client = this.client;
+    const terminal = this.terminals()[id];
+    if (!client || !terminal || terminal.status === "exited" || terminal.status === "error") return;
+    void client
+      .rpc("terminal.write", {
+        homeId: terminal.homeId,
+        agentId: terminal.agentId,
+        id,
+        data,
+      })
+      .catch((error: unknown) => {
+        this.updateTerminal(id, (current) => ({ ...current, error: messageOf(error) }));
+      });
+  }
+
+  resizeTerminal(id: string, cols: number, rows: number): void {
+    const client = this.client;
+    const terminal = this.terminals()[id];
+    if (!client || !terminal || cols < 1 || rows < 1 || cols > 500 || rows > 500) return;
+    void client
+      .rpc("terminal.resize", {
+        homeId: terminal.homeId,
+        agentId: terminal.agentId,
+        id,
+        cols,
+        rows,
+      })
+      .catch((error: unknown) => {
+        this.updateTerminal(id, (current) => ({ ...current, error: messageOf(error) }));
+      });
+  }
+
+  closeTerminal(id: string): void {
+    const terminal = this.terminals()[id];
+    if (!terminal) return;
+    batch(() => {
+      this.terminals.update((all) => {
+        const next = { ...all };
+        delete next[id];
+        return next;
+      });
+      if (this.activeTerminal() === id) this.activeTerminal.set(null);
+    });
+    const client = this.client;
+    if (!client) return;
+    // The shell may already have exited on the daemon; closing locally is final.
+    void client
+      .rpc("terminal.close", {
+        homeId: terminal.homeId,
+        agentId: terminal.agentId,
+        id,
+      })
+      .catch(() => {});
+  }
+
+  private updateTerminal(
+    id: string,
+    update: (terminal: TerminalSession) => TerminalSession,
+  ): void {
+    const current = this.terminals()[id];
+    if (!current) return;
+    const next = update(current);
+    if (next === current) return;
+    this.terminals.update((all) => ({ ...all, [id]: next }));
+  }
+
+  private handleTerminalEvent(event: TerminalEvent | TerminalExitEvent): void {
+    if (event.type === "terminal") {
+      this.updateTerminal(event.id, (terminal) => {
+        let output = terminal.output + event.data;
+        let outputStart = terminal.outputStart;
+        if (output.length > MAX_TERMINAL_OUTPUT) {
+          output = output.slice(TERMINAL_TRIM_CHARS);
+          outputStart += TERMINAL_TRIM_CHARS;
+        }
+        return { ...terminal, output, outputStart };
+      });
+      return;
+    }
+    this.updateTerminal(event.id, (terminal) => ({
+      ...terminal,
+      status: event.error ? "error" : "exited",
+      exitCode: event.exitCode,
+      error: event.error ?? terminal.error,
+    }));
   }
 
   setDraft(key: string, text: string): void {

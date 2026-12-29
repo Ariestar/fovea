@@ -770,6 +770,8 @@ export interface WorkspaceFile {
   path: string;
   text: string;
   truncated: boolean;
+  /** Opaque snapshot used by workspace.write to reject stale saves. */
+  revision: string | null;
 }
 
 export interface GitChange {
@@ -807,7 +809,12 @@ export function toWorkspaceListing(value: unknown): WorkspaceListing | null {
 export function toWorkspaceFile(value: unknown): WorkspaceFile | null {
   const raw = asRecord(value);
   if (!raw || typeof raw.path !== "string" || typeof raw.text !== "string") return null;
-  return { path: raw.path, text: raw.text, truncated: raw.truncated === true };
+  return {
+    path: raw.path,
+    text: raw.text,
+    truncated: raw.truncated === true,
+    revision: typeof raw.revision === "string" ? raw.revision : null,
+  };
 }
 
 export function toGitStatus(value: unknown): GitStatus | null {

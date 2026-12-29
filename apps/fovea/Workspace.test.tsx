@@ -99,6 +99,11 @@ test("Right panel browses workspace files and shows git status with diffs", asyn
   await app.waitFor("id:workspace-file-path");
   await app.waitFor("id:workspace-file-editor");
   expect(app.texts("id:workspace-file-path").join(" ")).toContain("README.md");
+  await app.waitFor("id:workspace-edit");
+  await app.press("id:workspace-edit");
+  await app.waitFor("id:workspace-save");
+  await app.press("id:workspace-cancel");
+  await app.waitFor("id:workspace-edit");
 
   await app.press("id:workspace-entry-src");
   await app.waitFor("id:workspace-entry-src/main.ts");
@@ -112,4 +117,22 @@ test("Right panel browses workspace files and shows git status with diffs", asyn
   await app.waitFor("id:git-diff-path");
   await app.waitFor("id:git-diff-view");
   expect(app.texts("id:git-diff-path").join(" ")).toContain("src/main.ts");
+});
+
+test("Terminal tab starts a workspace shell and closes it", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+
+  await app.press("id:toggle-right");
+  await app.waitFor("id:right-tab-terminal");
+  await app.press("id:right-tab-terminal");
+  await app.waitFor("id:terminal-open");
+  await app.press("id:terminal-open");
+  await app.waitFor("id:terminal-view");
+  await app.waitUntil(() => joined(app).includes("运行中"));
+
+  await app.press("id:terminal-close");
+  await app.waitFor("id:terminal-open");
+  await app.waitUntil(() => !app.shows("id:terminal-view"));
 });

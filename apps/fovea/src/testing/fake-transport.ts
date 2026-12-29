@@ -167,6 +167,11 @@ export class FakeTransport implements TransportLike {
   private readonly active = new Map<string, ActivePrompt>();
   private readonly instructions = new Map<string, FixtureInstruction[]>();
   private readonly mergesByHome = new Map<string, FixtureMerge[]>();
+  private readonly terminals = new Map<string, { homeId: string; agentId: string }>();
+  private readonly workspaceFiles = new Map<string, string>([
+    ["README.md", "# Fovea\n\n演示工作区的 README。\n"],
+    ["src/main.ts", "export const focus = 'fovea';\n"],
+  ]);
   private counter = 0;
   private closed = false;
 
@@ -314,6 +319,7 @@ export class FakeTransport implements TransportLike {
       for (const timer of prompt.timers) clearTimeout(timer);
     }
     this.active.clear();
+    this.terminals.clear();
     this.listeners.clear();
   }
 
@@ -699,13 +705,26 @@ export class FakeTransport implements TransportLike {
         this.requireHome(homeId);
         this.rejectUnknownFields(params, ["homeId", "agentId", "path"], "workspace.read");
         const path = String(params.path ?? "");
-        if (path === "README.md") {
-          return { path, text: "# Fovea\n\n演示工作区的 README。\n", truncated: false };
+        const text = this.workspaceFiles.get(path);
+        if (text === undefined) throw new Error(`file not found: ${path}`);
+        return { path, text, truncated: false, revision: `fake-${text.length}` };
+      }
+      case "workspace.write": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "path", "text", "baseRevision"],
+          "workspace.write",
+        );
+        const path = String(params.path ?? "");
+        const text = String(params.text ?? "");
+        const current = this.workspaceFiles.get(path);
+        if (current === undefined) throw new Error(`file not found: ${path}`);
+        if (params.baseRevision !== `fake-${current.length}`) {
+          throw new Error("file changed on disk since it was opened");
         }
-        if (path === "src/main.ts") {
-          return { path, text: "export const focus = 'fovea';\n", truncated: false };
-        }
-        throw new Error(`file not found: ${path}`);
+        this.workspaceFiles.set(path, text);
+        return { path, text, truncated: false, revision: `fake-${text.length}` };
       }
       case "git.status": {
         this.requireHome(homeId);
@@ -727,6 +746,65 @@ export class FakeTransport implements TransportLike {
           patch: path && path !== "src/main.ts" ? "" : "diff --git a/src/main.ts b/src/main.ts\n--- a/src/main.ts\n+++ b/src/main.ts\n@@ -1 +1 @@\n-export const focus = 'old';\n+export const focus = 'fovea';\n",
           truncated: false,
         };
+      }
+      case "terminal.start": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "terminalId", "cols", "rows"],
+          "terminal.start",
+        );
+        const terminalId = params.terminalId;
+        if (typeof terminalId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(terminalId)) {
+          throw new Error("invalid terminal id");
+        }
+        const agent = this.agents.find(
+          (item) => item.id === params.agentId && item.homeId === homeId,
+        );
+        if (!agent) throw new Error("agent not configured for this Home");
+        if (this.terminals.has(terminalId)) throw new Error("terminal already exists");
+        const cols = Number(params.cols);
+        const rows = Number(params.rows);
+        if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) {
+          throw new Error("invalid terminal size");
+        }
+        this.terminals.set(terminalId, { homeId, agentId: agent.id });
+        this.emit({ type: "terminal", id: terminalId, data: "fovea fake shell\r\n" });
+        return { id: terminalId };
+      }
+      case "terminal.write": {
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "id", "data"],
+          "terminal.write",
+        );
+        const terminal = this.terminals.get(String(params.id ?? ""));
+        if (!terminal || terminal.homeId !== homeId || terminal.agentId !== params.agentId) {
+          throw new Error("terminal not found");
+        }
+        return { written: String(params.data ?? "").length };
+      }
+      case "terminal.resize": {
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "id", "cols", "rows"],
+          "terminal.resize",
+        );
+        const terminal = this.terminals.get(String(params.id ?? ""));
+        if (!terminal || terminal.homeId !== homeId || terminal.agentId !== params.agentId) {
+          throw new Error("terminal not found");
+        }
+        return { ok: true };
+      }
+      case "terminal.close": {
+        this.rejectUnknownFields(params, ["homeId", "agentId", "id"], "terminal.close");
+        const id = String(params.id ?? "");
+        const terminal = this.terminals.get(id);
+        if (!terminal || terminal.homeId !== homeId || terminal.agentId !== params.agentId) {
+          throw new Error("terminal not found");
+        }
+        this.terminals.delete(id);
+        return { closed: true };
       }
       default:
         throw new Error(`unknown method: ${method}`);

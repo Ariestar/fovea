@@ -578,6 +578,12 @@ class Bridge implements Transport {
       this.emit(event);
       return;
     }
+    // Terminal streams are addressed by terminal id, not run id and carry no
+    // sequence numbers; they never participate in run replay bookkeeping.
+    if (event.type === "terminal" || event.type === "terminalExit") {
+      this.emit(event);
+      return;
+    }
 
     const run = this.runs.get(event.id);
 
@@ -1261,6 +1267,44 @@ function validateAgentEvent(
           id,
           message: frame.message,
           seq: frame.seq,
+        },
+      };
+    }
+
+    case "terminal":
+      if (typeof frame.data !== "string") {
+        return { ok: false, reason: "terminal.data must be a string" };
+      }
+      return {
+        ok: true,
+        event: { type: "terminal", id, data: frame.data },
+      };
+
+    case "terminalExit": {
+      const exitCode = frame.exitCode;
+      if (
+        exitCode !== null &&
+        (typeof exitCode !== "number" || !Number.isSafeInteger(exitCode))
+      ) {
+        return {
+          ok: false,
+          reason: "terminalExit.exitCode must be a safe integer or null",
+        };
+      }
+      const error = frame.error;
+      if (error !== undefined && typeof error !== "string") {
+        return {
+          ok: false,
+          reason: "terminalExit.error must be a string when present",
+        };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "terminalExit",
+          id,
+          exitCode,
+          ...(error !== undefined ? { error } : {}),
         },
       };
     }

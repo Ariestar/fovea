@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
@@ -435,6 +435,101 @@ async fn agents_list_reports_model_and_permission_mode_defaults() {
             }
         })
     );
+}
+
+#[tokio::test]
+async fn terminal_streams_output_in_the_configured_agent_workspace() {
+    let env = Env::new();
+    let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let daemon = env
+        .start(vec![AgentSpec::new("shell", &home_id, "basic")])
+        .await;
+    let mut client = daemon.connect().await;
+    let started = client
+        .rpc(
+            "terminal.start",
+            json!({
+                "homeId": home_id,
+                "agentId": "shell",
+                "terminalId": "term-e2e",
+                "cols": 80,
+                "rows": 24
+            }),
+        )
+        .await;
+    assert_eq!(started, json!({"id": "term-e2e"}));
+
+    let command = if cfg!(windows) {
+        "Write-Output fovea-terminal-e2e\r\n"
+    } else {
+        "echo fovea-terminal-e2e\n"
+    };
+    client
+        .rpc(
+            "terminal.write",
+            json!({"homeId": home_id, "agentId": "shell", "id": "term-e2e", "data": command}),
+        )
+        .await;
+
+    let mut text = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    while !text.contains("fovea-terminal-e2e") {
+        let frame = timeout_at(deadline, client.next())
+            .await
+            .expect("timed out waiting for terminal output");
+        if frame["type"] != "terminal" {
+            continue;
+        }
+        let chunk = frame["data"].as_str().unwrap_or_default();
+        text.push_str(chunk);
+        if chunk.contains("\u{1b}[6n") {
+            client
+                .send(json!({
+                    "type": "rpc",
+                    "id": "rpc-cpr",
+                    "method": "terminal.write",
+                    "params": {
+                        "homeId": home_id,
+                        "agentId": "shell",
+                        "id": "term-e2e",
+                        "data": "\u{1b}[1;1R"
+                    }
+                }))
+                .await;
+        }
+    }
+    assert!(text.contains("fovea-terminal-e2e"), "output: {text:?}");
+
+    let closed = client
+        .rpc(
+            "terminal.close",
+            json!({"homeId": home_id, "agentId": "shell", "id": "term-e2e"}),
+        )
+        .await;
+    assert_eq!(closed, json!({"closed": true}));
+
+    client
+        .send(json!({
+            "type": "rpc",
+            "id": "rpc-foreign-agent",
+            "method": "terminal.start",
+            "params": {
+                "homeId": home_id,
+                "agentId": "missing",
+                "terminalId": "term-foreign",
+                "cols": 80,
+                "rows": 24
+            }
+        }))
+        .await;
+    loop {
+        let frame = client.next().await;
+        if frame["id"] == "rpc-foreign-agent" {
+            assert_eq!(frame["type"], "error");
+            break;
+        }
+    }
+    client.close().await;
 }
 
 #[tokio::test]

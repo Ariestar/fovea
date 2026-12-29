@@ -11,6 +11,7 @@ fovea-acp = { path = "../fovea-acp" }
 fovea-scheduler = { path = "../fovea-scheduler" }
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
+portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"

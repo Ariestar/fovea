@@ -106,7 +106,9 @@ export type AgentEvent =
       /** Present on the bridge's local sequence-gap report. */
       reason?: "sequence-gap";
     }
-  | { type: "result"; id: string; value: unknown };
+  | { type: "result"; id: string; value: unknown }
+  | { type: "terminal"; id: string; data: string }
+  | { type: "terminalExit"; id: string; exitCode: number | null; error?: string };
 
 /**
  * A local, in-memory connection to fovead.

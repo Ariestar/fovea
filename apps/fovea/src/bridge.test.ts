@@ -1701,4 +1701,42 @@ describe("structured events and permission decisions", () => {
       expect(closed.code).toBe(4002);
     }
   });
+
+  test("delivers terminal output and exit without run sequence bookkeeping", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "rpc") return;
+        socket.send(JSON.stringify({ type: "result", id: frame.id, value: { id: "term-1" } }));
+        socket.send(JSON.stringify({ type: "terminal", id: "term-1", data: "hi\r\n" }));
+        socket.send(JSON.stringify({ type: "terminalExit", id: "term-1", exitCode: 0 }));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send({ type: "rpc", id: "rpc-term", method: "terminal.start", params: {} });
+    const exited = await waitFor(
+      () => recorder.events.find((event) => event.type === "terminalExit"),
+      "terminal exit",
+    );
+    expect(recorder.events.some((event) => event.type === "result" && event.id === "rpc-term")).toBe(true);
+    expect(recorder.events.find((event) => event.type === "terminal")).toEqual({
+      type: "terminal",
+      id: "term-1",
+      data: "hi\r\n",
+    });
+    expect(exited).toEqual({ type: "terminalExit", id: "term-1", exitCode: 0 });
+  });
+
+  test("rejects a terminal exit frame with a non-integer exit code", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        socket.send(JSON.stringify({ type: "terminalExit", id: frame.id, exitCode: "0" }));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send({ type: "rpc", id: "rpc-bad-term", method: "terminal.start", params: {} });
+    const error = await waitFor(() => recorder.errorFor("rpc-bad-term"), "terminal validation error");
+    expect(error.message).toContain("terminalExit.exitCode");
+  });
 });

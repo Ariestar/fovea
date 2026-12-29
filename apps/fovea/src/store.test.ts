@@ -10,6 +10,7 @@ import type {
   TransportLike,
 } from "./protocol";
 import { FoveaStore } from "./store";
+import { FakeTransport } from "./testing/fake-transport";
 
 interface FakeLine {
   id: string;
@@ -796,4 +797,48 @@ test("snoozed branches round-trip through prefs and stay isolated by Home", asyn
   next.setSnoozed("c2", false);
   expect(next.isSnoozed("c2")).toBe(false);
   expect(next.snapshotPrefs().snoozed).toEqual([]);
+});
+
+test("terminal sessions stream output from the connected transport", async () => {
+  const transport = new FakeTransport();
+  const store = new FoveaStore({
+    connect: () => transport,
+    prefs: defaultPrefs(),
+    persist: () => {},
+  });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
+  const home = store.homeId();
+  const agent = store.agent();
+  expect(home).not.toBeNull();
+  expect(agent).not.toBeNull();
+  const id = await store.startTerminal(home!, agent!.id);
+  expect(id).not.toBeNull();
+  expect(store.activeTerminal()).toBe(id);
+  expect(store.terminals()[id!]?.output).toContain("fovea fake shell");
+  expect(store.terminals()[id!]?.status).toBe("running");
+  store.terminalInput(id!, "echo hi\r");
+  store.closeTerminal(id!);
+  expect(store.terminals()[id!]).toBeUndefined();
+  expect(store.activeTerminal()).toBeNull();
+  store.disconnect();
+});
+
+test("workspace files save with the loaded revision and reject stale edits", async () => {
+  const transport = new FakeTransport();
+  const store = new FoveaStore({
+    connect: () => transport,
+    prefs: defaultPrefs(),
+    persist: () => {},
+  });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
+  await store.openWorkspaceFile("README.md");
+  expect(store.workspaceFile()?.revision).toBeTruthy();
+  expect(await store.saveWorkspaceFile("# Updated\n")).toBe(true);
+  expect(store.workspaceFile()?.text).toBe("# Updated\n");
+  expect(store.workspaceError()).toBeNull();
+  store.workspaceFile.set({ ...store.workspaceFile()!, revision: "stale" });
+  expect(await store.saveWorkspaceFile("# Lost\n")).toBe(false);
+  expect(store.workspaceError()).toContain("changed on disk");
+  expect(store.workspaceFile()?.text).toBe("# Updated\n");
+  store.disconnect();
 });

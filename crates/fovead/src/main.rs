@@ -8,6 +8,7 @@ mod config;
 mod dispatch;
 mod prompt;
 mod sessions;
+mod terminal;
 mod workspace;
 
 use std::ffi::OsString;
@@ -51,6 +52,7 @@ async fn main() -> Result<()> {
     let scheduler = fovea_scheduler::Scheduler::open(config.data_dir.join("scheduler.db"))?;
     let db = Arc::new(Mutex::new(State { store, scheduler }));
     let sessions = Sessions::default();
+    let terminals = terminal::Terminals::default();
     let agents = Arc::new(config.agents);
     let listener =
         TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, config.port.unwrap_or(47831))).await?;
@@ -62,11 +64,17 @@ async fn main() -> Result<()> {
         while let Some(Incoming { request, reply }) = rx.recv().await {
             // A slow or wedged session must not block unrelated requests (for
             // example Cancel or a second conversation's prompt).
-            let (db, sessions, agents) = (db.clone(), sessions.clone(), agents.clone());
+            let (db, sessions, terminals, agents) = (
+                db.clone(),
+                sessions.clone(),
+                terminals.clone(),
+                agents.clone(),
+            );
             tokio::spawn(async move {
                 let id = request.id().to_owned();
                 if let Err(e) =
-                    dispatch::dispatch(&db, &sessions, agents.as_ref(), request, &reply).await
+                    dispatch::dispatch(&db, &sessions, &terminals, agents.as_ref(), request, &reply)
+                        .await
                 {
                     eprintln!("Request failed: {e:#}");
                     dispatch::deliver(&reply, error(&id, &e.to_string()));

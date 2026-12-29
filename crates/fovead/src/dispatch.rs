@@ -11,6 +11,7 @@ use tokio::{sync::mpsc, task::spawn_blocking};
 use crate::config::Profile;
 use crate::prompt::agent_prompt_text;
 use crate::sessions::{Agent, Sessions, events};
+use crate::terminal::Terminals;
 use crate::workspace;
 use fovead::wire::{Request, error};
 
@@ -40,6 +41,7 @@ async fn database<T: Send + 'static>(
 pub(crate) async fn dispatch(
     db: &Db,
     sessions: &Sessions,
+    terminals: &Terminals,
     agents: &BTreeMap<String, Profile>,
     request: Request,
     reply: &mpsc::Sender<Value>,
@@ -71,6 +73,28 @@ pub(crate) async fn dispatch(
                         })
                         .collect(),
                 )
+            } else if method == "terminal.start" {
+                let profile = workspace::profile_for(agents, &params)?;
+                let registry = terminals.clone();
+                let output = reply.clone();
+                let (value, generation) = tokio::task::spawn_blocking(move || {
+                    crate::terminal::start(&registry, &profile, params, output)
+                })
+                .await??;
+                let id = value["id"].as_str().unwrap_or_default().to_owned();
+                let watcher = terminals.clone();
+                let guard = reply.clone();
+                tokio::spawn(async move {
+                    guard.closed().await;
+                    watcher.close(&id, Some(generation));
+                });
+                value
+            } else if method.starts_with("terminal.") {
+                let profile = workspace::profile_for(agents, &params)?;
+                let method_name = method.clone();
+                let registry = terminals.clone();
+                tokio::task::spawn_blocking(move || registry.call(&profile, &method_name, params))
+                    .await??
             } else if method.starts_with("workspace.") || method.starts_with("git.") {
                 let profile = workspace::profile_for(agents, &params)?;
                 let method_name = method.clone();
@@ -323,6 +347,7 @@ mod tests {
         dispatch(
             &db,
             &sessions,
+            &Terminals::default(),
             &agents,
             Request::Rpc {
                 id: "r1".into(),

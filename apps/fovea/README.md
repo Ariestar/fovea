@@ -50,7 +50,8 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - Home、分支、选中上下文分叉、手动合流记录与离线 Home 迁移。
 - ACP Agent 会话：流式回复、工具调用、Plan、权限请求/决策、Ask/Full access 策略、取消；多个 Agent 会话独立运行。
 - 对话拓扑、Markdown 阅读、快速分叉、右键分叉菜单、证据查看与复制。
-- 右栏 `Context` / `Files` / `Git`：文件目录浏览与只读代码查看（`Editor`），Git 分支与工作区变更状态、按文件或全量查看 Diff（`DiffView`），数据来自选中 Agent 的配置工作目录；只读、限定在工作区内，文件与 Diff 512 KiB 截断。
+- 右栏 `Context` / `Files` / `Git` / `Terminal`：文件目录浏览、代码查看与编辑保存（`Editor`），Git 分支与工作区变更状态、按文件或全量查看 Diff（`DiffView`），数据来自选中 Agent 的配置工作目录。路径限定在工作区内；文件读取与写入上限 512 KiB、Diff 512 KiB 截断；保存为原子替换并校验打开时的版本，文件被外部改动时拒绝覆盖。
+- `Terminal`：通过 `portable-pty` 在选中 Agent 的工作目录启动原生 Shell，输出经连接以终端帧流式推送并由 `nsh/base` 的 `Terminal` 仿真渲染；支持输入、尺寸同步、多终端切换与关闭，终端属于当前连接并在断开或关闭时终止。
 - 左侧按状态分成扁平的 `Working` / `Snoozed` / `Quiet` 三层：当前、运行中或有未读/错误的对话归 Working；其余归 Quiet；分支可 Snooze 到 Snoozed 并 Wake，状态随本机偏好持久化。
 - Attention 指令队列、条件指令创建/取消、注意力数据刷新。
 - Park / Parked、Contemplate、原生设置面板（跟随系统/浅色/深色与按模式风格）、原生系统菜单。
@@ -82,5 +83,5 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - `conversations` 尚无重命名/删除接口；分支标题在首句或创建时确定。
 - 部分 Agent 的 `model` 仅作为配置展示，ACP v1 会话未提供通用模型设置字段。
 - daemon 重启会结束内存中的 Agent 会话；实时 run 事件/工具结果尚未全部持久化。
-- Workspace 文件与 Git/Diff 目前为只读视图；写文件、终端、PR 创建/评审、Worktree 创建与 Proof/Before-After 证据面板尚未接入。
+- Git 状态与 Diff 仍为只读；新建/删除/重命名文件、PR 创建/评审、Worktree 创建与 Proof/Before-After 证据面板、远程环境管理尚未接入。
 - `fovea-connect` 的 SSH/Tailscale 能力仍是独立工具，客户端多环境连接管理还在重构中。

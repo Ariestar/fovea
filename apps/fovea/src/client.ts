@@ -6,6 +6,8 @@ import type {
   ResultEvent,
   RunEvent,
   RpcRequest,
+  TerminalEvent,
+  TerminalExitEvent,
   TransportLike,
   TransportRequest,
 } from "./protocol";
@@ -31,6 +33,9 @@ export class FoveaClient {
   private readonly pending = new Map<string, PendingRpc>();
   private readonly permissionErrors = new Map<string, (message: string) => void>();
   private readonly runListeners = new Set<(event: RunEvent) => void>();
+  private readonly terminalListeners = new Set<
+    (event: TerminalEvent | TerminalExitEvent) => void
+  >();
   private readonly closeListeners = new Set<() => void>();
   private readonly unsubscribe: () => void;
   private readonly unsubscribeClose: (() => void) | null;
@@ -126,11 +131,21 @@ export class FoveaClient {
       this.runListeners.delete(listener);
     };
   }
+  /** Listens for daemon terminal output and exit frames. */
+  onTerminal(
+    listener: (event: TerminalEvent | TerminalExitEvent) => void,
+  ): () => void {
+    this.terminalListeners.add(listener);
+    return () => {
+      this.terminalListeners.delete(listener);
+    };
+  }
   close(): void {
     if (this.closed) return;
     this.closed = true;
     this.clearPending("连接已断开");
     this.runListeners.clear();
+    this.terminalListeners.clear();
     this.closeListeners.clear();
     this.unsubscribe();
     this.unsubscribeClose?.();
@@ -189,6 +204,10 @@ export class FoveaClient {
         entry.reject(new Error(event.message));
         return;
       }
+    }
+    if (event.type === "terminal" || event.type === "terminalExit") {
+      for (const listener of Array.from(this.terminalListeners)) listener(event);
+      return;
     }
     if (
       event.type === "delta" ||

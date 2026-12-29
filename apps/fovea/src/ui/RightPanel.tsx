@@ -4,6 +4,7 @@ import { Dot, Glyph, Hairline, Press } from "./atoms";
 import { EvidenceBrowser } from "./EvidenceBrowser";
 import { enterMotion, transitionStyle } from "./motion";
 import { FilesTab, GitTab } from "./WorkspacePanel";
+import { TerminalTab } from "./TerminalPanel";
 import type { FoveaStore } from "../store";
 
 export interface RightPanelProps {
@@ -11,7 +12,7 @@ export interface RightPanelProps {
   onClose: () => void;
 }
 
-type PanelTab = "context" | "files" | "git";
+type PanelTab = "context" | "files" | "git" | "terminal";
 
 export function RightPanel(props: RightPanelProps) {
   const store = props.store;
@@ -82,6 +83,14 @@ export function RightPanel(props: RightPanelProps) {
             class={tabClass}
           >
             <Text class="text-(--size-label) text-ink">Git</Text>
+          </Tab>
+          <Tab
+            testID="right-tab-terminal"
+            selected={tab() === "terminal"}
+            onPress={() => tab.set("terminal")}
+            class={tabClass}
+          >
+            <Text class="text-(--size-label) text-ink">Terminal</Text>
           </Tab>
         </Tabs>
       </View>
@@ -192,6 +201,10 @@ export function RightPanel(props: RightPanelProps) {
 
       <If when={tab() === "git"}>
         <GitTab store={store} />
+      </If>
+
+      <If when={tab() === "terminal"}>
+        <TerminalTab store={store} />
       </If>
     </View>
   );

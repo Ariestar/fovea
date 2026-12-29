@@ -105,6 +105,18 @@ export interface PermissionEvent {
   title: string;
   options: PermissionOption[];
 }
+/** Output pushed by a daemon terminal session; `id` is the terminal id. */
+export interface TerminalEvent {
+  type: "terminal";
+  id: string;
+  data: string;
+}
+export interface TerminalExitEvent {
+  type: "terminalExit";
+  id: string;
+  exitCode: number | null;
+  error?: string;
+}
 export type AgentEvent =
   | DeltaEvent
   | DoneEvent
@@ -112,7 +124,9 @@ export type AgentEvent =
   | ResultEvent
   | ToolCallEvent
   | PlanEvent
-  | PermissionEvent;
+  | PermissionEvent
+  | TerminalEvent
+  | TerminalExitEvent;
 export type RunEvent =
   | DeltaEvent
   | DoneEvent

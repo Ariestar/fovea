@@ -2,6 +2,8 @@ import { FoveaClient } from "./client";
 import type {
   PromptRequest,
   RunEvent,
+  TerminalEvent,
+  TerminalExitEvent,
   TransportConfig,
   TransportLike,
 } from "./protocol";
@@ -50,6 +52,8 @@ export interface ConnectionHost {
   onRunEvent(event: RunEvent): void;
   /** The replacement socket refused to resume a run; settle it as an error. */
   onResumeRejected(runId: string, message: string): void;
+  /** Terminal output or exit pushed for one of this connection's terminals. */
+  onTerminalEvent(event: TerminalEvent | TerminalExitEvent): void;
 }
 
 export interface RunCursor {
@@ -112,6 +116,7 @@ export class ConnectionRuntime {
   private credentials: TransportConfig | null = null;
   private clientValue: FoveaClient | null = null;
   private offRun: (() => void) | null = null;
+  private offTerminal: (() => void) | null = null;
   private offClose: (() => void) | null = null;
   private sessionValue = 0;
   private stateValue: ConnectionState = "offline";
@@ -256,6 +261,9 @@ export class ConnectionRuntime {
     this.offRun = client.onRun((event) => {
       if (session === this.sessionValue) this.handleEvent(event);
     });
+    this.offTerminal = client.onTerminal((event) => {
+      if (session === this.sessionValue) this.host.onTerminalEvent(event);
+    });
     this.offClose = client.onClose(() => {
       if (session === this.sessionValue) this.handleTransportClosed();
     });
@@ -340,6 +348,10 @@ export class ConnectionRuntime {
     if (this.offRun) {
       this.offRun();
       this.offRun = null;
+    }
+    if (this.offTerminal) {
+      this.offTerminal();
+      this.offTerminal = null;
     }
     if (this.offClose) {
       this.offClose();

@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import { DiffView, Editor } from "nsh/base";
 import { Badge, Glyph, Press } from "./atoms";
 import { transitionStyle } from "./motion";
@@ -9,12 +9,39 @@ function fileName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
-/** Read-only workspace file browser with the native Editor for file contents. */
+/** Workspace file browser with a native Editor and revision-guarded saves. */
 export function FilesTab(props: { store: FoveaStore }) {
   const store = props.store;
   const listing = () => store.workspace();
   const file = () => store.workspaceFile();
   const workspace = () => store.agent()?.workspace;
+  const editing = signal(false);
+  const draft = signal("");
+  const saving = signal(false);
+  const editable = () => {
+    const open = file();
+    return !!open && !open.truncated && !!open.revision;
+  };
+  effect(() => {
+    const open = file();
+    draft.set(open?.text ?? "");
+    editing.set(false);
+  });
+  const beginEdit = () => {
+    draft.set(file()?.text ?? "");
+    editing.set(true);
+  };
+  const cancelEdit = () => {
+    draft.set(file()?.text ?? "");
+    editing.set(false);
+  };
+  const save = async () => {
+    if (saving()) return;
+    saving.set(true);
+    const ok = await store.saveWorkspaceFile(draft());
+    saving.set(false);
+    if (ok) editing.set(false);
+  };
   const up = () => {
     const current = listing()?.path ?? "";
     if (!current) return;
@@ -120,11 +147,50 @@ export function FilesTab(props: { store: FoveaStore }) {
                 <If when={file()?.truncated}>
                   <Badge text="内容已截断" tone="warn" />
                 </If>
+                <If when={editable()}>
+                  <If
+                    when={editing()}
+                    else={
+                      <Press
+                        testID="workspace-edit"
+                        label="编辑当前文件"
+                        onPress={beginEdit}
+                        class="h-[24px] px-[6px]"
+                      >
+                        <Text class="text-(--size-caption) text-muted-foreground">编辑</Text>
+                      </Press>
+                    }
+                  >
+                    <Press
+                      testID="workspace-cancel"
+                      label="取消编辑"
+                      disabled={saving()}
+                      onPress={cancelEdit}
+                      class="h-[24px] px-[6px]"
+                    >
+                      <Text class="text-(--size-caption) text-muted-foreground">取消</Text>
+                    </Press>
+                    <Press
+                      testID="workspace-save"
+                      label="保存文件"
+                      disabled={saving()}
+                      onPress={() => void save()}
+                      class="h-[24px] px-[6px]"
+                    >
+                      <Text class="text-(--size-caption) text-ink">
+                        {saving() ? "保存中" : "保存"}
+                      </Text>
+                    </Press>
+                  </If>
+                </If>
               </View>
               <View testID="workspace-file-editor" style={{ height: 320 }}>
                 <Editor
-                  value={file()?.text ?? ""}
-                  readOnly
+                  value={editing() ? draft() : (file()?.text ?? "")}
+                  readOnly={!editing()}
+                  onChange={(event) => {
+                    if (editing()) draft.set(event.value);
+                  }}
                   lineNumbers
                   language={fileName(file()?.path ?? "")}
                   fontSize={12}
