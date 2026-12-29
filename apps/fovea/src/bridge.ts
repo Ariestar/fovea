@@ -37,7 +37,8 @@ import type { AgentEvent, Request, Transport } from "./transport";
  * }
  * ```
  *
- * Confirmed against the NSH networking and sandbox docs: `wss` is checked as
+ * Confirmed against <https://nsh.dev/docs/networking> and
+ * <https://nsh.dev/docs/sandbox-and-capabilities>: `wss` is checked as
  * `https` and `ws` as `http`; the handshake is GET; a rule may also spell
  * `wss`/`ws` in `schemes`; `host` is required and may be exact, `*`, or a
  * `*.example.com` subdomain pattern; `port` narrows to one port (a URL without
