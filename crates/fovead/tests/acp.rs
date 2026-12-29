@@ -1074,3 +1074,83 @@ async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected
         vec![json!({"type":"error","id":"hold-b","seq":1,"message":"cancelled"})]
     );
 }
+
+#[tokio::test]
+async fn rejected_prompts_do_not_persist_phantom_user_messages() {
+    let env = Env::new();
+    let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation = new_line(&env, &home_id, "Conversation");
+    let daemon = env
+        .start(vec![AgentSpec::new("hold", &home_id, "long")])
+        .await;
+    let mut client = daemon.connect().await;
+
+    client
+        .send(prompt_frame(
+            "held",
+            &home_id,
+            &conversation,
+            "hold",
+            "first prompt",
+            None,
+        ))
+        .await;
+    client.expect_silent(Duration::from_millis(150)).await;
+
+    // Both busy and duplicate-id rejections happen before the prompt is accepted.
+    client
+        .send(prompt_frame(
+            "busy-run",
+            &home_id,
+            &conversation,
+            "hold",
+            "BUSY_REJECTED",
+            None,
+        ))
+        .await;
+    let busy = client.next().await;
+    assert_eq!(busy["type"], "error");
+    assert!(
+        busy["message"].as_str().unwrap().contains("busy"),
+        "unexpected busy error: {busy}"
+    );
+    client
+        .send(prompt_frame(
+            "held",
+            &home_id,
+            &conversation,
+            "hold",
+            "DUPLICATE_REJECTED",
+            None,
+        ))
+        .await;
+    let duplicate = client.next().await;
+    assert_eq!(duplicate["type"], "error");
+    assert!(
+        duplicate["message"]
+            .as_str()
+            .unwrap()
+            .contains("already exists"),
+        "unexpected duplicate error: {duplicate}"
+    );
+
+    let messages = client
+        .rpc(
+            "messages.list",
+            json!({"homeId":home_id,"conversationId":conversation}),
+        )
+        .await;
+    let texts: Vec<&str> = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, vec!["first prompt"]);
+
+    client.send(json!({"type":"cancel","id":"held"})).await;
+    assert_eq!(
+        collect_terminal(&mut client).await,
+        vec![json!({"type":"error","id":"held","seq":1,"message":"cancelled"})]
+    );
+}

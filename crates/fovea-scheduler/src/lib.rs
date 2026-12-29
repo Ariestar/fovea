@@ -308,8 +308,7 @@ impl Scheduler {
         }
         let mut conn = Connection::open(path)
             .with_context(|| format!("opening scheduler database {}", path.display()))?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
+        configure_conn(&conn)?;
         conn.execute_batch(engine::SCHEMA)
             .context("initializing scheduler schema")?;
         {
@@ -482,6 +481,23 @@ impl Scheduler {
     }
 }
 
+/// Applies connection pragmas for the long-lived scheduler connection.
+///
+/// WAL keeps reads non-blocking and avoids rewriting the whole database file
+/// on every commit; `synchronous = NORMAL` is the SQLite-recommended pairing
+/// for WAL (crash-safe, may only lose the most recent commit on power loss).
+/// In-memory databases cannot switch journal mode and report `memory`.
+fn configure_conn(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    if mode != "wal" && mode != "memory" {
+        bail!("scheduler database could not enable WAL journal mode (got '{mode}')");
+    }
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(())
+}
+
 fn validate_home(home_id: &str) -> Result<()> {
     if home_id.trim().is_empty() {
         bail!("homeId must not be empty");
@@ -491,4 +507,50 @@ fn validate_home(home_id: &str) -> Result<()> {
 
 fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T> {
     serde_json::from_value(params).context("invalid params")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static WAL_TEST: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn file_databases_use_wal_and_normal_synchronous() {
+        let dir = std::env::temp_dir().join(format!(
+            "fovea-scheduler-wal-{}-{}",
+            std::process::id(),
+            WAL_TEST.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scheduler.db");
+
+        // `Scheduler::open` applies the WAL setting, which persists in the file.
+        let scheduler = Scheduler::open(&path).unwrap();
+        drop(scheduler);
+        let conn = Connection::open(&path).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+
+        configure_conn(&conn).unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 1, "synchronous must be NORMAL");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn in_memory_scheduler_still_opens_and_serves_rpcs() {
+        let mut scheduler = Scheduler::open(":memory:").unwrap();
+        let listed = scheduler
+            .rpc("home-1", "attention.list", Value::Null)
+            .unwrap();
+        assert_eq!(listed["counts"]["needsHuman"], 0);
+    }
 }

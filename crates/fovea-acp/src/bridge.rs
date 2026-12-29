@@ -561,9 +561,9 @@ impl Session {
                                 if !is_active {
                                     continue;
                                 }
-                                let prompt = active
-                                    .take()
-                                    .expect("active prompt exists when matched");
+                                let Some(prompt) = active.take() else {
+                                    continue;
+                                };
                                 self.pending_permissions
                                     .retain(|pending| pending.prompt_id != prompt.id);
                                 let event = prompt_terminal_event(prompt, &message);

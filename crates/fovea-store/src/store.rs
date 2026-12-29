@@ -874,6 +874,9 @@ fn write_export_file(out_path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 fn configure_conn(conn: &Connection) -> Result<(), StoreError> {
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    // Connections here are short-lived (one per store operation). WAL would
+    // create and checkpoint -wal/-shm on every call without amortizing writes,
+    // so keep the rollback journal unless connections become pooled.
     Ok(())
 }
 
