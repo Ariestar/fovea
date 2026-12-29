@@ -1,0 +1,53 @@
+import { test, expect } from 'bun:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createTransport } from '../apps/fovea/src/bridge';
+
+// Resolve the binary from Cargo, including when the developer shares target directories.
+test('client transport authenticates to fovead and forks selected context', async () => {
+  const meta = Bun.spawnSync(['cargo', 'metadata', '--no-deps', '--format-version', '1']);
+  if (!meta.success) throw Error(meta.stderr.toString());
+  const bin = join(JSON.parse(meta.stdout.toString()).target_directory, 'debug', process.platform === 'win32' ? 'fovead.exe' : 'fovead');
+  const dir = await mkdtemp(join(tmpdir(), 'fovea-rpc-'));
+  const token = crypto.randomUUID();
+  const config = join(dir, 'config.json');
+  let daemon: ReturnType<typeof Bun.spawn> | undefined;
+  let transport: ReturnType<typeof createTransport> | undefined;
+  try {
+    await writeFile(config, JSON.stringify({ dataDir: dir, port: 0, token }), {mode: 0o600});
+    const child = Bun.spawn([bin, config], { stderr: 'pipe', stdout: 'ignore' });
+    daemon = child;
+    const reader = child.stderr.getReader();
+    const ready = new TextDecoder().decode((await reader.read()).value);
+    const url = ready.match(/ws:\/\/127\.0\.0\.1:\d+\/ws/)?.[0];
+    if (!url) throw Error(ready || 'fovead did not start');
+    const client = createTransport({url, token});
+    transport = client;
+    function rpc<T>(method: string, params: object = {}): Promise<T> {
+      const id = crypto.randomUUID();
+      return new Promise((resolve,reject) => {
+        const off = client.subscribe(event => {
+          if (event.id !== id) return;
+          off();
+          if (event.type === 'result') resolve(event.value as T);
+          else reject(Error(JSON.stringify(event)));
+        });
+        client.send({type:'rpc',id,method,params});
+      });
+    }
+    const homes = await rpc<{id:string;isDefault:boolean}[]>('homes.list');
+    expect(homes).toHaveLength(1);
+    expect(homes[0].isDefault).toBe(true);
+    const homeId = homes[0].id;
+    const parent = await rpc<{id:string}>('conversations.create',{homeId,title:'原话'});
+    const message = await rpc<{id:string}>('messages.add',{homeId,conversationId:parent.id,text:'独立创作'});
+    const fork = await rpc<{id:string}>('conversations.create',{homeId,parentId:parent.id,messageIds:[message.id],title:'分支'});
+    expect(await rpc('messages.list',{homeId,conversationId:fork.id})).toEqual([{id:message.id,role:'user',text:'独立创作'}]);
+    expect(await rpc('agents.list',{homeId})).toEqual([]);
+  } finally {
+    transport?.close();
+    if (daemon) { daemon.kill(); await daemon.exited; }
+    await rm(dir,{recursive:true,force:true});
+  }
+}, 15000);
