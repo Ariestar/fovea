@@ -1,0 +1,113 @@
+# fovea-store
+
+Fovea 的本地存储闭环库：Home 协调、无项目创作线与消息、事务性分行（携带选中上下文与来源关系）、离线 Home 迁移。纯库，无网络、无前端、无执行环境，不调用任何模型。
+
+## 数据布局
+
+```text
+<data_root>/
+  catalog.json                     # Home 列表 + 默认 Home（version 1）
+  homes/<home_id>/
+    home.db                        # 每个 Home 独立的 SQLite 数据库（rusqlite bundled）
+    credentials.json               # 预留给本地凭据；库不创建、不读取、不迁移
+```
+
+- 首次 `Store::open(path)` 自动创建一个默认 Home（名称为 `Home`）。
+- Home / Line / Message 均使用稳定字符串 ID：`home_` / `line_` / `msg_` + UUIDv4。
+- 所有记录类型均可 serde 序列化；时间戳为 UTC RFC 3339（毫秒）。
+- 所有数据访问都显式传 `home_id`；每个 Home 一个数据库文件，跨 Home 访问返回 not found。
+- 消息在行内 `seq` 从 1 连续递增。
+
+## 创作线与分行
+
+`Line` 字段：
+
+```rust
+pub struct Line {
+    pub id: String,
+    pub title: String,
+    pub parent_line_id: Option<String>,       // 来源创作线；根线为 None
+    pub selected_message_ids: Vec<String>,    // 选中的上下文消息 ID（有序、无重复）
+    pub created_at: String,
+}
+```
+
+- `create_line(home_id, title)`：创建根创作线（`parent_line_id = None`、上下文为空）。
+- `fork_line(home_id, parent_line_id, title, selected_message_ids)`：在一个 SQLite 事务内校验并创建新创作线：
+  - 父线必须存在于同一 Home；
+  - 每个选中上下文消息必须存在且属于父线；不允许重复或非法 ID；
+  - 新线记录 `parent_line_id` 与选中上下文快照，失败则什么都不写。
+- 分行后是完整独立的创作线：`add_message` / `list_messages` 直接作用于新线，不影响父线；父线的新消息也不会进入新线。可以对分行再次 `fork_line`。
+
+## 离线迁移
+
+`Store::export_home(home_id, out_path)` 输出单文件 JSON bundle：
+
+```json
+{
+  "format": "fovea.home.bundle",
+  "format_version": 1,
+  "exported_at": "...",
+  "checksum": { "algorithm": "sha256", "digest": "<64 hex>" },
+  "payload": { "home": {}, "lines": [], "messages": [] }
+}
+```
+
+`lines` 中保留 `parent_line_id` / `selected_message_ids`，`messages` 保留全部行内消息。
+
+`Store::import_home(data_root, bundle_path)` 是关联函数（不要求先 `open`）：
+
+- 先完整解析并校验：JSON 结构、format / format_version、SHA-256 校验和、ID 格式、消息归属与连续 `seq`、分行父线存在且无环、选中上下文属于父线、无重复 ID 等；校验阶段不触碰目标目录。
+- 目标已有同 ID Home 或同名目录 → `HomeConflict`，不覆盖、不修改目标。
+- 先在 `<data_root>/.home-*.tmp/` 建库并校验（外键延迟到提交检查，行顺序无关），再原子改名为 `homes/<home_id>`，最后原子写 `catalog.json`；若最后一步失败则回滚已发布的 Home 目录并清理空目录。
+- 导入到空数据目录时，导入的 Home 成为默认 Home；已初始化的数据目录保留原默认 Home，只追加导入的 Home。
+- 不修改、不删除源 bundle 与源数据目录。
+- 不复制凭据或 Home 目录下其他文件：只迁移数据库逻辑内容（`homes/<home_id>/credentials.json` 永不进入 bundle，也永远不会被导入创建）。
+- 上限：单个 bundle 64 MiB；导出拒绝覆盖已存在的输出文件。
+
+### 边界（不是在线迁移）
+
+- 仅支持手动、离线、一次性导出/导入；**不**做在线迁移、增量同步、双向合并、冲突合并、热切换或后台复制。
+- 不加密 bundle；SHA-256 只用于发现损坏/不一致，不做签名或来源认证。
+- 导入按单 Home 整体进行；同一 bundle 不能重复导入同一数据目录（即为冲突）。
+
+## 用法
+
+```rust
+use fovea_store::{MessageRole, Store};
+
+fn main() -> Result<(), fovea_store::StoreError> {
+    let mut store = Store::open("fovea-data")?;
+    let home = store.default_home()?;
+
+    let line = store.create_line(&home.id, "无项目想法")?;
+    let m1 = store.add_message(&home.id, &line.id, MessageRole::User, "先记录一下")?;
+    let _ = store.add_message(&home.id, &line.id, MessageRole::Assistant, "已记录")?;
+
+    // 从父线带选中上下文中分出一条可独立收发消息的新线
+    let forked = store.fork_line(&home.id, &line.id, "另一条思路", &[m1.id.clone()])?;
+    let fork_msg = store.add_message(&home.id, &forked.id, MessageRole::User, "从新方向继续")?;
+    assert_eq!(fork_msg.seq, 1);
+    assert_eq!(store.get_line(&home.id, &forked.id)?.parent_line_id.as_deref(), Some(line.id.as_str()));
+
+    let work = store.create_home("Work")?;
+    store.set_default_home(&work.id)?;
+
+    let summary = store.export_home(&home.id, "home-export.fovea.json")?;
+    println!("exported {} messages to {}", summary.messages, summary.path.display());
+
+    let imported = Store::import_home("another-data-dir", &summary.path)?;
+    println!("imported home {} (default now {})", imported.home.id, imported.default_home_id);
+    Ok(())
+}
+```
+
+## 测试
+
+在仓库根的 workspace 中：
+
+```sh
+cargo test -p fovea-store
+cargo clippy -p fovea-store --all-targets -- -D warnings
+cargo fmt -p fovea-store --check
+```

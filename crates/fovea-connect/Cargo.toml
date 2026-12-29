@@ -1,0 +1,10 @@
+[package]
+name = "fovea-connect"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Connect clients to an existing fovead over SSH local forwarding or Tailscale Serve"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

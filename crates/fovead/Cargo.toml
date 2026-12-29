@@ -1,0 +1,21 @@
+[package]
+name = "fovead"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+fovea-store = { path = "../fovea-store" }
+fovea-acp = { path = "../fovea-acp" }
+fovea-scheduler = { path = "../fovea-scheduler" }
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio-tungstenite = "0.29"
