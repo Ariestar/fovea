@@ -9,9 +9,11 @@ use uuid::Uuid;
 pub(crate) const ID_HOME_PREFIX: &str = "home_";
 pub(crate) const ID_LINE_PREFIX: &str = "line_";
 pub(crate) const ID_MESSAGE_PREFIX: &str = "msg_";
+pub(crate) const ID_MERGE_PREFIX: &str = "merge_";
 
 const MAX_NAME_CHARS: usize = 200;
 const MAX_TITLE_CHARS: usize = 500;
+const MAX_MERGE_SUMMARY_CHARS: usize = 2000;
 
 /// A Home: the top-level isolation and migration unit.
 ///
@@ -50,6 +52,23 @@ pub struct Message {
     pub seq: u64,
     pub role: MessageRole,
     pub content: String,
+    pub created_at: String,
+}
+
+/// A manual merge record: selected conclusions from a source line adopted into a target line.
+///
+/// A merge record is only an audit trail. Writing one never changes, moves, or deletes the
+/// source line, the target line, or any message. `message_ids` is an ordered, duplicate-free
+/// selection of messages that belong to `source_line_id`; it may be empty for a
+/// summary-only merge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MergeRecord {
+    pub id: String,
+    pub source_line_id: String,
+    pub target_line_id: String,
+    pub summary: String,
+    pub message_ids: Vec<String>,
     pub created_at: String,
 }
 
@@ -110,6 +129,10 @@ pub(crate) fn new_message_id() -> String {
     format!("{ID_MESSAGE_PREFIX}{}", Uuid::new_v4())
 }
 
+pub(crate) fn new_merge_id() -> String {
+    format!("{ID_MERGE_PREFIX}{}", Uuid::new_v4())
+}
+
 pub(crate) fn now_rfc3339() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -124,6 +147,10 @@ pub(crate) fn validate_line_id(id: &str) -> Result<(), String> {
 
 pub(crate) fn validate_message_id(id: &str) -> Result<(), String> {
     validate_prefixed_uuid(id, ID_MESSAGE_PREFIX)
+}
+
+pub(crate) fn validate_merge_id(id: &str) -> Result<(), String> {
+    validate_prefixed_uuid(id, ID_MERGE_PREFIX)
 }
 
 fn validate_prefixed_uuid(id: &str, prefix: &str) -> Result<(), String> {
@@ -146,6 +173,10 @@ pub(crate) fn validate_home_name(name: &str) -> Result<(), String> {
 
 pub(crate) fn validate_line_title(title: &str) -> Result<(), String> {
     validate_text("line title", title, MAX_TITLE_CHARS)
+}
+
+pub(crate) fn validate_merge_summary(summary: &str) -> Result<(), String> {
+    validate_text("merge summary", summary, MAX_MERGE_SUMMARY_CHARS)
 }
 
 pub(crate) fn validate_message_content(content: &str) -> Result<(), String> {
@@ -173,13 +204,16 @@ pub(crate) fn validate_timestamp(value: &str) -> Result<(), String> {
 
 /// Checks syntax and uniqueness of a line's selected context IDs.
 pub(crate) fn validate_selected_context(ids: &[String]) -> Result<(), String> {
+    validate_unique_message_ids("selected context", ids)
+}
+
+/// Checks message ID syntax and rejects duplicates within one ordered selection.
+pub(crate) fn validate_unique_message_ids(field: &str, ids: &[String]) -> Result<(), String> {
     let mut seen = HashSet::new();
     for id in ids {
         validate_message_id(id)?;
         if !seen.insert(id.as_str()) {
-            return Err(format!(
-                "selected context lists message {id} more than once"
-            ));
+            return Err(format!("{field} lists message {id} more than once"));
         }
     }
     Ok(())

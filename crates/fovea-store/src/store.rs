@@ -11,16 +11,18 @@ use uuid::Uuid;
 use crate::bundle::{BundlePayload, decode_bundle, encode_bundle, validate_payload};
 use crate::error::StoreError;
 use crate::model::{
-    Home, Line, Message, MessageRole, new_home_id, new_line_id, new_message_id, now_rfc3339,
-    validate_home_id, validate_home_name, validate_line_title, validate_message_content,
-    validate_selected_context, validate_timestamp,
+    Home, Line, MergeRecord, Message, MessageRole, new_home_id, new_line_id, new_merge_id,
+    new_message_id, now_rfc3339, validate_home_id, validate_home_name, validate_line_title,
+    validate_merge_summary, validate_message_content, validate_selected_context,
+    validate_timestamp, validate_unique_message_ids,
 };
 
 const CATALOG_FILE: &str = "catalog.json";
 const CATALOG_VERSION: u32 = 1;
 const HOMES_DIR: &str = "homes";
 const HOME_DB_FILE: &str = "home.db";
-const HOME_SCHEMA_VERSION: i64 = 1;
+const HOME_SCHEMA_VERSION: i64 = 2;
+const LEGACY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_HOME_NAME: &str = "Home";
 /// Reserved file inside a Home directory for local credentials.
 ///
@@ -28,7 +30,7 @@ const DEFAULT_HOME_NAME: &str = "Home";
 /// reads it, and offline export/import never copies it.
 pub const CREDENTIALS_FILE_NAME: &str = "credentials.json";
 
-const SCHEMA_SQL: &str = "
+const BASE_SCHEMA_SQL: &str = "
 CREATE TABLE home_meta (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -51,7 +53,24 @@ CREATE TABLE messages (
     UNIQUE (line_id, seq)
 );
 CREATE INDEX idx_messages_line_seq ON messages(line_id, seq);
-PRAGMA user_version = 1;
+";
+
+/// Schema objects introduced by Home schema version 2 (manual merge records).
+///
+/// `IF NOT EXISTS` keeps the step idempotent if a Home was only missing the version bump
+/// or indexes; any SQL error still rolls back the migration transaction.
+const MERGES_SCHEMA_SQL: &str = "
+CREATE TABLE IF NOT EXISTS merges (
+    id TEXT PRIMARY KEY,
+    source_line_id TEXT NOT NULL REFERENCES lines(id),
+    target_line_id TEXT NOT NULL REFERENCES lines(id),
+    summary TEXT NOT NULL,
+    message_ids TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    CHECK (source_line_id <> target_line_id)
+);
+CREATE INDEX IF NOT EXISTS idx_merges_source ON merges(source_line_id);
+CREATE INDEX IF NOT EXISTS idx_merges_target ON merges(target_line_id);
 ";
 
 /// Result of a successful offline Home export.
@@ -61,6 +80,7 @@ pub struct ExportSummary {
     pub path: PathBuf,
     pub lines: usize,
     pub messages: usize,
+    pub merges: usize,
     pub bytes: u64,
 }
 
@@ -121,7 +141,12 @@ impl Store {
             Some(catalog) => catalog,
             None => initialize_first_home(&data_root)?,
         };
-        Ok(Self { data_root, catalog })
+        let store = Self { data_root, catalog };
+        // Opening validates each Home database and upgrades legacy schema versions in place.
+        for home in &store.catalog.homes {
+            store.open_home_conn(&home.id)?;
+        }
+        Ok(store)
     }
 
     /// The data root this store operates on.
@@ -202,7 +227,7 @@ impl Store {
             selected_message_ids: Vec::new(),
             created_at: now_rfc3339(),
         };
-        let selected_json = encode_selected_context(&line.selected_message_ids)?;
+        let selected_json = encode_message_ids(&line.selected_message_ids)?;
         conn.execute(
             "INSERT INTO lines (id, title, parent_line_id, selected_message_ids, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -236,7 +261,13 @@ impl Store {
         if !line_exists(&tx, parent_line_id)? {
             return Err(StoreError::LineNotFound(parent_line_id.to_string()));
         }
-        ensure_messages_on_parent_line(&tx, parent_line_id, selected_message_ids)?;
+        ensure_messages_belong_to_line(
+            &tx,
+            parent_line_id,
+            selected_message_ids,
+            "selected context",
+            "parent",
+        )?;
         let line = Line {
             id: new_line_id(),
             title: title.to_string(),
@@ -244,7 +275,7 @@ impl Store {
             selected_message_ids: selected_message_ids.to_vec(),
             created_at: now_rfc3339(),
         };
-        let selected_json = encode_selected_context(&line.selected_message_ids)?;
+        let selected_json = encode_message_ids(&line.selected_message_ids)?;
         tx.execute(
             "INSERT INTO lines (id, title, parent_line_id, selected_message_ids, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -257,6 +288,83 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(line)
+    }
+
+    /// Records a manual merge of `source_line_id` into `target_line_id` inside one Home.
+    ///
+    /// The record is appended in a single SQLite transaction after validating that both
+    /// lines exist in this Home, are distinct, `summary` is non-empty and bounded, and the
+    /// selected message IDs are unique and all belong to the source line. An empty message
+    /// selection is allowed for a summary-only merge. The source line, target line, and all
+    /// messages are left unchanged; merging the same source repeatedly creates independent
+    /// records. Merge direction is unrestricted apart from rejecting self-merges.
+    pub fn merge_line(
+        &self,
+        home_id: &str,
+        source_line_id: &str,
+        target_line_id: &str,
+        summary: &str,
+        selected_message_ids: &[String],
+    ) -> Result<MergeRecord, StoreError> {
+        validate_merge_summary(summary).map_err(StoreError::InvalidInput)?;
+        validate_unique_message_ids("merge message ids", selected_message_ids)
+            .map_err(StoreError::InvalidInput)?;
+        let mut conn = self.open_home_conn(home_id)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !line_exists(&tx, source_line_id)? {
+            return Err(StoreError::LineNotFound(source_line_id.to_string()));
+        }
+        if !line_exists(&tx, target_line_id)? {
+            return Err(StoreError::LineNotFound(target_line_id.to_string()));
+        }
+        if source_line_id == target_line_id {
+            return Err(StoreError::InvalidInput(
+                "source and target line must differ".to_string(),
+            ));
+        }
+        ensure_messages_belong_to_line(
+            &tx,
+            source_line_id,
+            selected_message_ids,
+            "merge",
+            "source",
+        )?;
+        let merge = MergeRecord {
+            id: new_merge_id(),
+            source_line_id: source_line_id.to_string(),
+            target_line_id: target_line_id.to_string(),
+            summary: summary.to_string(),
+            message_ids: selected_message_ids.to_vec(),
+            created_at: now_rfc3339(),
+        };
+        let message_ids_json = encode_message_ids(&merge.message_ids)?;
+        tx.execute(
+            "INSERT INTO merges (id, source_line_id, target_line_id, summary, message_ids, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                merge.id,
+                merge.source_line_id,
+                merge.target_line_id,
+                merge.summary,
+                message_ids_json,
+                merge.created_at
+            ],
+        )?;
+        tx.commit()?;
+        Ok(merge)
+    }
+
+    /// Lists manual merge records of one Home in creation order.
+    ///
+    /// With `conversation_id: None`, every merge record in the Home is returned. With
+    /// `Some(line_id)`, only records where the line participates as source or target are
+    /// returned; an unknown ID yields an empty list.
+    pub fn list_merges(
+        &self,
+        home_id: &str,
+        conversation_id: Option<&str>,
+    ) -> Result<Vec<MergeRecord>, StoreError> {
+        let conn = self.open_home_conn(home_id)?;
+        read_merges(&conn, home_id, conversation_id)
     }
 
     /// Lists the lines of one Home in creation order.
@@ -329,10 +437,10 @@ impl Store {
 
     /// Exports one Home as a single self-checking JSON bundle file (offline migration).
     ///
-    /// Only logical database content is exported, including lines' fork source relation
-    /// and selected context. Local credentials (`homes/<home_id>/credentials.json`) and any
-    /// other files in the Home directory are never copied. Refuses to overwrite an existing
-    /// `out_path`.
+    /// Only logical database content is exported, including lines' fork source relation,
+    /// selected context, and manual merge records. Local credentials
+    /// (`homes/<home_id>/credentials.json`) and any other files in the Home directory are
+    /// never copied. Refuses to overwrite an existing `out_path`.
     pub fn export_home(
         &self,
         home_id: &str,
@@ -343,10 +451,12 @@ impl Store {
         let conn = self.open_home_conn(home_id)?;
         let lines = read_lines(&conn, home_id)?;
         let messages = read_all_messages(&conn, home_id)?;
+        let merges = read_all_merges(&conn, home_id)?;
         let payload = BundlePayload {
             home: home.clone(),
             lines,
             messages,
+            merges,
         };
         validate_payload(&payload).map_err(|reason| StoreError::CorruptHome {
             home_id: home_id.to_string(),
@@ -354,6 +464,7 @@ impl Store {
         })?;
         let line_count = payload.lines.len();
         let message_count = payload.messages.len();
+        let merge_count = payload.merges.len();
         let bytes = encode_bundle(&payload)?;
         write_export_file(out_path, &bytes)?;
         Ok(ExportSummary {
@@ -361,6 +472,7 @@ impl Store {
             path: out_path.to_path_buf(),
             lines: line_count,
             messages: message_count,
+            merges: merge_count,
             bytes: bytes.len() as u64,
         })
     }
@@ -401,16 +513,20 @@ impl Store {
                 reason: format!("database file is missing: {}", db_path.display()),
             });
         }
-        let conn = Connection::open(&db_path)?;
+        let mut conn = Connection::open(&db_path)?;
         configure_conn(&conn)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version != HOME_SCHEMA_VERSION {
-            return Err(StoreError::CorruptHome {
-                home_id: home_id.to_string(),
-                reason: format!(
-                    "unsupported database schema version {version} (this build supports {HOME_SCHEMA_VERSION})"
-                ),
-            });
+        match version {
+            LEGACY_SCHEMA_VERSION => migrate_v1_to_v2(&mut conn, home_id)?,
+            HOME_SCHEMA_VERSION => {}
+            other => {
+                return Err(StoreError::CorruptHome {
+                    home_id: home_id.to_string(),
+                    reason: format!(
+                        "unsupported database schema version {other} (this build supports {HOME_SCHEMA_VERSION})"
+                    ),
+                });
+            }
         }
         let meta = conn
             .query_row("SELECT id, name, created_at FROM home_meta", [], |row| {
@@ -520,6 +636,7 @@ fn empty_payload(home: Home) -> BundlePayload {
         home,
         lines: Vec::new(),
         messages: Vec::new(),
+        merges: Vec::new(),
     }
 }
 
@@ -638,7 +755,7 @@ fn write_home_db(dir: &Path, payload: &BundlePayload) -> Result<(), StoreError> 
     let db_path = dir.join(HOME_DB_FILE);
     let mut conn = Connection::open(&db_path)?;
     configure_conn(&conn)?;
-    conn.execute_batch(SCHEMA_SQL)?;
+    install_latest_schema(&conn)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Lines may reference parent lines listed later in the bundle; check FKs at commit.
     tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
@@ -651,7 +768,7 @@ fn write_home_db(dir: &Path, payload: &BundlePayload) -> Result<(), StoreError> 
             "INSERT INTO lines (id, title, parent_line_id, selected_message_ids, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
         for line in &payload.lines {
-            let selected_json = encode_selected_context(&line.selected_message_ids)?;
+            let selected_json = encode_message_ids(&line.selected_message_ids)?;
             insert_line.execute(params![
                 line.id,
                 line.title,
@@ -675,6 +792,20 @@ fn write_home_db(dir: &Path, payload: &BundlePayload) -> Result<(), StoreError> 
                 message.role.as_str(),
                 message.content,
                 message.created_at
+            ])?;
+        }
+        let mut insert_merge = tx.prepare(
+            "INSERT INTO merges (id, source_line_id, target_line_id, summary, message_ids, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for merge in &payload.merges {
+            let message_ids_json = encode_message_ids(&merge.message_ids)?;
+            insert_merge.execute(params![
+                merge.id,
+                merge.source_line_id,
+                merge.target_line_id,
+                merge.summary,
+                message_ids_json,
+                merge.created_at
             ])?;
         }
     }
@@ -743,6 +874,38 @@ fn write_export_file(out_path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 fn configure_conn(conn: &Connection) -> Result<(), StoreError> {
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    Ok(())
+}
+
+/// Creates a brand-new Home database directly at the latest schema version.
+fn install_latest_schema(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(BASE_SCHEMA_SQL)?;
+    conn.execute_batch(MERGES_SCHEMA_SQL)?;
+    mark_schema_current(conn)
+}
+
+/// Upgrades an existing schema version 1 Home database to version 2 without touching
+/// existing lines or messages. Either the new schema objects and version bump commit
+/// together, or the database is left at version 1.
+fn migrate_v1_to_v2(conn: &mut Connection, home_id: &str) -> Result<(), StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(MERGES_SCHEMA_SQL)?;
+    mark_schema_current(&tx)?;
+    tx.commit()?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version != HOME_SCHEMA_VERSION {
+        return Err(StoreError::CorruptHome {
+            home_id: home_id.to_string(),
+            reason: format!(
+                "schema migration left database at version {version} (expected {HOME_SCHEMA_VERSION})"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn mark_schema_current(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(&format!("PRAGMA user_version = {HOME_SCHEMA_VERSION};"))?;
     Ok(())
 }
 
@@ -815,18 +978,20 @@ fn line_exists(conn: &Connection, line_id: &str) -> Result<bool, StoreError> {
     Ok(exists != 0)
 }
 
-fn encode_selected_context(ids: &[String]) -> Result<String, StoreError> {
+fn encode_message_ids(ids: &[String]) -> Result<String, StoreError> {
     serde_json::to_string(ids)
-        .map_err(|e| StoreError::InvalidInput(format!("cannot encode selected context: {e}")))
+        .map_err(|e| StoreError::InvalidInput(format!("cannot encode message ids: {e}")))
 }
 
-/// Every selected message must exist in the same Home and belong to the parent line.
-fn ensure_messages_on_parent_line(
+/// Every selected message must exist in the same Home and belong to `line_id`.
+fn ensure_messages_belong_to_line(
     conn: &Connection,
-    parent_line_id: &str,
-    selected_message_ids: &[String],
+    line_id: &str,
+    message_ids: &[String],
+    selection: &str,
+    owner: &str,
 ) -> Result<(), StoreError> {
-    for message_id in selected_message_ids {
+    for message_id in message_ids {
         let found_line: Option<String> = conn
             .query_row(
                 "SELECT line_id FROM messages WHERE id = ?1",
@@ -835,10 +1000,10 @@ fn ensure_messages_on_parent_line(
             )
             .optional()?;
         match found_line {
-            Some(found) if found == parent_line_id => {}
+            Some(found) if found == line_id => {}
             Some(found) => {
                 return Err(StoreError::InvalidInput(format!(
-                    "selected context message {message_id} belongs to line {found}, not parent line {parent_line_id}"
+                    "{selection} message {message_id} belongs to line {found}, not {owner} line {line_id}"
                 )));
             }
             None => return Err(StoreError::MessageNotFound(message_id.clone())),
@@ -915,6 +1080,59 @@ fn read_all_messages(conn: &Connection, home_id: &str) -> Result<Vec<Message>, S
         messages.push(message_from_row(home_id, row?)?);
     }
     Ok(messages)
+}
+
+type MergeRow = (String, String, String, String, String, String);
+
+fn merge_from_row(home_id: &str, row: MergeRow) -> Result<MergeRecord, StoreError> {
+    let (id, source_line_id, target_line_id, summary, message_ids_json, created_at) = row;
+    let message_ids: Vec<String> =
+        serde_json::from_str(&message_ids_json).map_err(|e| StoreError::CorruptHome {
+            home_id: home_id.to_string(),
+            reason: format!("merge {id} has invalid message_ids JSON: {e}"),
+        })?;
+    Ok(MergeRecord {
+        id,
+        source_line_id,
+        target_line_id,
+        summary,
+        message_ids,
+        created_at,
+    })
+}
+
+fn read_merges(
+    conn: &Connection,
+    home_id: &str,
+    conversation_id: Option<&str>,
+) -> Result<Vec<MergeRecord>, StoreError> {
+    let sql = if conversation_id.is_some() {
+        "SELECT id, source_line_id, target_line_id, summary, message_ids, created_at FROM merges WHERE source_line_id = ?1 OR target_line_id = ?1 ORDER BY rowid ASC"
+    } else {
+        "SELECT id, source_line_id, target_line_id, summary, message_ids, created_at FROM merges ORDER BY rowid ASC"
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let mut rows = match conversation_id {
+        Some(line_id) => stmt.query(params![line_id])?,
+        None => stmt.query([])?,
+    };
+    let mut merges = Vec::new();
+    while let Some(row) = rows.next()? {
+        let tuple = (
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+        );
+        merges.push(merge_from_row(home_id, tuple)?);
+    }
+    Ok(merges)
+}
+
+fn read_all_merges(conn: &Connection, home_id: &str) -> Result<Vec<MergeRecord>, StoreError> {
+    read_merges(conn, home_id, None)
 }
 
 fn catalog_path(data_root: &Path) -> PathBuf {
@@ -1026,8 +1244,17 @@ mod tests {
         let fork = store
             .fork_line(&home.id, &line.id, "Fork", std::slice::from_ref(&first.id))
             .unwrap();
-        store
+        let fork_reply = store
             .add_message(&home.id, &fork.id, MessageRole::Assistant, "fork reply")
+            .unwrap();
+        store
+            .merge_line(
+                &home.id,
+                &fork.id,
+                &line.id,
+                "Adopt fork reply",
+                std::slice::from_ref(&fork_reply.id),
+            )
             .unwrap();
         let bundle_path = base.join("work.fovea.json");
         store.export_home(&home.id, &bundle_path).unwrap();

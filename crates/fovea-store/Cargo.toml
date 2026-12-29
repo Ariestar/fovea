@@ -2,7 +2,7 @@
 name = "fovea-store"
 version = "0.1.0"
 edition = "2024"
-description = "Local storage closure for Fovea: homes, project-less creative lines, messages, branches with selected context, and offline home migration."
+description = "Local storage closure for Fovea: homes, project-less creative lines, messages, branches with selected context, manual merge records, and offline home migration."
 publish = false
 
 [dependencies]

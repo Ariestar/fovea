@@ -5,30 +5,44 @@ use sha2::{Digest, Sha256};
 
 use crate::error::StoreError;
 use crate::model::{
-    Home, Line, Message, now_rfc3339, validate_home_id, validate_home_name, validate_line_id,
-    validate_line_title, validate_message_content, validate_message_id, validate_selected_context,
-    validate_timestamp,
+    Home, Line, MergeRecord, Message, now_rfc3339, validate_home_id, validate_home_name,
+    validate_line_id, validate_line_title, validate_merge_id, validate_merge_summary,
+    validate_message_content, validate_message_id, validate_selected_context, validate_timestamp,
+    validate_unique_message_ids,
 };
 
 /// Marker written to every exported Home bundle.
 pub const BUNDLE_FORMAT: &str = "fovea.home.bundle";
-/// Bundle schema version supported by this build.
-pub const BUNDLE_FORMAT_VERSION: u32 = 1;
+/// Bundle schema version written by this build (includes merge records).
+pub const BUNDLE_FORMAT_VERSION: u32 = 2;
+/// Older bundle schema version still accepted on import (no merge records).
+const LEGACY_BUNDLE_FORMAT_VERSION: u32 = 1;
 /// Hard size limit for one bundle file (64 MiB) on both export and import.
 pub const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 
 const CHECKSUM_ALGORITHM: &str = "sha256";
 
-/// All logical content of one Home, as carried by a bundle.
+/// All logical content of one Home, as carried by a version 2 bundle.
 ///
 /// Field order is part of the checksum contract: the SHA-256 digest is taken over the
-/// compact JSON serialization of this struct in declaration order.
+/// compact JSON serialization of this struct in declaration order. New fields are appended
+/// after existing ones so payloads keep a stable prefix.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BundlePayload {
     pub home: Home,
     pub lines: Vec<Line>,
     pub messages: Vec<Message>,
+    pub merges: Vec<MergeRecord>,
+}
+
+/// Logical payload of a legacy version 1 bundle (before merge records existed).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BundlePayloadV1 {
+    home: Home,
+    lines: Vec<Line>,
+    messages: Vec<Message>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -40,12 +54,12 @@ struct BundleChecksum {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BundleEnvelope {
+struct BundleEnvelope<T> {
     format: String,
     format_version: u32,
     exported_at: String,
     checksum: BundleChecksum,
-    payload: BundlePayload,
+    payload: T,
 }
 
 /// Validates the logical content that would enter a Home database.
@@ -177,6 +191,57 @@ pub(crate) fn validate_payload(payload: &BundlePayload) -> Result<(), String> {
         }
     }
 
+    let mut merge_ids: HashSet<&str> = HashSet::new();
+    for merge in &payload.merges {
+        validate_merge_id(&merge.id).map_err(|e| format!("merge.id: {e}"))?;
+        if !merge_ids.insert(merge.id.as_str()) {
+            return Err(format!("duplicate merge id: {}", merge.id));
+        }
+        validate_line_id(&merge.source_line_id)
+            .map_err(|e| format!("merge {} source_line_id: {e}", merge.id))?;
+        validate_line_id(&merge.target_line_id)
+            .map_err(|e| format!("merge {} target_line_id: {e}", merge.id))?;
+        if merge.source_line_id == merge.target_line_id {
+            return Err(format!(
+                "merge {} must not have the same source and target line",
+                merge.id
+            ));
+        }
+        if !lines_by_id.contains_key(merge.source_line_id.as_str()) {
+            return Err(format!(
+                "merge {} references unknown source line {}",
+                merge.id, merge.source_line_id
+            ));
+        }
+        if !lines_by_id.contains_key(merge.target_line_id.as_str()) {
+            return Err(format!(
+                "merge {} references unknown target line {}",
+                merge.id, merge.target_line_id
+            ));
+        }
+        validate_merge_summary(&merge.summary).map_err(|e| format!("merge {}: {e}", merge.id))?;
+        validate_timestamp(&merge.created_at).map_err(|e| format!("merge {}: {e}", merge.id))?;
+        validate_unique_message_ids("merge message ids", &merge.message_ids)
+            .map_err(|e| format!("merge {}: {e}", merge.id))?;
+        for message_id in &merge.message_ids {
+            match message_lines.get(message_id.as_str()) {
+                Some(&message_line_id) if message_line_id == merge.source_line_id.as_str() => {}
+                Some(&message_line_id) => {
+                    return Err(format!(
+                        "merge {} selects message {message_id} from line {message_line_id}, not its source line {}",
+                        merge.id, merge.source_line_id
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "merge {} selects unknown message {message_id}",
+                        merge.id
+                    ));
+                }
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -248,15 +313,36 @@ pub(crate) fn decode_bundle(bytes: &[u8]) -> Result<BundlePayload, StoreError> {
         })?,
         None => return Err(invalid("missing \"format_version\" field".to_string())),
     };
-    if version != u64::from(BUNDLE_FORMAT_VERSION) {
+    let payload = if version == u64::from(LEGACY_BUNDLE_FORMAT_VERSION) {
+        let legacy = verify_envelope::<BundlePayloadV1>(value)?;
+        BundlePayload {
+            home: legacy.home,
+            lines: legacy.lines,
+            messages: legacy.messages,
+            merges: Vec::new(),
+        }
+    } else if version == u64::from(BUNDLE_FORMAT_VERSION) {
+        verify_envelope::<BundlePayload>(value)?
+    } else {
         return Err(StoreError::IncompatibleBundle {
             reason: format!(
-                "unsupported bundle format_version {version} (this build supports {BUNDLE_FORMAT_VERSION})"
+                "unsupported bundle format_version {version} (this build supports {LEGACY_BUNDLE_FORMAT_VERSION} and {BUNDLE_FORMAT_VERSION})"
             ),
         });
-    }
+    };
 
-    let envelope: BundleEnvelope =
+    validate_payload(&payload).map_err(|reason| invalid(format!("invalid payload: {reason}")))?;
+    Ok(payload)
+}
+
+/// Deserializes a strict envelope, verifies its checksum over the canonical payload bytes,
+/// and returns the payload. `T` determines the checksum contract for its bundle version.
+fn verify_envelope<T>(value: serde_json::Value) -> Result<T, StoreError>
+where
+    T: serde::de::DeserializeOwned + Serialize,
+{
+    let invalid = |reason: String| StoreError::InvalidBundle { reason };
+    let envelope: BundleEnvelope<T> =
         serde_json::from_value(value).map_err(|e| invalid(format!("malformed bundle: {e}")))?;
     validate_timestamp(&envelope.exported_at)
         .map_err(|e| invalid(format!("invalid exported_at: {e}")))?;
@@ -279,9 +365,6 @@ pub(crate) fn decode_bundle(bytes: &[u8]) -> Result<BundlePayload, StoreError> {
             "checksum mismatch: bundle content does not match its checksum".to_string(),
         ));
     }
-
-    validate_payload(&envelope.payload)
-        .map_err(|reason| invalid(format!("invalid payload: {reason}")))?;
     Ok(envelope.payload)
 }
 

@@ -8,9 +8,15 @@
 //! - 创作线不绑定项目；消息按行内连续 `seq` 排序。
 //! - `fork_line` 事务性地从父创作线分出一条可独立收发消息的新创作线，携带选中的上下文
 //!   消息 ID（必须属于父创作线）和来源关系（`parent_line_id`）。
-//! - 迁移是**离线**的单文件导出/导入：导出为带 SHA-256 校验的 JSON bundle，导入先完整
-//!   校验再落盘，不覆盖冲突、不删除源、不复制凭据、失败不留半成品。它不是在线迁移，
-//!   不做同步、合并或热切换。
+//! - `merge_line` 事务性地记录一次手动合流：把子线选中的结论采纳回目标线，生成不可变的
+//!   `MergeRecord`。合流只写记录，不改动、不删除任何创作线或消息；`list_merges` 可按创作线
+//!   查询参与 source 或 target 的记录。
+//! - 每个 Home 的 SQLite schema 使用 `PRAGMA user_version` 管理：新库直接建为版本 2，打开
+//!   旧版本 1 的库时自动事务迁移到 2（只新增 `merges` 表及索引，不改动既有数据）。
+//! - 迁移是**离线**的单文件导出/导入：导出为带 SHA-256 校验的 JSON bundle（格式版本 2，
+//!   包含 `merges`），导入仍兼容旧版 version 1 bundle（无合流记录），先完整校验再落盘，
+//!   不覆盖冲突、不删除源、不复制凭据、失败不留半成品。它不是在线迁移，不做同步、自动
+//!   合并或热切换。
 //!
 //! # 最小示例
 //!
@@ -40,5 +46,5 @@ mod store;
 
 pub use bundle::{BUNDLE_FORMAT, BUNDLE_FORMAT_VERSION, MAX_BUNDLE_BYTES};
 pub use error::StoreError;
-pub use model::{Home, Line, Message, MessageRole};
+pub use model::{Home, Line, MergeRecord, Message, MessageRole};
 pub use store::{CREDENTIALS_FILE_NAME, ExportSummary, ImportSummary, Store};

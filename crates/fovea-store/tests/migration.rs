@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use common::{TempDir, snapshot_tree};
-use fovea_store::{Home, Line, Message, MessageRole, Store, StoreError};
+use fovea_store::{Home, Line, MergeRecord, Message, MessageRole, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -18,6 +18,7 @@ struct TestPayload {
     home: Home,
     lines: Vec<Line>,
     messages: Vec<Message>,
+    merges: Vec<MergeRecord>,
 }
 
 impl TestPayload {
@@ -54,6 +55,7 @@ struct Fixture {
     forked_line: Line,
     parent_messages: Vec<Message>,
     fork_messages: Vec<Message>,
+    merge: MergeRecord,
 }
 
 fn make_fixture(tmp: &TempDir, label: &str) -> Fixture {
@@ -104,6 +106,15 @@ fn make_fixture(tmp: &TempDir, label: &str) -> Fixture {
             "fork reply",
         )
         .unwrap();
+    let merge = store
+        .merge_line(
+            &home.id,
+            &forked_line.id,
+            &parent_line.id,
+            "Adopt fork conclusion",
+            &[f1.id.clone(), f2.id.clone()],
+        )
+        .unwrap();
     let bundle_path = tmp.join(&format!("{label}.fovea.json"));
     store.export_home(&home.id, &bundle_path).unwrap();
     Fixture {
@@ -114,6 +125,7 @@ fn make_fixture(tmp: &TempDir, label: &str) -> Fixture {
         forked_line,
         parent_messages: vec![m1, m2, m3],
         fork_messages: vec![f1, f2],
+        merge,
     }
 }
 
@@ -188,6 +200,15 @@ fn export_import_roundtrip_preserves_ids_content_forks_and_sources() {
     let c1 = source_store
         .add_message(&work.id, &idea_c.id, MessageRole::User, "line c message")
         .unwrap();
+    let merge = source_store
+        .merge_line(
+            &work.id,
+            &idea_b.id,
+            &idea_a.id,
+            "采纳分支 B 的结论：只保留 b1",
+            std::slice::from_ref(&b1.id),
+        )
+        .unwrap();
 
     // Local credentials and unrelated files live in the Home directory but are not data.
     let credentials_path = source_store.credentials_path(&work.id).unwrap();
@@ -209,6 +230,7 @@ fn export_import_roundtrip_preserves_ids_content_forks_and_sources() {
     assert_eq!(exported.path, bundle_path);
     assert_eq!(exported.lines, 3);
     assert_eq!(exported.messages, 5);
+    assert_eq!(exported.merges, 1);
     assert!(exported.bytes > 0);
     assert_eq!(fs::metadata(&bundle_path).unwrap().len(), exported.bytes);
 
@@ -235,7 +257,7 @@ fn export_import_roundtrip_preserves_ids_content_forks_and_sources() {
     assert!(!bundle_text.contains("only in home one"));
     let bundle_value: serde_json::Value = serde_json::from_slice(&bundle_before).unwrap();
     assert_eq!(bundle_value["format"], "fovea.home.bundle");
-    assert_eq!(bundle_value["format_version"], 1);
+    assert_eq!(bundle_value["format_version"], 2);
     assert_eq!(bundle_value["checksum"]["algorithm"], "sha256");
     assert_eq!(bundle_value["payload"]["home"]["id"], work.id.as_str());
     let lines_json = bundle_value["payload"]["lines"].as_array().unwrap();
@@ -249,6 +271,14 @@ fn export_import_roundtrip_preserves_ids_content_forks_and_sources() {
         fork_json["selected_message_ids"],
         serde_json::json!([a1.id, a3.id])
     );
+    let merges_json = bundle_value["payload"]["merges"].as_array().unwrap();
+    assert_eq!(merges_json.len(), 1);
+    assert_eq!(merges_json[0]["id"], merge.id.as_str());
+    assert_eq!(merges_json[0]["source_line_id"], idea_b.id.as_str());
+    assert_eq!(merges_json[0]["target_line_id"], idea_a.id.as_str());
+    assert_eq!(merges_json[0]["summary"], merge.summary.as_str());
+    assert_eq!(merges_json[0]["message_ids"], serde_json::json!([b1.id]));
+    assert_eq!(merges_json[0]["created_at"], merge.created_at.as_str());
 
     // Export and import both leave the source data root byte-for-byte unchanged.
     assert_eq!(snapshot_tree(&source_root), source_snapshot);
@@ -300,6 +330,24 @@ fn export_import_roundtrip_preserves_ids_content_forks_and_sources() {
         target.list_messages(&work.id, &idea_c.id).unwrap(),
         vec![c1.clone()]
     );
+    assert_eq!(
+        target.list_merges(&work.id, None).unwrap(),
+        vec![merge.clone()]
+    );
+    assert_eq!(
+        target.list_merges(&work.id, Some(&idea_b.id)).unwrap(),
+        vec![merge.clone()]
+    );
+    assert_eq!(
+        target.list_merges(&work.id, Some(&idea_a.id)).unwrap(),
+        vec![merge.clone()]
+    );
+    assert!(
+        target
+            .list_merges(&work.id, Some(&idea_c.id))
+            .unwrap()
+            .is_empty()
+    );
 
     // Stable IDs and content were preserved exactly; the other Home was not carried over.
     assert_eq!(
@@ -330,6 +378,7 @@ fn export_import_roundtrip_preserves_ids_content_forks_and_sources() {
     let reexported = target.export_home(&work.id, &reexport_path).unwrap();
     assert_eq!(reexported.lines, exported.lines);
     assert_eq!(reexported.messages, exported.messages);
+    assert_eq!(reexported.merges, exported.merges);
     let reexport_value: serde_json::Value =
         serde_json::from_slice(&fs::read(&reexport_path).unwrap()).unwrap();
     assert_eq!(reexport_value["format"], bundle_value["format"]);
@@ -474,6 +523,10 @@ fn import_into_initialized_target_adds_home_and_keeps_existing_default() {
             .unwrap(),
         fixture.fork_messages
     );
+    assert_eq!(
+        target.list_merges(&fixture.home.id, None).unwrap(),
+        vec![fixture.merge.clone()]
+    );
 
     // Imported data behaves like native data: fork again and keep receiving messages.
     let f3 = target
@@ -546,6 +599,10 @@ fn import_accepts_forked_line_listed_before_its_parent() {
             .unwrap(),
         fixture.parent_messages
     );
+    assert_eq!(
+        target.list_merges(&fixture.home.id, None).unwrap(),
+        vec![fixture.merge.clone()]
+    );
     let _ = fixture.store;
 }
 
@@ -616,6 +673,7 @@ fn corrupt_and_incompatible_inputs_are_rejected_without_side_effects() {
     let (value, payload) = TestPayload::parse(&original_bytes);
     assert_eq!(payload.lines.len(), 2);
     assert_eq!(payload.messages.len(), 5);
+    assert_eq!(payload.merges.len(), 1);
 
     // Sanity: the mirror payload serializes to the same canonical bytes as the library,
     // so re-sealing an untouched payload keeps the original digest.
@@ -651,7 +709,7 @@ fn corrupt_and_incompatible_inputs_are_rejected_without_side_effects() {
     );
 
     let mut changed = value.clone();
-    changed["format_version"] = 2.into();
+    changed["format_version"] = 3.into();
     changed["future_field"] = "from the future".into();
     reject_bundle(
         &tmp,
@@ -758,6 +816,15 @@ fn corrupt_and_incompatible_inputs_are_rejected_without_side_effects() {
     reject_bundle(
         &tmp,
         "legacy-branches-field",
+        &serde_json::to_vec(&changed).unwrap(),
+        false,
+    );
+
+    let mut changed = value.clone();
+    changed["payload"]["merges"][0]["extra_merge_field"] = true.into();
+    reject_bundle(
+        &tmp,
+        "extra-merge-field",
         &serde_json::to_vec(&changed).unwrap(),
         false,
     );
@@ -904,6 +971,67 @@ fn corrupt_and_incompatible_inputs_are_rejected_without_side_effects() {
     p.messages[0].created_at = "not a time".into();
     reject_sealed("message-bad-time", &p);
 
+    // Invalid merge records (fixture merge: forked line -> parent line with fork messages).
+    let mut p = payload.clone();
+    p.merges[0].id = "merge_bad".into();
+    reject_sealed("merge-id-format", &p);
+
+    let mut p = payload.clone();
+    p.merges.push(p.merges[0].clone());
+    reject_sealed("duplicate-merge", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].source_line_id = "line_bad".into();
+    reject_sealed("merge-source-bad-format", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].target_line_id = "line_bad".into();
+    reject_sealed("merge-target-bad-format", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].source_line_id = "line_00000000-0000-4000-8000-000000000000".into();
+    reject_sealed("merge-unknown-source-line", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].target_line_id = "line_00000000-0000-4000-8000-000000000000".into();
+    reject_sealed("merge-unknown-target-line", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].target_line_id = p.merges[0].source_line_id.clone();
+    reject_sealed("merge-self", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].summary = "".into();
+    reject_sealed("merge-summary-empty", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].summary = " \n\t ".into();
+    reject_sealed("merge-summary-blank", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].summary = "x".repeat(2001);
+    reject_sealed("merge-summary-too-long", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].created_at = "not a time".into();
+    reject_sealed("merge-bad-time", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].message_ids = vec![p.messages[0].id.clone(), p.messages[0].id.clone()];
+    reject_sealed("merge-duplicate-message", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].message_ids = vec!["msg_bad".into()];
+    reject_sealed("merge-malformed-message", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].message_ids = vec!["msg_00000000-0000-4000-8000-000000000000".into()];
+    reject_sealed("merge-unknown-message", &p);
+
+    let mut p = payload.clone();
+    p.merges[0].message_ids = vec![fixture.parent_messages[0].id.clone()];
+    reject_sealed("merge-message-not-on-source-line", &p);
+
     // The mutated bundles never created any data roots beyond the valid resealed import.
     let leftovers: Vec<String> = fs::read_dir(tmp.path())
         .unwrap()
@@ -911,5 +1039,85 @@ fn corrupt_and_incompatible_inputs_are_rejected_without_side_effects() {
         .filter(|name| name.starts_with("reject-target-"))
         .collect();
     assert!(leftovers.is_empty(), "unexpected targets: {leftovers:?}");
+    let _ = fixture.store;
+}
+
+#[test]
+fn legacy_v1_bundles_import_without_merges() {
+    let tmp = TempDir::new("legacy-v1");
+    let fixture = make_fixture(&tmp, "legacy-v1");
+    let original = fs::read(&fixture.bundle_path).unwrap();
+    let (value, payload) = TestPayload::parse(&original);
+
+    #[derive(Serialize)]
+    struct LegacyPayloadV1<'a> {
+        home: &'a Home,
+        lines: &'a [Line],
+        messages: &'a [Message],
+    }
+    let legacy_payload = LegacyPayloadV1 {
+        home: &payload.home,
+        lines: &payload.lines,
+        messages: &payload.messages,
+    };
+    let canonical = serde_json::to_vec(&legacy_payload).unwrap();
+    let mut legacy = value.clone();
+    legacy["format_version"] = 1.into();
+    legacy["payload"] = serde_json::to_value(&legacy_payload).unwrap();
+    legacy["checksum"] = serde_json::json!({
+        "algorithm": "sha256",
+        "digest": sha256_hex(&canonical),
+    });
+    assert!(legacy["payload"].get("merges").is_none());
+    let legacy_path = tmp.join("legacy-v1.fovea.json");
+    fs::write(&legacy_path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+    let target_root = tmp.join("legacy-v1-target");
+    let imported = Store::import_home(&target_root, &legacy_path).unwrap();
+    assert_eq!(imported.home, fixture.home);
+    let target = Store::open(&target_root).unwrap();
+    assert_eq!(
+        target.list_lines(&fixture.home.id).unwrap(),
+        vec![fixture.parent_line.clone(), fixture.forked_line.clone()]
+    );
+    assert_eq!(
+        target
+            .list_messages(&fixture.home.id, &fixture.parent_line.id)
+            .unwrap(),
+        fixture.parent_messages
+    );
+    assert_eq!(
+        target
+            .list_messages(&fixture.home.id, &fixture.forked_line.id)
+            .unwrap(),
+        fixture.fork_messages
+    );
+    assert!(
+        target
+            .list_merges(&fixture.home.id, None)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Re-exporting upgrades the Home to the current format version.
+    let exported_path = tmp.join("legacy-v1-reexport.fovea.json");
+    let exported = target
+        .export_home(&fixture.home.id, &exported_path)
+        .unwrap();
+    assert_eq!(exported.merges, 0);
+    let exported_value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&exported_path).unwrap()).unwrap();
+    assert_eq!(exported_value["format_version"], 2);
+    assert_eq!(exported_value["payload"]["merges"], serde_json::json!([]));
+
+    // A version 1 envelope cannot smuggle merge data through an unknown payload field.
+    let mut changed = legacy;
+    changed["payload"]["merges"] = serde_json::to_value(&payload.merges).unwrap();
+    reject_bundle(
+        &tmp,
+        "v1-with-merges",
+        &serde_json::to_vec(&changed).unwrap(),
+        false,
+    );
     let _ = fixture.store;
 }
