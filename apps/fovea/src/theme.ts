@@ -2,7 +2,7 @@ import type { Theme } from "nsh";
 import manifest from "../nsh.json";
 
 export const sidebarWidth = 236;
-export const rightWidth = 296;
+export const rightWidth = 340;
 export const contentMax = 800;
 
 export const modes = [

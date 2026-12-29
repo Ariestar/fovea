@@ -8,6 +8,7 @@ mod config;
 mod dispatch;
 mod prompt;
 mod sessions;
+mod workspace;
 
 use std::ffi::OsString;
 use std::fs;

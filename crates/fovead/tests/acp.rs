@@ -385,6 +385,7 @@ fn new_line(env: &Env, home_id: &str, title: &str) -> String {
 async fn agents_list_reports_model_and_permission_mode_defaults() {
     let env = Env::new();
     let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let temp = env.temp.path().to_path_buf();
     let daemon = env
         .start(vec![
             AgentSpec::new("plain", &home_id, "basic"),
@@ -400,6 +401,7 @@ async fn agents_list_reports_model_and_permission_mode_defaults() {
         .iter()
         .find(|agent| agent["id"] == "plain")
         .expect("plain agent listed");
+    let plain_dir = temp.join("agent-plain");
     assert_eq!(
         plain,
         &json!({
@@ -407,13 +409,18 @@ async fn agents_list_reports_model_and_permission_mode_defaults() {
             "name": "Agent plain",
             "homeId": home_id,
             "model": null,
-            "permissionMode": "ask"
+            "permissionMode": "ask",
+            "workspace": {
+                "name": "agent-plain",
+                "path": plain_dir.to_string_lossy()
+            }
         })
     );
     let full = agents
         .iter()
         .find(|agent| agent["id"] == "full")
         .expect("full agent listed");
+    let full_dir = temp.join("agent-full");
     assert_eq!(
         full,
         &json!({
@@ -421,7 +428,11 @@ async fn agents_list_reports_model_and_permission_mode_defaults() {
             "name": "Agent full",
             "homeId": home_id,
             "model": "claude-opus-5-6",
-            "permissionMode": "full_access"
+            "permissionMode": "full_access",
+            "workspace": {
+                "name": "agent-full",
+                "path": full_dir.to_string_lossy()
+            }
         })
     );
 }

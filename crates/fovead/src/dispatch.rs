@@ -11,6 +11,7 @@ use tokio::{sync::mpsc, task::spawn_blocking};
 use crate::config::Profile;
 use crate::prompt::agent_prompt_text;
 use crate::sessions::{Agent, Sessions, events};
+use crate::workspace;
 use fovead::wire::{Request, error};
 
 pub(crate) struct State {
@@ -51,16 +52,30 @@ pub(crate) async fn dispatch(
                         .iter()
                         .filter(|(_, p)| params.get("homeId").is_none_or(|h| h == &p.home_id))
                         .map(|(id, p)| {
+                            let workspace_name = p
+                                .cwd
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("workspace");
                             json!({
                                 "id": id,
                                 "name": p.name,
                                 "homeId": p.home_id,
                                 "model": p.model,
-                                "permissionMode": p.permission_mode.as_str()
+                                "permissionMode": p.permission_mode.as_str(),
+                                "workspace": {
+                                    "name": workspace_name,
+                                    "path": p.cwd.to_string_lossy()
+                                }
                             })
                         })
                         .collect(),
                 )
+            } else if method.starts_with("workspace.") || method.starts_with("git.") {
+                let profile = workspace::profile_for(agents, &params)?;
+                let method_name = method.clone();
+                tokio::task::spawn_blocking(move || workspace::call(&profile, &method_name, params))
+                    .await??
             } else {
                 database(db, move |state| {
                     // Worker result, condition and approval methods are never client RPCs.

@@ -34,6 +34,7 @@ interface FixtureAgent {
   homeId: string;
   model?: string;
   permissionMode?: "ask" | "full_access";
+  workspace?: { name: string; path: string };
 }
 
 interface ActivePrompt {
@@ -181,6 +182,7 @@ export class FakeTransport implements TransportLike {
         homeId: "home_studio",
         model: "claude-sonnet-5-6",
         permissionMode: "ask",
+        workspace: { name: "fovea-demo", path: "/workspace/fovea-demo" },
       },
       {
         id: "agent_review",
@@ -188,6 +190,7 @@ export class FakeTransport implements TransportLike {
         homeId: "home_studio",
         model: "gpt-5.2-codex",
         permissionMode: "full_access",
+        workspace: { name: "fovea-demo", path: "/workspace/fovea-demo" },
       },
       {
         id: "agent_other",
@@ -665,6 +668,65 @@ export class FakeTransport implements TransportLike {
           )
           .map(cloneMerge);
         return { merges: list };
+      }
+      case "workspace.files": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "agentId", "path"], "workspace.files");
+        const path = typeof params.path === "string" ? params.path : "";
+        if (path === "src") {
+          return {
+            path,
+            entries: [
+              { name: "main.ts", path: "src/main.ts", kind: "file" },
+              { name: "components", path: "src/components", kind: "dir" },
+            ],
+            truncated: false,
+          };
+        }
+        if (path) {
+          return { path, entries: [], truncated: false };
+        }
+        return {
+          path: "",
+          entries: [
+            { name: "src", path: "src", kind: "dir" },
+            { name: "README.md", path: "README.md", kind: "file" },
+          ],
+          truncated: false,
+        };
+      }
+      case "workspace.read": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "agentId", "path"], "workspace.read");
+        const path = String(params.path ?? "");
+        if (path === "README.md") {
+          return { path, text: "# Fovea\n\n演示工作区的 README。\n", truncated: false };
+        }
+        if (path === "src/main.ts") {
+          return { path, text: "export const focus = 'fovea';\n", truncated: false };
+        }
+        throw new Error(`file not found: ${path}`);
+      }
+      case "git.status": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "agentId"], "git.status");
+        return {
+          isGit: true,
+          branch: "feat/attention-shell",
+          ahead: 1,
+          behind: 0,
+          files: [{ path: "src/main.ts", status: "M" }],
+        };
+      }
+      case "git.diff": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "agentId", "path"], "git.diff");
+        const path = typeof params.path === "string" ? params.path : null;
+        return {
+          path,
+          patch: path && path !== "src/main.ts" ? "" : "diff --git a/src/main.ts b/src/main.ts\n--- a/src/main.ts\n+++ b/src/main.ts\n@@ -1 +1 @@\n-export const focus = 'old';\n+export const focus = 'fovea';\n",
+          truncated: false,
+        };
       }
       default:
         throw new Error(`unknown method: ${method}`);

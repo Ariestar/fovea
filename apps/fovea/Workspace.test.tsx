@@ -83,3 +83,33 @@ test("Sidebar uses flat Working / Snoozed / Quiet layers instead of a directory 
   await app.waitUntil(() => app.texts("id:layer-quiet").join(" ").includes("深色模式的想法"));
   expect(app.texts("id:layer-snoozed").join(" ")).not.toContain("深色模式的想法");
 });
+
+test("Right panel browses workspace files and shows git status with diffs", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("fovea-demo"));
+
+  await app.press("id:toggle-right");
+  await app.waitFor("id:right-tab-files");
+  await app.press("id:right-tab-files");
+  await app.waitFor("id:workspace-entry-README.md");
+  expect(app.texts("id:workspace-entry-src").join(" ")).toContain("src");
+
+  await app.press("id:workspace-entry-README.md");
+  await app.waitFor("id:workspace-file-path");
+  await app.waitFor("id:workspace-file-editor");
+  expect(app.texts("id:workspace-file-path").join(" ")).toContain("README.md");
+
+  await app.press("id:workspace-entry-src");
+  await app.waitFor("id:workspace-entry-src/main.ts");
+  await app.press("id:workspace-entry-src/main.ts");
+  await app.waitUntil(() => app.texts("id:workspace-file-path").join(" ").includes("src/main.ts"));
+
+  await app.press("id:right-tab-git");
+  await app.waitFor("id:git-change-src/main.ts");
+  expect(joined(app)).toContain("feat/attention-shell");
+  await app.press("id:git-change-src/main.ts");
+  await app.waitFor("id:git-diff-path");
+  await app.waitFor("id:git-diff-view");
+  expect(app.texts("id:git-diff-path").join(" ")).toContain("src/main.ts");
+});

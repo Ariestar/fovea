@@ -19,11 +19,15 @@ import {
   toAgent,
   toAttention,
   toConversation,
+  toGitDiff,
+  toGitStatus,
   toHome,
   toInstruction,
   toMerge,
   toMergeList,
   toMessage,
+  toWorkspaceFile,
+  toWorkspaceListing,
   upsertPermissionPrompt,
   withInstruction,
 } from "./model";
@@ -34,6 +38,8 @@ import type {
   ChatMessage,
   Conversation,
   ConversationMerge,
+  GitDiff,
+  GitStatus,
   HomeInfo,
   InstructionView,
   PendingMessage,
@@ -44,6 +50,8 @@ import type {
   RunNote,
   StashItem,
   ToolCall,
+  WorkspaceFile,
+  WorkspaceListing,
 } from "./model";
 import type { ThemeMode, UiPrefs } from "./persistence";
 import { savePrefs, stashItem } from "./persistence";
@@ -118,6 +126,11 @@ export class FoveaStore {
   readonly drafts = signal<Record<string, string>>({});
   readonly stash = signal<StashItem[]>([]);
   readonly snoozed = signal<string[]>([]);
+  readonly workspace = signal<WorkspaceListing | null>(null);
+  readonly workspaceFile = signal<WorkspaceFile | null>(null);
+  readonly gitStatus = signal<GitStatus | null>(null);
+  readonly gitDiff = signal<GitDiff | null>(null);
+  readonly workspaceError = signal<string | null>(null);
   private readonly agentSelection = signal<string | null>(null);
   readonly styles = signal(selectedStyles());
   readonly theme = signal<ThemeMode>("system");
@@ -130,6 +143,7 @@ export class FoveaStore {
   private refreshVersion: Record<string, number> = {};
   private mergeVersion: Record<string, number> = {};
   private attentionVersion = 0;
+  private workspaceVersion = 0;
   private noticeToken = 0;
 
   constructor(options: StoreOptions) {
@@ -394,6 +408,8 @@ export class FoveaStore {
     });
     const openId = this.conversationId();
     if (openId !== null && conversations.some((item) => item.id === openId)) {
+      this.restoreAgentSelection(homeId, conversationKey(homeId, openId));
+      void this.refreshWorkspace();
       await this.reloadMessages(client, homeId, openId, session);
       if (session !== this.session) return;
       const conversation = conversations.find((item) => item.id === openId);
@@ -509,6 +525,7 @@ export class FoveaStore {
     const key = this.agentKey();
     if (key) this.prefs.agentByConversation[key] = target;
     this.touch();
+    void this.refreshWorkspace();
     return true;
   }
 
@@ -534,6 +551,7 @@ export class FoveaStore {
     this.conversationId.set(targetId);
     this.reentry.set(null);
     this.restoreAgentSelection(home, home && targetId ? conversationKey(home, targetId) : null);
+    void this.refreshWorkspace();
     if (!home || !targetId) {
       this.touch();
       return;
@@ -1221,6 +1239,123 @@ export class FoveaStore {
     });
     this.prefs.snoozed = this.snoozed().slice();
     this.touch();
+  }
+
+  private clearWorkspace(): void {
+    batch(() => {
+      this.workspace.set(null);
+      this.workspaceFile.set(null);
+      this.gitStatus.set(null);
+      this.gitDiff.set(null);
+      this.workspaceError.set(null);
+    });
+  }
+
+  /** Loads the selected agent's workspace listing and read-only git status. */
+  async refreshWorkspace(): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    const version = ++this.workspaceVersion;
+    if (!client || !home || !agent) {
+      this.clearWorkspace();
+      return;
+    }
+    try {
+      const [rawListing, rawStatus] = await Promise.all([
+        client.rpc<unknown>("workspace.files", { homeId: home, agentId: agent.id, path: "" }),
+        client.rpc<unknown>("git.status", { homeId: home, agentId: agent.id }),
+      ]);
+      if (version !== this.workspaceVersion || client !== this.client) return;
+      const listing = toWorkspaceListing(rawListing);
+      const status = toGitStatus(rawStatus);
+      if (!listing || !status) throw new Error("workspace response invalid");
+      batch(() => {
+        this.workspace.set(listing);
+        this.workspaceFile.set(null);
+        this.gitStatus.set(status);
+        this.gitDiff.set(null);
+        this.workspaceError.set(null);
+      });
+    } catch (error) {
+      if (version === this.workspaceVersion && client === this.client) {
+        this.clearWorkspace();
+        this.workspaceError.set(messageOf(error));
+      }
+    }
+  }
+
+  async loadWorkspaceDir(path: string): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return;
+    const version = ++this.workspaceVersion;
+    try {
+      const raw = await client.rpc<unknown>("workspace.files", {
+        homeId: home,
+        agentId: agent.id,
+        path,
+      });
+      if (version !== this.workspaceVersion || client !== this.client) return;
+      const listing = toWorkspaceListing(raw);
+      if (!listing) throw new Error("workspace response invalid");
+      batch(() => {
+        this.workspace.set(listing);
+        this.workspaceFile.set(null);
+        this.workspaceError.set(null);
+      });
+    } catch (error) {
+      if (version === this.workspaceVersion && client === this.client) {
+        this.workspaceError.set(messageOf(error));
+      }
+    }
+  }
+
+  async openWorkspaceFile(path: string): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return;
+    const version = ++this.workspaceVersion;
+    try {
+      const raw = await client.rpc<unknown>("workspace.read", {
+        homeId: home,
+        agentId: agent.id,
+        path,
+      });
+      if (version !== this.workspaceVersion || client !== this.client) return;
+      const file = toWorkspaceFile(raw);
+      if (!file) throw new Error("file response invalid");
+      this.workspaceFile.set(file);
+      this.workspaceError.set(null);
+    } catch (error) {
+      if (version === this.workspaceVersion && client === this.client) {
+        this.workspaceError.set(messageOf(error));
+      }
+    }
+  }
+
+  async loadGitDiff(path?: string | null): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return;
+    const version = ++this.workspaceVersion;
+    try {
+      const params: Record<string, unknown> = { homeId: home, agentId: agent.id };
+      if (path) params.path = path;
+      const raw = await client.rpc<unknown>("git.diff", params);
+      if (version !== this.workspaceVersion || client !== this.client) return;
+      const diff = toGitDiff(raw);
+      if (!diff) throw new Error("diff response invalid");
+      this.gitDiff.set(diff);
+      this.workspaceError.set(null);
+    } catch (error) {
+      if (version === this.workspaceVersion && client === this.client) {
+        this.workspaceError.set(messageOf(error));
+      }
+    }
   }
 
   setDraft(key: string, text: string): void {

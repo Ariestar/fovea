@@ -79,9 +79,9 @@ function agentPermissionLabel(agent: AgentInfo): string {
 function homeProjectLabel(store: FoveaStore): string {
   const home = store.home();
   const homeName = home?.name ?? (store.connection() === "offline" ? "未连接" : "无 Home");
-  // The current backend has no project binding on a conversation; say so
-  // rather than inventing one.
-  return `${homeName} · 无项目`;
+  // A conversation is still project-less; the workspace belongs to the selected Agent.
+  const workspace = store.agent()?.workspace;
+  return `${homeName} · ${workspace?.name ?? "无项目"}`;
 }
 function branchLabel(store: FoveaStore): string {
   const conversation = store.conversation();

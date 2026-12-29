@@ -15,6 +15,8 @@ export interface AgentInfo {
   model?: string;
   /** Permission policy reported by `agents.list`; absent when undeclared. */
   permissionMode?: PermissionMode;
+  /** Configured working directory of the agent, shown/read through workspace RPCs. */
+  workspace?: { name: string; path: string };
 }
 export interface ToolCall {
   callId: string;
@@ -172,12 +174,16 @@ export function toAgent(value: unknown): AgentInfo | null {
   const homeId = asString(raw.homeId) ?? asString(raw.home_id);
   const model = asString(raw.model);
   const permissionMode = toPermissionMode(raw.permissionMode ?? raw.permission_mode);
+  const workspaceRaw = asRecord(raw.workspace);
+  const workspaceName = workspaceRaw ? asString(workspaceRaw.name) : null;
+  const workspacePath = workspaceRaw ? asString(workspaceRaw.path) : null;
   return {
     id,
     name,
     ...(homeId ? { homeId } : {}),
     ...(model ? { model } : {}),
     ...(permissionMode ? { permissionMode } : {}),
+    ...(workspaceName && workspacePath ? { workspace: { name: workspaceName, path: workspacePath } } : {}),
   };
 }
 
@@ -746,4 +752,88 @@ export function toMergeList(value: unknown): ConversationMerge[] | null {
     list.push(merge);
   }
   return list;
+}
+
+export interface WorkspaceEntry {
+  name: string;
+  path: string;
+  kind: "dir" | "file";
+}
+
+export interface WorkspaceListing {
+  path: string;
+  entries: WorkspaceEntry[];
+  truncated: boolean;
+}
+
+export interface WorkspaceFile {
+  path: string;
+  text: string;
+  truncated: boolean;
+}
+
+export interface GitChange {
+  path: string;
+  status: string;
+}
+
+export interface GitStatus {
+  isGit: boolean;
+  branch: string | null;
+  ahead: number;
+  behind: number;
+  files: GitChange[];
+}
+
+export interface GitDiff {
+  path: string | null;
+  patch: string;
+  truncated: boolean;
+}
+
+export function toWorkspaceListing(value: unknown): WorkspaceListing | null {
+  const raw = asRecord(value);
+  if (!raw || typeof raw.path !== "string" || !Array.isArray(raw.entries)) return null;
+  const entries: WorkspaceEntry[] = [];
+  for (const item of raw.entries) {
+    const entry = asRecord(item);
+    if (!entry || typeof entry.name !== "string" || typeof entry.path !== "string") return null;
+    if (entry.kind !== "dir" && entry.kind !== "file") return null;
+    entries.push({ name: entry.name, path: entry.path, kind: entry.kind });
+  }
+  return { path: raw.path, entries, truncated: raw.truncated === true };
+}
+
+export function toWorkspaceFile(value: unknown): WorkspaceFile | null {
+  const raw = asRecord(value);
+  if (!raw || typeof raw.path !== "string" || typeof raw.text !== "string") return null;
+  return { path: raw.path, text: raw.text, truncated: raw.truncated === true };
+}
+
+export function toGitStatus(value: unknown): GitStatus | null {
+  const raw = asRecord(value);
+  if (!raw || typeof raw.isGit !== "boolean") return null;
+  const branch = raw.branch === null ? null : typeof raw.branch === "string" ? raw.branch : null;
+  const files: GitChange[] = [];
+  if (Array.isArray(raw.files)) {
+    for (const item of raw.files) {
+      const file = asRecord(item);
+      if (!file || typeof file.path !== "string" || typeof file.status !== "string") continue;
+      files.push({ path: file.path, status: file.status });
+    }
+  }
+  return {
+    isGit: raw.isGit,
+    branch,
+    ahead: typeof raw.ahead === "number" ? raw.ahead : 0,
+    behind: typeof raw.behind === "number" ? raw.behind : 0,
+    files,
+  };
+}
+
+export function toGitDiff(value: unknown): GitDiff | null {
+  const raw = asRecord(value);
+  if (!raw || typeof raw.patch !== "string") return null;
+  const path = raw.path === null || typeof raw.path === "string" ? raw.path : null;
+  return { path, patch: raw.patch, truncated: raw.truncated === true };
 }
