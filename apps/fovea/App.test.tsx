@@ -249,3 +249,133 @@ test("switches Home and its branches", async () => {
   await app.waitUntil(() => joined(app).includes("换一个 Home"));
   expect(app.texts("id:agent-chip").join("")).toContain("Second Agent");
 });
+test("attention queue shows needsHuman first, folds settled, and cancels a directive", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("PR 合并后更新发布文档"));
+  expect(app.shows("id:attention-queue")).toBe(true);
+  const text = joined(app);
+  expect(text).toContain("缺少权限 · doc.update");
+  expect(text).toContain("需要宿主授予 doc.update 后才能执行");
+  expect(text).toContain("等三份分支结论齐全");
+  expect(text).toContain("等待 · pr-88");
+  expect(text.indexOf("PR 合并后更新发布文档")).toBeLessThan(text.indexOf("等三份分支结论齐全"));
+  // Settled rows stay folded until asked for.
+  expect(joined(app)).not.toContain("归档注意力原型决策");
+  await app.press("id:attention-settled-toggle");
+  await app.waitUntil(() => joined(app).includes("归档注意力原型决策"));
+  // Details show real criteria, conditions and the attempt budget.
+  await app.press("id:attention-item-instr_docs");
+  await app.waitFor("id:instruction-detail-title");
+  await app.waitUntil(() => joined(app).includes("docs build passes"));
+  expect(joined(app)).toContain("All links resolve");
+  expect(joined(app)).toContain("pr-42");
+  expect(joined(app)).toContain("已用 0 / 3 · 剩余 3");
+  expect(joined(app)).toContain("doc.update");
+  // Cancelling calls instructions.cancel and moves the real item to settled.
+  await app.press("id:instruction-cancel");
+  await app.waitUntil(() => !app.shows("id:instruction-detail-title"));
+  await app.waitUntil(() => app.texts("id:attention-reason-instr_docs").join("").includes("已取消"));
+  expect(app.shows("id:attention-needs")).toBe(false);
+  expect(joined(app)).toContain("归档注意力原型决策");
+});
+test("creates a conditional directive and cancels it from its detail", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("PR 合并后更新发布文档"));
+  await app.press("id:new-directive");
+  await app.waitFor("id:directive-title");
+  await app.type("id:directive-title", "清理发布检查清单");
+  await app.type("id:directive-condition", "pr-99");
+  await app.type("id:directive-criteria", "checklist reviewed");
+  await app.type("id:directive-capability", "publish");
+  await app.type("id:directive-attempts", "2");
+  await app.press("id:directive-submit");
+  await app.waitUntil(() => !app.shows("id:directive-title"));
+  await app.waitUntil(() => joined(app).includes("清理发布检查清单"));
+  await app.waitUntil(() => joined(app).includes("等待 · pr-99"));
+  await app.press("text:清理发布检查清单");
+  await app.waitFor("id:instruction-detail-title");
+  await app.waitUntil(() => joined(app).includes("checklist reviewed"));
+  expect(joined(app)).toContain("publish");
+  expect(joined(app)).toContain("pr-99");
+  expect(joined(app)).toContain("已用 0 / 2 · 剩余 2");
+  await app.press("id:instruction-cancel");
+  await app.waitUntil(() => !app.shows("id:instruction-detail-title"));
+  await app.waitUntil(() => !joined(app).includes("清理发布检查清单"));
+  expect(joined(app)).toContain("等三份分支结论齐全");
+});
+test("merges a child branch into its parent with real assistant summary and readback", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
+  await app.press("id:branch-open-line_dark");
+  await app.waitFor("id:merge-into-parent");
+  // No assistant message yet: the summary starts empty, never fabricated.
+  await app.press("id:merge-into-parent");
+  await app.waitFor("id:merge-summary");
+  expect(app.value("id:merge-summary")).toBe("");
+  await app.press("id:merge-close");
+  await app.waitUntil(() => !app.shows("id:merge-summary"));
+  // A real reply in the child branch becomes the prefilled summary.
+  await app.type("id:composer", "子分支的结论");
+  await app.submit("id:composer");
+  await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
+  await app.waitUntil(() => !app.shows("id:cancel-run"));
+  await app.waitUntil(() => app.shows("id:merge-into-parent"));
+  await app.press("id:merge-into-parent");
+  await app.waitFor("id:merge-summary");
+  await app.waitUntil(() =>
+    (app.value("id:merge-summary") ?? "").includes("收到。先做最小的一步，证据留在右侧。"),
+  );
+  await app.press("id:merge-confirm");
+  await app.waitUntil(() => !app.shows("id:merge-summary"));
+  // The parent ends with a merge record, not a fake agent message.
+  await app.press("id:parent-line");
+  await app.waitUntil(() => joined(app).includes("Merge"));
+  await app.waitUntil(() => joined(app).includes("收到。先做最小的一步，证据留在右侧。"));
+  expect(joined(app)).toContain("来自");
+  expect(joined(app)).toContain("深色模式的想法");
+  // Leaving and returning reads the persisted merge back from conversations.merges.
+  await app.press("id:branch-open-line_dark");
+  await app.waitFor("id:merge-into-parent");
+  await app.press("id:parent-line");
+  await app.waitUntil(() => joined(app).includes("收到。先做最小的一步，证据留在右侧。"));
+  expect(joined(app)).toContain("Merge");
+});
+test("attention queue stays hidden in a Home without directives", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("PR 合并后更新发布文档"));
+  await app.press("id:home-chip");
+  await app.waitUntil(() => joined(app).includes("第二空间"));
+  await app.press("text:第二空间");
+  await app.waitUntil(() => joined(app).includes("第二空间的分支"));
+  await app.waitUntil(() => !app.shows("id:attention-queue"));
+  expect(joined(app)).not.toContain("Needs you");
+  expect(joined(app)).not.toContain("Quietly running");
+});
+test("global shortcuts open Park, Contemplate and Directive without stealing typing", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
+  await app.keyboard.press("p");
+  await app.waitFor("id:park-input");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:park-input"));
+  await app.keyboard.press("t");
+  await app.waitFor("id:think-input");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:think-input"));
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:directive-title");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:directive-title"));
+  // While editing the composer, P and T are plain text and open nothing.
+  await app.type("id:composer", "pt");
+  await app.keyboard.press("p");
+  await app.keyboard.press("t");
+  await app.waitUntil(() => app.value("id:composer") === "ptpt");
+  expect(app.shows("id:park-input")).toBe(false);
+  expect(app.shows("id:think-input")).toBe(false);
+});

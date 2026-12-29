@@ -1,6 +1,7 @@
 import { effect, Image, Scroll, signal, Text, untracked, View } from "nsh";
-import { Button, Collapsible } from "nsh/base";
+import { Button, Collapsible, Popover } from "nsh/base";
 import { Appearance } from "./Appearance";
+import { AttentionQueue } from "./Attention";
 import { BranchSearch, branchPath, visibleBranches } from "./BranchSearch";
 import foveaIcon from "./icons/fovea.svg";
 import { Dot, Glyph, Press } from "./atoms";
@@ -13,6 +14,8 @@ export interface SidebarProps {
   onOpenBranch: () => void;
   onOpenThink: () => void;
   onOpenStash: () => void;
+  onOpenDirective: () => void;
+  onOpenInstruction: (instructionId: string) => void;
   onNavigate?: () => void;
 }
 
@@ -21,6 +24,7 @@ export function Sidebar(props: SidebarProps) {
   const query = signal("");
   const collapsed = signal<string[]>([]);
   const parkedOpen = signal(true);
+  const settingsOpen = signal(false);
   const searching = () => query().trim().length > 0;
 
   // A home brings its own branches: neither a search nor a folded subtree carries over.
@@ -81,7 +85,12 @@ export function Sidebar(props: SidebarProps) {
           <Glyph mark="◫" /><Text class="text-(--size-label) text-ink flex-1">Park a thought</Text>
           <If when={store.stash().length > 0}><Text class="text-(--size-caption) text-subtle">{store.stash().length}</Text></If>
         </Press>
+        <Press onPress={props.onOpenDirective} testID="new-directive" label="New directive" class="h-[36px] px-2 gap-3 justify-start">
+          <Glyph mark="◇" /><Text class="text-(--size-label) text-ink flex-1">Directive</Text>
+        </Press>
       </View>
+
+      <AttentionQueue store={store} onOpenInstruction={props.onOpenInstruction} />
 
       <If when={store.conversations().length > 1}>
         <BranchSearch query={query} onChange={(value) => query.set(value)} />
@@ -138,6 +147,7 @@ export function Sidebar(props: SidebarProps) {
                   )}
                   <Press
                     onPress={() => jump(conversation().id)}
+                    testID={`branch-open-${conversation().id}`}
                     class="flex-1 min-w-0 h-[34px] px-[6px] justify-start"
                   >
                     <View
@@ -220,7 +230,29 @@ export function Sidebar(props: SidebarProps) {
         </View>
       </If>
 
-      <Appearance store={store} />
+      <Popover
+        open={settingsOpen()}
+        onOpenChange={(event) => settingsOpen.set(event.open)}
+        placement="top"
+        align="start"
+        offset={8}
+        popupClass="w-[300px] rounded-(--radius-panel) border border-rule bg-popover p-[16px]"
+        popupStyle={transitionStyle("opacity, transform", "fast", "enter")}
+        popupStartingStyle={{ opacity: 0, transform: "translateY(6px) scale(0.97)" }}
+        popupEndingStyle={{ opacity: 0, transform: "translateY(4px) scale(0.98)" }}
+        trigger={
+          <Press
+            testID="open-settings"
+            label="设置"
+            class="h-[34px] px-2 gap-[7px] justify-start"
+          >
+            <Glyph mark="⚙" />
+            <Text class="text-(--size-caption) text-muted-foreground flex-1">设置</Text>
+          </Press>
+        }
+      >
+        <Appearance store={store} onClose={() => settingsOpen.set(false)} />
+      </Popover>
     </View>
   );
 }

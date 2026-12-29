@@ -1,9 +1,12 @@
-import { signal, Text, View, windowSize } from "nsh";
+import { keymap, signal, Text, View, windowSize } from "nsh";
 import { Sheet } from "nsh/base";
 import type { JSX } from "nsh";
+import { DirectiveDialog, InstructionDetailDialog } from "./Attention";
 import { BranchDialog, ConnectDialog, HomeDialog, StashDialog, ThinkDialog } from "./dialogs";
 import type { BranchSeed } from "./dialogs";
 import { Conversation } from "./Conversation";
+import { MergeDialog } from "./Merge";
+import type { MergeSeed } from "./Merge";
 import { createPresence, transitionStyle } from "./motion";
 import { RightPanel } from "./RightPanel";
 import { Sidebar } from "./Sidebar";
@@ -22,7 +25,45 @@ export function Shell(props: { store: FoveaStore }) {
   const thinkOpen = signal(false);
   const stashOpen = signal(false);
   const branchOpen = signal(false);
+  const directiveOpen = signal(false);
+  const instructionId = signal<string | null>(null);
   const branchSeed = signal<BranchSeed | null>(null);
+  const mergeSeed = signal<MergeSeed | null>(null);
+
+  const openMerge = () => {
+    const source = store.conversation();
+    const parent = store.parentOf();
+    if (!source || !parent) return;
+    const latest = store.latestAssistant(source.id);
+    mergeSeed.set({
+      sourceId: source.id,
+      targetId: parent.id,
+      summary: latest?.text ?? "",
+      messageId: latest?.id ?? null,
+    });
+  };
+
+  // Global shortcuts never fire while an input is being edited.
+  keymap.bind(
+    {
+      p: () => {
+        if (!directiveOpen() && !instructionId() && !mergeSeed() && !branchOpen() && !homeOpen() && !connectOpen()) {
+          stashOpen.set(true);
+        }
+      },
+      t: () => {
+        if (!directiveOpen() && !instructionId() && !mergeSeed() && !branchOpen() && !homeOpen() && !connectOpen()) {
+          thinkOpen.set(true);
+        }
+      },
+      "mod+k": () => {
+        if (!instructionId() && !mergeSeed() && !branchOpen() && !homeOpen() && !connectOpen()) {
+          directiveOpen.set(true);
+        }
+      },
+    },
+    { when: "notEditing" },
+  );
 
   const desktopSidebar = createPresence(() => !compact() && !sidebarHidden(), {
     enter: "fromLeft",
@@ -56,6 +97,8 @@ export function Shell(props: { store: FoveaStore }) {
       onOpenBranch={() => { onNavigate?.(); openBranch(null); }}
       onOpenThink={() => { onNavigate?.(); thinkOpen.set(true); }}
       onOpenStash={() => { onNavigate?.(); stashOpen.set(true); }}
+      onOpenDirective={() => { onNavigate?.(); directiveOpen.set(true); }}
+      onOpenInstruction={(id) => { onNavigate?.(); instructionId.set(id); }}
       onNavigate={onNavigate}
     />
   );
@@ -95,6 +138,7 @@ export function Shell(props: { store: FoveaStore }) {
           onOpenThink={() => thinkOpen.set(true)}
           onOpenStash={() => stashOpen.set(true)}
           onOpenBranch={() => openBranch(null)}
+          onOpenDirective={() => directiveOpen.set(true)}
         />
 
         <View class="flex-1 min-h-0 flex-row"
@@ -117,6 +161,7 @@ export function Shell(props: { store: FoveaStore }) {
             onOpenBranch={(seed) => openBranch(seed)}
             onShowEvidence={() => rightOpen.set(true)}
             onOpenPark={() => stashOpen.set(true)}
+            onMergeParent={openMerge}
           />
           <If when={desktopRight.mounted()}>
             <View
@@ -180,6 +225,23 @@ export function Shell(props: { store: FoveaStore }) {
       </If>
       <ThinkDialog store={store} open={thinkOpen()} onOpenChange={(open) => thinkOpen.set(open)} />
       <StashDialog store={store} open={stashOpen()} onOpenChange={(open) => stashOpen.set(open)} />
+      <If when={directiveOpen()}>
+        <DirectiveDialog store={store} onClose={() => directiveOpen.set(false)} />
+      </If>
+      <If when={instructionId()}>
+        <InstructionDetailDialog
+          store={store}
+          instructionId={instructionId() ?? ""}
+          onClose={() => instructionId.set(null)}
+        />
+      </If>
+      <If when={mergeSeed()}>
+        <MergeDialog
+          store={store}
+          seed={mergeSeed() as MergeSeed}
+          onClose={() => mergeSeed.set(null)}
+        />
+      </If>
     </View>
   );
 }

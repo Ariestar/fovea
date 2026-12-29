@@ -7,22 +7,32 @@ import {
   contextMessages,
   conversationKey,
   conversationTree,
+  findInstruction,
   isAncestor,
   mergeToolCall,
   mergeWithPending,
   newestFirst,
   titleFromText,
   toAgent,
+  toAttention,
   toConversation,
   toHome,
+  toInstruction,
+  toMerge,
+  toMergeList,
   toMessage,
   upsertPermissionPrompt,
+  withInstruction,
 } from "./model";
 import type {
   AgentInfo,
+  AcceptanceCriterion,
+  AttentionSnapshot,
   ChatMessage,
   Conversation,
+  ConversationMerge,
   HomeInfo,
+  InstructionView,
   PendingMessage,
   PermissionPrompt,
   PlanEntry,
@@ -52,6 +62,25 @@ export interface ReentryState {
   at: number;
 }
 
+export interface InstructionCreateInput {
+  title: string;
+  description?: string;
+  conditionKey?: string;
+  requiredCapability?: string;
+  acceptanceCriteria: AcceptanceCriterion[];
+  maxAttempts?: number;
+}
+
+export interface InstructionResult {
+  instruction: InstructionView | null;
+  error: string | null;
+}
+
+export interface MergeResult {
+  merge: ConversationMerge | null;
+  error: string | null;
+}
+
 export interface StoreOptions {
   connect(config: TransportConfig): TransportLike;
   prefs: UiPrefs;
@@ -77,6 +106,11 @@ export class FoveaStore {
   readonly notes = signal<Record<string, RunNote[]>>({});
   readonly branchContexts = signal<Record<string, BranchContext>>({});
   readonly reentry = signal<ReentryState | null>(null);
+  /** Latest `attention.list` snapshot for the open Home; null until real data arrives. */
+  readonly attention = signal<AttentionSnapshot | null>(null);
+  readonly attentionError = signal<string | null>(null);
+  /** Persisted branch merges by target conversation key (`home:conversation`). */
+  readonly merges = signal<Record<string, ConversationMerge[]>>({});
   readonly drafts = signal<Record<string, string>>({});
   readonly stash = signal<StashItem[]>([]);
   private readonly agentSelection = signal<string | null>(null);
@@ -91,6 +125,8 @@ export class FoveaStore {
   private session = 0;
   private homeVersion = 0;
   private refreshVersion: Record<string, number> = {};
+  private mergeVersion: Record<string, number> = {};
+  private attentionVersion = 0;
   private noticeToken = 0;
 
   constructor(options: StoreOptions) {
@@ -341,6 +377,9 @@ export class FoveaStore {
       this.homeId.set(homeId);
       this.agents.set(agents);
       this.conversations.set(conversations);
+      this.attention.set(null);
+      this.attentionError.set(null);
+      this.merges.set({});
     });
     this.prefs.lastHomeId = homeId;
     this.agentSelection.set(this.resolveStoredAgent(homeId, null));
@@ -350,6 +389,8 @@ export class FoveaStore {
       newestFirst(conversations)[0] ??
       null;
     await this.openConversation(target?.id ?? null, { initial: true, session });
+    if (session !== this.session || version !== this.homeVersion) return;
+    await this.refreshAttention(homeId, session);
     this.touch();
   }
 
@@ -430,6 +471,7 @@ export class FoveaStore {
       this.reentry.set({ key, seenCount: seen, total, at: this.now() });
     }
     if (conversation?.parentId) void this.loadBranchContext(conversation, session);
+    void this.loadMerges(home, targetId, session);
     this.touch();
   }
 
@@ -596,6 +638,192 @@ export class FoveaStore {
     }
   }
 
+  // ------------------------------------------------- attention & directives
+
+  /** Explicit, event-driven refresh of `attention.list`; failures stay quiet and non-fatal. */
+  async refreshAttention(homeId?: string | null, session = this.session): Promise<boolean> {
+    const client = this.client;
+    const home = homeId ?? this.homeId();
+    if (!client || !home || session !== this.session) return false;
+    const version = ++this.attentionVersion;
+    try {
+      const raw = await client.rpc<unknown>("attention.list", { homeId: home });
+      if (session !== this.session || version !== this.attentionVersion) return false;
+      if (this.homeId() !== home) return false;
+      const snapshot = toAttention(raw, home);
+      if (!snapshot) throw new Error("fovead 返回的 Attention 数据无效");
+      batch(() => {
+        this.attention.set(snapshot);
+        this.attentionError.set(null);
+      });
+      return true;
+    } catch (error) {
+      if (session !== this.session || version !== this.attentionVersion) return false;
+      if (this.homeId() !== home) return false;
+      this.attentionError.set(messageOf(error));
+      return false;
+    }
+  }
+
+  findInstruction(instructionId: string): InstructionView | null {
+    return findInstruction(this.attention(), instructionId);
+  }
+
+  /** Creates a conditional directive through fovead; authority and acceptance stay server-side. */
+  async createInstruction(input: InstructionCreateInput): Promise<InstructionResult> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return { instruction: null, error: "连接后才能创建指令" };
+    const title = input.title.trim();
+    if (!title) return { instruction: null, error: "指令需要标题" };
+    if (input.acceptanceCriteria.length === 0) {
+      return { instruction: null, error: "至少需要一条验收标准" };
+    }
+    const criteria: AcceptanceCriterion[] = [];
+    for (const item of input.acceptanceCriteria) {
+      const id = item.id.trim();
+      const description = item.description.trim();
+      if (!id || !description) return { instruction: null, error: "验收标准需要 id 与 description" };
+      criteria.push({ id, description });
+    }
+    if (
+      input.maxAttempts !== undefined &&
+      (!Number.isInteger(input.maxAttempts) || input.maxAttempts < 1)
+    ) {
+      return { instruction: null, error: "maxAttempts 必须是 ≥1 的整数" };
+    }
+    const params: Record<string, unknown> = { homeId: home, title, acceptanceCriteria: criteria };
+    const description = input.description?.trim();
+    if (description) params.description = description;
+    const capability = input.requiredCapability?.trim();
+    if (capability) params.requiredCapability = capability;
+    if (input.maxAttempts !== undefined) params.maxAttempts = input.maxAttempts;
+    const conditionKey = input.conditionKey?.trim();
+    if (conditionKey) params.dependencies = [{ kind: "condition", key: conditionKey }];
+    try {
+      const raw = await client.rpc<unknown>("instructions.create", params);
+      const rawInstruction =
+        raw && typeof raw === "object" ? (raw as Record<string, unknown>).instruction : null;
+      const instruction = toInstruction(rawInstruction, home);
+      if (!instruction) throw new Error("fovead 返回的指令无效");
+      this.applyInstruction(home, instruction);
+      await this.refreshAttention(home);
+      return { instruction, error: null };
+    } catch (error) {
+      return { instruction: null, error: messageOf(error) };
+    }
+  }
+
+  /** Cancels an active directive only when fovead lists `cancel` as an available action. */
+  async cancelInstruction(instructionId: string, reason?: string): Promise<InstructionResult> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return { instruction: null, error: "连接后才能取消指令" };
+    const params: Record<string, unknown> = { homeId: home, instructionId };
+    const cleanReason = reason?.trim();
+    if (cleanReason) params.reason = cleanReason;
+    try {
+      const raw = await client.rpc<unknown>("instructions.cancel", params);
+      const rawInstruction =
+        raw && typeof raw === "object" ? (raw as Record<string, unknown>).instruction : null;
+      const instruction = toInstruction(rawInstruction, home);
+      if (!instruction) throw new Error("fovead 返回的指令无效");
+      this.applyInstruction(home, instruction);
+      await this.refreshAttention(home);
+      return { instruction, error: null };
+    } catch (error) {
+      return { instruction: null, error: messageOf(error) };
+    }
+  }
+
+  private applyInstruction(homeId: string, instruction: InstructionView): void {
+    const current = this.attention();
+    if (!current || current.homeId !== homeId) return;
+    this.attention.set(withInstruction(current, instruction));
+  }
+
+  // -------------------------------------------------------- branch merges
+
+  latestAssistant(conversationId?: string | null): ChatMessage | null {
+    const id = conversationId ?? this.conversationId();
+    const home = this.homeId();
+    if (!home || !id) return null;
+    const messages = this.messagesFor(home, id);
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message.role === "assistant" && message.text.trim().length > 0) return message;
+    }
+    return null;
+  }
+
+  /** Persisted merges into this conversation (never merges made by other branches). */
+  mergesFor(conversationId?: string | null): ConversationMerge[] {
+    const id = conversationId ?? this.conversationId();
+    const key = this.key(null, id);
+    if (!key || !id) return [];
+    return (this.merges()[key] ?? []).filter((merge) => merge.targetId === id);
+  }
+
+  private async loadMerges(
+    homeId: string,
+    conversationId: string,
+    session = this.session,
+  ): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    const key = conversationKey(homeId, conversationId);
+    const version = (this.mergeVersion[key] ?? 0) + 1;
+    this.mergeVersion[key] = version;
+    try {
+      const raw = await client.rpc<unknown>("conversations.merges", { homeId, conversationId });
+      if (session !== this.session || this.mergeVersion[key] !== version) return;
+      const list = toMergeList(raw);
+      if (!list) return;
+      this.merges.update((all) => ({ ...all, [key]: list }));
+    } catch {
+      // Merge history is optional; an older fovead may not implement this RPC yet.
+    }
+  }
+
+  /** Records a branch merge through fovead; failures are returned verbatim, never faked. */
+  async mergeConversation(input: {
+    sourceId: string;
+    targetId: string;
+    summary: string;
+    messageIds?: string[];
+  }): Promise<MergeResult> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return { merge: null, error: "连接后才能合入父分支" };
+    const summary = input.summary.trim();
+    if (!summary) return { merge: null, error: "写一句合入摘要" };
+    try {
+      const params: Record<string, unknown> = {
+        homeId: home,
+        sourceId: input.sourceId,
+        targetId: input.targetId,
+        summary,
+      };
+      const ids = (input.messageIds ?? []).filter((id) => typeof id === "string" && id.length > 0);
+      if (ids.length > 0) params.messageIds = ids;
+      const raw = await client.rpc<unknown>("conversations.merge", params);
+      const rawMerge =
+        raw && typeof raw === "object" ? (raw as Record<string, unknown>).merge : null;
+      const merge = toMerge(rawMerge);
+      if (!merge) throw new Error("fovead 返回的 Merge 记录无效");
+      const targetKey = conversationKey(home, input.targetId);
+      this.merges.update((all) => {
+        const existing = all[targetKey] ?? [];
+        const next = existing.some((item) => item.id === merge.id) ? existing : [...existing, merge];
+        return { ...all, [targetKey]: next };
+      });
+      void this.loadMerges(home, input.targetId);
+      return { merge, error: null };
+    } catch (error) {
+      return { merge: null, error: messageOf(error) };
+    }
+  }
+
   // ------------------------------------------------------------------ events
 
   private handleRunEvent(event: RunEvent): void {
@@ -716,6 +944,8 @@ export class FoveaStore {
     }
     // The refresh clears the local echo once the stored message is visible.
     void this.refreshMessages(run.homeId, run.conversationId);
+    // A completed (or failed) turn may change what needs attention.
+    void this.refreshAttention(run.homeId);
   }
 
   private addNote(key: string, kind: RunNote["kind"], message: string): void {

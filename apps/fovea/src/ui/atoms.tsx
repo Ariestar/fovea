@@ -13,6 +13,7 @@ import menuIcon from "./icons/menu.svg";
 import panelIcon from "./icons/panel.svg";
 import panelLeftIcon from "./icons/panel-left.svg";
 import plusIcon from "./icons/plus.svg";
+import settingsIcon from "./icons/settings.svg";
 import sparkleIcon from "./icons/sparkle.svg";
 
 /** The prototype's marks, drawn as monochrome vector icons that follow the text color. */
@@ -30,6 +31,7 @@ const marks: Record<string, ImageAsset> = {
   "✧": sparkleIcon,
   "◧": panelLeftIcon,
   "☰": menuIcon,
+  "⚙": settingsIcon,
 };
 
 /** A pressable button with the app's hover, pressed, focus and disabled look. */

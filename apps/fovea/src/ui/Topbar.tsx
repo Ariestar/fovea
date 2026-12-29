@@ -15,6 +15,7 @@ export interface TopbarProps {
   onOpenThink: () => void;
   onOpenStash: () => void;
   onOpenBranch: () => void;
+  onOpenDirective: () => void;
 }
 
 export function Topbar(props: TopbarProps) {
@@ -96,6 +97,7 @@ export function Topbar(props: TopbarProps) {
         </If>
         <Press onPress={props.onOpenThink} label="Contemplate" testID="top-think" class="w-[32px] h-[32px]"><Glyph mark="✳" /></Press>
         <Press onPress={props.onOpenStash} label="Park a thought" testID="top-stash" class="w-[32px] h-[32px]"><Glyph mark="◫" /></Press>
+        <Press onPress={props.onOpenDirective} label="New directive" testID="top-directive" class="w-[32px] h-[32px]"><Glyph mark="◇" /></Press>
       </If>
       <If when={online() && store.conversation()}>
         <Press testID="quick-fork" onPress={() => store.beginBranch()} label="新建空白子分支" class="w-[34px] h-[34px]">

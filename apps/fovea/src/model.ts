@@ -387,3 +387,363 @@ export function dedupeMessages(messages: readonly ChatMessage[]): ChatMessage[] 
   }
   return result;
 }
+
+// ------------------------------------------------- attention & branch merges
+
+export type InstructionStatus =
+  | "waitingMachine"
+  | "needsHuman"
+  | "ready"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+export type InstructionReason =
+  | "conditionsPending"
+  | "dependencyFailed"
+  | "permissionRequired"
+  | "retryPending"
+  | "running"
+  | "retryExhausted"
+  | "cancelled";
+export type AcceptanceState = "none" | "passed" | "failed" | "stale";
+export type DependencyStatus = "pending" | "satisfied" | "failed";
+
+export interface InstructionDependency {
+  kind: "condition" | "instruction";
+  key?: string;
+  instructionId?: string;
+}
+
+export interface DependencyStateView {
+  kind: "condition" | "instruction";
+  key?: string;
+  instructionId?: string;
+  status: DependencyStatus;
+  detail: string | null;
+}
+
+export interface AcceptanceCriterion {
+  id: string;
+  description: string;
+}
+
+/** The scheduler's read model, mapped from the camelCase `attention.list` wire shape. */
+export interface InstructionView {
+  id: string;
+  homeId: string;
+  title: string;
+  description: string | null;
+  requiredCapability: string | null;
+  status: InstructionStatus;
+  waitingOn: "human" | "machine" | null;
+  reason: InstructionReason | null;
+  detail: string | null;
+  neededCapability: string | null;
+  availableActions: string[];
+  maxAttempts: number;
+  attempts: number;
+  attemptsRemaining: number;
+  dependencies: InstructionDependency[];
+  dependencyStates: DependencyStateView[];
+  acceptanceCriteria: AcceptanceCriterion[];
+  acceptanceState: AcceptanceState;
+  specVersion: number;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+  cancelledAt: number | null;
+}
+
+export interface AttentionCounts {
+  needsHuman: number;
+  machine: number;
+  settled: number;
+}
+
+export interface AttentionSnapshot {
+  homeId: string;
+  needsHuman: InstructionView[];
+  machine: InstructionView[];
+  settled: InstructionView[];
+  counts: AttentionCounts;
+}
+
+/** A persisted merge of one branch's conclusion into its parent conversation. */
+export interface ConversationMerge {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  summary: string;
+  messageIds: string[];
+  createdAt: string;
+}
+
+const INSTRUCTION_STATUSES: readonly string[] = [
+  "waitingMachine",
+  "needsHuman",
+  "ready",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+];
+const INSTRUCTION_REASONS: readonly string[] = [
+  "conditionsPending",
+  "dependencyFailed",
+  "permissionRequired",
+  "retryPending",
+  "running",
+  "retryExhausted",
+  "cancelled",
+];
+const ACCEPTANCE_STATES: readonly string[] = ["none", "passed", "failed", "stale"];
+const DEPENDENCY_STATUSES: readonly string[] = ["pending", "satisfied", "failed"];
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function asCount(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : fallback;
+}
+
+function asTimestamp(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function toDependency(value: unknown): InstructionDependency | null {
+  const raw = asRecord(value);
+  if (!raw) return null;
+  if (raw.kind === "condition") {
+    const key = asNullableString(raw.key);
+    return key ? { kind: "condition", key } : null;
+  }
+  if (raw.kind === "instruction") {
+    const instructionId = asNullableString(raw.instructionId);
+    return instructionId ? { kind: "instruction", instructionId } : null;
+  }
+  return null;
+}
+
+function toDependencyState(value: unknown): DependencyStateView | null {
+  const raw = asRecord(value);
+  if (!raw) return null;
+  if (typeof raw.status !== "string" || !DEPENDENCY_STATUSES.includes(raw.status)) return null;
+  const detail = asNullableString(raw.detail);
+  if (raw.kind === "condition") {
+    const key = asNullableString(raw.key);
+    if (!key) return null;
+    return { kind: "condition", key, status: raw.status as DependencyStatus, detail };
+  }
+  if (raw.kind === "instruction") {
+    const instructionId = asNullableString(raw.instructionId);
+    if (!instructionId) return null;
+    return { kind: "instruction", instructionId, status: raw.status as DependencyStatus, detail };
+  }
+  return null;
+}
+
+function toCriterion(value: unknown): AcceptanceCriterion | null {
+  const raw = asRecord(value);
+  if (!raw) return null;
+  if (typeof raw.id !== "string" || typeof raw.description !== "string") return null;
+  if (!raw.id.trim() || !raw.description.trim()) return null;
+  return { id: raw.id, description: raw.description };
+}
+
+/** Maps one `InstructionView` from `attention.list` / `instructions.*`; invalid records are dropped. */
+export function toInstruction(value: unknown, fallbackHomeId = ""): InstructionView | null {
+  const raw = asRecord(value);
+  if (!raw) return null;
+  const id = asNullableString(raw.id);
+  if (!id || typeof raw.title !== "string") return null;
+  if (typeof raw.status !== "string" || !INSTRUCTION_STATUSES.includes(raw.status)) return null;
+  const reason =
+    typeof raw.reason === "string" && INSTRUCTION_REASONS.includes(raw.reason)
+      ? (raw.reason as InstructionReason)
+      : null;
+  const waitingOn = raw.waitingOn === "human" || raw.waitingOn === "machine" ? raw.waitingOn : null;
+  const acceptanceState: AcceptanceState =
+    typeof raw.acceptanceState === "string" && ACCEPTANCE_STATES.includes(raw.acceptanceState)
+      ? (raw.acceptanceState as AcceptanceState)
+      : "none";
+  const rawMaxAttempts = asCount(raw.maxAttempts, 1);
+  const maxAttempts = Math.max(1, rawMaxAttempts);
+  const attempts = asCount(raw.attempts, 0);
+  const dependencies: InstructionDependency[] = [];
+  for (const item of Array.isArray(raw.dependencies) ? raw.dependencies : []) {
+    const parsed = toDependency(item);
+    if (parsed) dependencies.push(parsed);
+  }
+  const dependencyStates: DependencyStateView[] = [];
+  for (const item of Array.isArray(raw.dependencyStates) ? raw.dependencyStates : []) {
+    const parsed = toDependencyState(item);
+    if (parsed) dependencyStates.push(parsed);
+  }
+  const acceptanceCriteria: AcceptanceCriterion[] = [];
+  for (const item of Array.isArray(raw.acceptanceCriteria) ? raw.acceptanceCriteria : []) {
+    const parsed = toCriterion(item);
+    if (parsed) acceptanceCriteria.push(parsed);
+  }
+  return {
+    id,
+    homeId: asNullableString(raw.homeId) ?? fallbackHomeId,
+    title: raw.title,
+    description: asNullableString(raw.description),
+    requiredCapability: asNullableString(raw.requiredCapability),
+    status: raw.status as InstructionStatus,
+    waitingOn,
+    reason,
+    detail: asNullableString(raw.detail),
+    neededCapability: asNullableString(raw.neededCapability),
+    availableActions: asStringArray(raw.availableActions),
+    maxAttempts,
+    attempts,
+    attemptsRemaining: asCount(raw.attemptsRemaining, Math.max(0, maxAttempts - attempts)),
+    dependencies,
+    dependencyStates,
+    acceptanceCriteria,
+    acceptanceState,
+    specVersion: asCount(raw.specVersion, 0),
+    lastError: asNullableString(raw.lastError),
+    createdAt: asTimestamp(raw.createdAt) ?? 0,
+    updatedAt: asTimestamp(raw.updatedAt) ?? 0,
+    completedAt: asTimestamp(raw.completedAt),
+    cancelledAt: asTimestamp(raw.cancelledAt),
+  };
+}
+
+/** Maps `attention.list`; returns null when the response is not the expected grouped shape. */
+export function toAttention(value: unknown, fallbackHomeId = ""): AttentionSnapshot | null {
+  const raw = asRecord(value);
+  if (!raw) return null;
+  if (!Array.isArray(raw.needsHuman) || !Array.isArray(raw.machine) || !Array.isArray(raw.settled)) {
+    return null;
+  }
+  const mapGroup = (items: unknown[]): InstructionView[] | null => {
+    const parsed: InstructionView[] = [];
+    for (const item of items) {
+      const instruction = toInstruction(item, fallbackHomeId);
+      if (!instruction) return null;
+      parsed.push(instruction);
+    }
+    return parsed;
+  };
+  const needsHuman = mapGroup(raw.needsHuman);
+  const machine = mapGroup(raw.machine);
+  const settled = mapGroup(raw.settled);
+  if (!needsHuman || !machine || !settled) return null;
+  const countsRaw = asRecord(raw.counts);
+  return {
+    homeId: asNullableString(raw.homeId) ?? fallbackHomeId,
+    needsHuman,
+    machine,
+    settled,
+    counts: {
+      needsHuman: asCount(countsRaw?.needsHuman, needsHuman.length),
+      machine: asCount(countsRaw?.machine, machine.length),
+      settled: asCount(countsRaw?.settled, settled.length),
+    },
+  };
+}
+
+export function instructionGroup(status: InstructionStatus): "needsHuman" | "machine" | "settled" {
+  if (status === "needsHuman") return "needsHuman";
+  if (status === "completed" || status === "failed" || status === "cancelled") return "settled";
+  return "machine";
+}
+
+const HUMAN_RANK: Record<string, number> = { dependencyFailed: 0, permissionRequired: 1 };
+
+/** Applies one fresh backend instruction view to a snapshot, regrouping it by status. */
+export function withInstruction(snapshot: AttentionSnapshot, instruction: InstructionView): AttentionSnapshot {
+  const needsHuman = snapshot.needsHuman.filter((item) => item.id !== instruction.id);
+  const machine = snapshot.machine.filter((item) => item.id !== instruction.id);
+  const settled = snapshot.settled.filter((item) => item.id !== instruction.id);
+  const group = instructionGroup(instruction.status);
+  if (group === "needsHuman") needsHuman.push(instruction);
+  else if (group === "machine") machine.push(instruction);
+  else settled.unshift(instruction);
+  needsHuman.sort(
+    (left, right) =>
+      (HUMAN_RANK[left.reason ?? ""] ?? 2) - (HUMAN_RANK[right.reason ?? ""] ?? 2) ||
+      left.createdAt - right.createdAt,
+  );
+  return {
+    ...snapshot,
+    needsHuman,
+    machine,
+    settled,
+    counts: {
+      needsHuman: needsHuman.length,
+      machine: machine.length,
+      settled: settled.length,
+    },
+  };
+}
+
+export function findInstruction(snapshot: AttentionSnapshot | null, id: string): InstructionView | null {
+  if (!snapshot) return null;
+  return (
+    snapshot.needsHuman.find((item) => item.id === id) ??
+    snapshot.machine.find((item) => item.id === id) ??
+    snapshot.settled.find((item) => item.id === id) ??
+    null
+  );
+}
+
+/** Converts the directive dialog's line-per-criterion text into real criteria input. */
+export function criteriaFromLines(text: string): AcceptanceCriterion[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((description, index) => ({ id: `criterion-${index + 1}`, description }));
+}
+
+/** Maps one `conversations.merge` value. */
+export function toMerge(value: unknown): ConversationMerge | null {
+  const raw = asRecord(value);
+  if (!raw) return null;
+  const id = asNullableString(raw.id);
+  const sourceId = asNullableString(raw.sourceId);
+  const targetId = asNullableString(raw.targetId);
+  if (!id || !sourceId || !targetId || typeof raw.summary !== "string") return null;
+  const createdAt =
+    typeof raw.createdAt === "string"
+      ? raw.createdAt
+      : typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt)
+        ? new Date(raw.createdAt).toISOString()
+        : "";
+  return {
+    id,
+    sourceId,
+    targetId,
+    summary: raw.summary,
+    messageIds: asStringArray(raw.messageIds),
+    createdAt,
+  };
+}
+
+/** Maps the `{ merges: [...] }` response of `conversations.merges`; null if malformed. */
+export function toMergeList(value: unknown): ConversationMerge[] | null {
+  const raw = asRecord(value);
+  if (!raw || !Array.isArray(raw.merges)) return null;
+  const list: ConversationMerge[] = [];
+  for (const item of raw.merges) {
+    const merge = toMerge(item);
+    if (!merge) return null;
+    list.push(merge);
+  }
+  return list;
+}

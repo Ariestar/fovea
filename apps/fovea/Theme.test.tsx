@@ -78,20 +78,39 @@ async function waitTrigger(app: App, title: string): Promise<void> {
   await app.waitUntil(() => triggerText(app).includes(title));
 }
 
-/** Opens the appearance Select and picks another item, waiting for the list to close. */
+/** Opens the anchored Settings panel from the single bottom-left Settings entry. */
+async function openSettings(app: App): Promise<void> {
+  await app.waitFor("id:open-settings");
+  await app.press("id:open-settings");
+  await app.waitFor("id:appearance-mode");
+}
+
+/** Opens a native MenuButton menu and chooses one item. */
+async function chooseMenu(app: App, testID: string, next: string): Promise<void> {
+  await app.press(`id:${testID}`);
+  await app.waitUntil(() => (app.menu() ?? []).some((item) => item.label === next));
+  await app.chooseMenuItem(next);
+  await app.waitUntil(() => app.texts(`id:${testID}`).join("").includes(next));
+}
+
 async function choose(app: App, current: string, next: string): Promise<void> {
-  await app.press("id:appearance-mode");
-  await app.waitFor(`text:${next}`);
-  await app.press(`text:${next}`);
+  await chooseMenu(app, "appearance-mode", next);
   await app.waitUntil(() => {
     const text = triggerText(app);
-    return text.includes(next) && !text.includes(current) && !app.shows(`text:${current}`);
+    return text.includes(next) && !text.includes(current);
   });
+}
+
+async function closeSettings(app: App): Promise<void> {
+  await app.press("id:settings-close");
+  await app.waitUntil(() => !app.shows("id:appearance-mode"));
 }
 
 test("desktop appearance defaults to 跟随系统 and follows the system scheme", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
-  await app.waitFor("id:appearance-mode");
+  expect(app.shows("id:open-settings")).toBe(true);
+  expect(app.shows("id:settings-panel")).toBe(false);
+  await openSettings(app);
   expect(triggerText(app)).toContain("跟随系统");
   expect(app.shows("text:浅色")).toBe(false);
   expect(app.shows("text:深色")).toBe(false);
@@ -110,8 +129,8 @@ test("desktop appearance defaults to 跟随系统 and follows the system scheme"
 
 test("selecting 浅色/深色 changes real colors, returning to 跟随系统 works, and the unsent draft stays", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
-  await app.waitFor("id:appearance-mode");
   await app.waitFor("id:composer");
+  await openSettings(app);
 
   const draft = "还没发出去的草稿，切换外观也不能丢";
   await app.type("id:composer", draft);
@@ -146,20 +165,19 @@ test("selecting 浅色/深色 changes real colors, returning to 跟随系统 wor
   expect(await waitTone(app, "light")).toBe(light);
   expect(app.value("id:composer")).toBe(draft);
   expect(joined(app)).not.toContain("已存入本机暂存");
+  await closeSettings(app);
+  expect(app.value("id:composer")).toBe(draft);
 });
 
 test("per-scheme styles change real colors, keep contrast and keep the draft", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
-  await app.waitFor("id:appearance-mode");
   await app.waitFor("id:composer");
   const draft = "切换风格也要保留草稿";
   await app.type("id:composer", draft);
+  await openSettings(app);
 
   const baseLight = await waitTone(app, "light");
-  await app.press("id:appearance-light-style");
-  await app.waitFor("text:纸白");
-  await app.press("text:纸白");
-  await app.waitUntil(() => app.texts("id:appearance-light-style").join("").includes("纸白"));
+  await chooseMenu(app, "appearance-light-style", "纸白");
   let paper = "";
   await app.waitUntil(() => {
     paper = surfaceColor(app);
@@ -174,10 +192,7 @@ test("per-scheme styles change real colors, keep contrast and keep the draft", a
   await choose(app, "跟随系统", "深色");
   const baseDark = await settledSurface(app);
   expectTone(baseDark, "dark");
-  await app.press("id:appearance-dark-style");
-  await app.waitFor("text:石青");
-  await app.press("text:石青");
-  await app.waitUntil(() => app.texts("id:appearance-dark-style").join("").includes("石青"));
+  await chooseMenu(app, "appearance-dark-style", "石青");
   let slate = "";
   await app.waitUntil(() => {
     slate = surfaceColor(app);

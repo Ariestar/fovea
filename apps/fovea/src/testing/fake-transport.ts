@@ -43,6 +43,115 @@ interface ActivePrompt {
   permissionRequestId?: string;
 }
 
+type FixtureStatus =
+  | "waitingMachine"
+  | "needsHuman"
+  | "ready"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+interface FixtureInstruction {
+  id: string;
+  homeId: string;
+  title: string;
+  description: string | null;
+  requiredCapability: string | null;
+  status: FixtureStatus;
+  waitingOn: "human" | "machine" | null;
+  reason: string | null;
+  detail: string | null;
+  neededCapability: string | null;
+  availableActions: string[];
+  maxAttempts: number;
+  attempts: number;
+  attemptsRemaining: number;
+  dependencies: { kind: "condition"; key: string }[];
+  dependencyStates: {
+    kind: "condition";
+    key: string;
+    status: "pending" | "satisfied" | "failed";
+    detail: string | null;
+  }[];
+  acceptanceCriteria: { id: string; description: string }[];
+  acceptanceState: "none" | "passed" | "failed" | "stale";
+  specVersion: number;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+  cancelledAt: number | null;
+}
+
+interface FixtureMerge {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  summary: string;
+  messageIds: string[];
+  createdAt: string;
+}
+
+function makeInstruction(
+  input: Partial<FixtureInstruction> & { id: string; title: string; status: FixtureStatus },
+): FixtureInstruction {
+  const maxAttempts = input.maxAttempts ?? 1;
+  const attempts = input.attempts ?? 0;
+  const defaultActions =
+    input.status === "waitingMachine" || input.status === "needsHuman" || input.status === "ready"
+      ? ["update", "cancel"]
+      : input.status === "running"
+        ? ["cancel"]
+        : [];
+  const defaultWaiting =
+    input.status === "needsHuman"
+      ? "human"
+      : input.status === "waitingMachine" || input.status === "ready" || input.status === "running"
+        ? "machine"
+        : null;
+  return {
+    id: input.id,
+    homeId: input.homeId ?? "home_studio",
+    title: input.title,
+    description: input.description ?? null,
+    requiredCapability: input.requiredCapability ?? null,
+    status: input.status,
+    waitingOn: input.waitingOn ?? defaultWaiting,
+    reason: input.reason ?? null,
+    detail: input.detail ?? null,
+    neededCapability: input.neededCapability ?? null,
+    availableActions: input.availableActions ?? defaultActions,
+    maxAttempts,
+    attempts,
+    attemptsRemaining: input.attemptsRemaining ?? Math.max(0, maxAttempts - attempts),
+    dependencies: input.dependencies ?? [],
+    dependencyStates: input.dependencyStates ?? [],
+    acceptanceCriteria: input.acceptanceCriteria ?? [],
+    acceptanceState: input.acceptanceState ?? "none",
+    specVersion: input.specVersion ?? 1,
+    lastError: input.lastError ?? null,
+    createdAt: input.createdAt ?? 1,
+    updatedAt: input.updatedAt ?? input.createdAt ?? 1,
+    completedAt: input.completedAt ?? null,
+    cancelledAt: input.cancelledAt ?? null,
+  };
+}
+
+function cloneInstruction(item: FixtureInstruction): FixtureInstruction {
+  return {
+    ...item,
+    availableActions: [...item.availableActions],
+    dependencies: item.dependencies.map((dep) => ({ ...dep })),
+    dependencyStates: item.dependencyStates.map((dep) => ({ ...dep })),
+    acceptanceCriteria: item.acceptanceCriteria.map((criterion) => ({ ...criterion })),
+  };
+}
+
+function cloneMerge(item: FixtureMerge): FixtureMerge {
+  return { ...item, messageIds: [...item.messageIds] };
+}
+
 /**
  * An in-process stand-in for `src/bridge.ts`, for `nsh test` only. It keeps
  * the same frames and semantics as fovead (snake_case lines, prompt events,
@@ -55,6 +164,8 @@ export class FakeTransport implements TransportLike {
   private readonly lines: FixtureLine[];
   private readonly messages = new Map<string, FixtureMessage[]>();
   private readonly active = new Map<string, ActivePrompt>();
+  private readonly instructions = new Map<string, FixtureInstruction[]>();
+  private readonly mergesByHome = new Map<string, FixtureMerge[]>();
   private counter = 0;
   private closed = false;
 
@@ -120,6 +231,54 @@ export class FakeTransport implements TransportLike {
     this.messages.set("line_second", [
       { id: "msg_s1", role: "user", text: "换一个 Home，思路也换一个房间。" },
     ]);
+    this.instructions.set("home_studio", [
+      makeInstruction({
+        id: "instr_docs",
+        title: "PR 合并后更新发布文档",
+        description: "用最终摘要更新文档，等链接检查通过才算完成。",
+        requiredCapability: "doc.update",
+        status: "needsHuman",
+        reason: "permissionRequired",
+        detail: "capability 'doc.update' has not been granted",
+        neededCapability: "doc.update",
+        maxAttempts: 3,
+        dependencies: [{ kind: "condition", key: "pr-42" }],
+        dependencyStates: [{ kind: "condition", key: "pr-42", status: "satisfied", detail: null }],
+        acceptanceCriteria: [
+          { id: "build", description: "docs build passes" },
+          { id: "links", description: "All links resolve" },
+        ],
+        createdAt: 1,
+        updatedAt: 3,
+      }),
+      makeInstruction({
+        id: "instr_watch",
+        title: "等三份分支结论齐全",
+        status: "waitingMachine",
+        reason: "conditionsPending",
+        detail: "waiting for condition 'pr-88'",
+        maxAttempts: 2,
+        dependencies: [{ kind: "condition", key: "pr-88" }],
+        dependencyStates: [{ kind: "condition", key: "pr-88", status: "pending", detail: null }],
+        acceptanceCriteria: [{ id: "summary", description: "三条分支的结论都在摘要里" }],
+        createdAt: 2,
+        updatedAt: 2,
+      }),
+      makeInstruction({
+        id: "instr_archive",
+        title: "归档注意力原型决策",
+        status: "completed",
+        attempts: 1,
+        acceptanceCriteria: [{ id: "decision", description: "决策已归档" }],
+        acceptanceState: "passed",
+        createdAt: 1,
+        updatedAt: 1,
+        completedAt: 1,
+      }),
+    ]);
+    this.instructions.set("home_second", []);
+    this.mergesByHome.set("home_studio", []);
+    this.mergesByHome.set("home_second", []);
   }
 
   send(request: OutboundRequest): void {
@@ -166,6 +325,24 @@ export class FakeTransport implements TransportLike {
 
   private line(id: string): FixtureLine | undefined {
     return this.lines.find((item) => item.id === id);
+  }
+
+  private requireHome(homeId: string): void {
+    if (!homeId || !this.homes.some((home) => home.id === homeId)) {
+      throw new Error("home not found");
+    }
+  }
+
+  private rejectUnknownFields(
+    params: Record<string, unknown>,
+    allowed: readonly string[],
+    method: string,
+  ): void {
+    for (const key of Object.keys(params)) {
+      if (!allowed.includes(key)) {
+        throw new Error(`invalid params for ${method}: unknown field '${key}'`);
+      }
+    }
   }
 
   private handleRpc(request: RpcRequest): void {
@@ -244,6 +421,250 @@ export class FakeTransport implements TransportLike {
         const message: FixtureMessage = { id: this.id("msg"), role: "user", text };
         this.append(conversationId, message);
         return { ...message };
+      }
+      case "attention.list": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId"], "attention.list");
+        const all = this.instructions.get(homeId) ?? [];
+        const rank = (reason: string | null) =>
+          reason === "dependencyFailed" ? 0 : reason === "permissionRequired" ? 1 : 2;
+        const needsHuman = all
+          .filter((item) => item.status === "needsHuman")
+          .sort((left, right) => rank(left.reason) - rank(right.reason) || left.createdAt - right.createdAt);
+        const machine = all.filter(
+          (item) =>
+            item.status === "waitingMachine" || item.status === "ready" || item.status === "running",
+        );
+        const settled = all
+          .filter(
+            (item) =>
+              item.status === "completed" || item.status === "failed" || item.status === "cancelled",
+          )
+          .sort((left, right) => right.updatedAt - left.updatedAt);
+        return {
+          homeId,
+          needsHuman: needsHuman.map(cloneInstruction),
+          machine: machine.map(cloneInstruction),
+          settled: settled.map(cloneInstruction),
+          counts: {
+            needsHuman: needsHuman.length,
+            machine: machine.length,
+            settled: settled.length,
+          },
+        };
+      }
+      case "instructions.create": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          [
+            "homeId",
+            "title",
+            "description",
+            "requiredCapability",
+            "maxAttempts",
+            "dependencies",
+            "dataRefs",
+            "acceptanceCriteria",
+          ],
+          "instructions.create",
+        );
+        const title = typeof params.title === "string" ? params.title.trim() : "";
+        if (!title) throw new Error("title must not be empty");
+        const criteriaRaw = Array.isArray(params.acceptanceCriteria) ? params.acceptanceCriteria : [];
+        if (criteriaRaw.length === 0) {
+          throw new Error("acceptanceCriteria must contain at least one criterion");
+        }
+        const criteria: { id: string; description: string }[] = [];
+        const seenCriteria = new Set<string>();
+        for (const item of criteriaRaw) {
+          if (!item || typeof item !== "object") throw new Error("invalid acceptanceCriteria");
+          const raw = item as Record<string, unknown>;
+          const id = typeof raw.id === "string" ? raw.id.trim() : "";
+          const description = typeof raw.description === "string" ? raw.description.trim() : "";
+          if (!id || !description) throw new Error("acceptanceCriteria needs id and description");
+          if (seenCriteria.has(id)) throw new Error(`duplicate acceptance criterion id '${id}'`);
+          seenCriteria.add(id);
+          criteria.push({ id, description });
+        }
+        let maxAttempts = 1;
+        if (params.maxAttempts !== undefined) {
+          if (
+            typeof params.maxAttempts !== "number" ||
+            !Number.isInteger(params.maxAttempts) ||
+            params.maxAttempts < 1
+          ) {
+            throw new Error("maxAttempts must be >= 1");
+          }
+          maxAttempts = params.maxAttempts;
+        }
+        const dependencies: { kind: "condition"; key: string }[] = [];
+        const depsRaw = Array.isArray(params.dependencies) ? params.dependencies : [];
+        for (const dep of depsRaw) {
+          if (!dep || typeof dep !== "object") throw new Error("invalid dependencies");
+          const raw = dep as Record<string, unknown>;
+          if (raw.kind !== "condition" || typeof raw.key !== "string" || !raw.key.trim()) {
+            throw new Error("only condition dependencies are supported");
+          }
+          dependencies.push({ kind: "condition", key: raw.key.trim() });
+        }
+        const requiredCapability =
+          typeof params.requiredCapability === "string" && params.requiredCapability.trim()
+            ? params.requiredCapability.trim()
+            : null;
+        const description =
+          typeof params.description === "string" && params.description.trim()
+            ? params.description.trim()
+            : null;
+        const now = Date.now();
+        const status: FixtureStatus =
+          dependencies.length > 0 ? "waitingMachine" : requiredCapability ? "needsHuman" : "ready";
+        const dependencyStates = dependencies.map((dep) => ({
+          kind: "condition" as const,
+          key: dep.key,
+          status: "pending" as const,
+          detail: null,
+        }));
+        const instruction = makeInstruction({
+          id: this.id("instr"),
+          homeId,
+          title,
+          description,
+          requiredCapability,
+          status,
+          reason:
+            status === "waitingMachine"
+              ? "conditionsPending"
+              : status === "needsHuman"
+                ? "permissionRequired"
+                : null,
+          detail:
+            status === "waitingMachine"
+              ? `waiting for ${dependencies.map((dep) => `condition '${dep.key}'`).join("; ")}`
+              : status === "needsHuman" && requiredCapability
+                ? `capability '${requiredCapability}' has not been granted`
+                : null,
+          neededCapability: status === "needsHuman" ? requiredCapability : null,
+          maxAttempts,
+          attempts: 0,
+          attemptsRemaining: maxAttempts,
+          dependencies,
+          dependencyStates,
+          acceptanceCriteria: criteria,
+          acceptanceState: "none",
+          specVersion: 1,
+          createdAt: now,
+          updatedAt: now,
+        });
+        const list = this.instructions.get(homeId) ?? [];
+        list.push(instruction);
+        this.instructions.set(homeId, list);
+        return { instruction: cloneInstruction(instruction) };
+      }
+      case "instructions.get": {
+        this.requireHome(homeId);
+        const instructionId = String(params.instructionId ?? "");
+        const found = (this.instructions.get(homeId) ?? []).find((item) => item.id === instructionId);
+        if (!found) throw new Error(`instruction '${instructionId}' not found`);
+        return { instruction: cloneInstruction(found) };
+      }
+      case "instructions.list": {
+        this.requireHome(homeId);
+        let list = (this.instructions.get(homeId) ?? []).slice();
+        if (typeof params.status === "string") {
+          list = list.filter((item) => item.status === params.status);
+        }
+        if (typeof params.limit === "number" && params.limit >= 0) {
+          list = list.slice(0, Math.floor(params.limit));
+        }
+        return { instructions: list.map(cloneInstruction) };
+      }
+      case "instructions.cancel": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "instructionId", "reason"], "instructions.cancel");
+        const instructionId = String(params.instructionId ?? "");
+        const found = (this.instructions.get(homeId) ?? []).find(
+          (item) => item.id === instructionId,
+        );
+        if (!found) throw new Error(`instruction '${instructionId}' not found`);
+        if (found.status === "completed" || found.status === "failed") {
+          throw new Error(`cannot cancel ${found.status} instruction '${instructionId}'`);
+        }
+        if (found.status !== "cancelled") {
+          const reason =
+            typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : null;
+          const now = Date.now();
+          found.status = "cancelled";
+          found.waitingOn = null;
+          found.reason = "cancelled";
+          found.detail = reason;
+          found.neededCapability = null;
+          found.availableActions = [];
+          found.cancelledAt = now;
+          found.updatedAt = now;
+        }
+        return { instruction: cloneInstruction(found) };
+      }
+      case "conversations.merge": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "sourceId", "targetId", "summary", "messageIds"],
+          "conversations.merge",
+        );
+        const sourceId = typeof params.sourceId === "string" ? params.sourceId : "";
+        const targetId = typeof params.targetId === "string" ? params.targetId : "";
+        const summary = typeof params.summary === "string" ? params.summary.trim() : "";
+        if (!summary) throw new Error("summary must not be empty");
+        const source = this.line(sourceId);
+        const target = this.line(targetId);
+        if (!source || this.homeOfLine(sourceId) !== homeId) {
+          throw new Error("source conversation not found");
+        }
+        if (!target || this.homeOfLine(targetId) !== homeId) {
+          throw new Error("target conversation not found");
+        }
+        if (sourceId === targetId) throw new Error("source and target line must differ");
+        let messageIds: string[] = [];
+        if (params.messageIds !== undefined) {
+          if (
+            !Array.isArray(params.messageIds) ||
+            params.messageIds.some((id) => typeof id !== "string")
+          ) {
+            throw new Error("messageIds must be strings");
+          }
+          messageIds = params.messageIds.slice() as string[];
+          const sourceMessages = this.messages.get(sourceId) ?? [];
+          for (const id of messageIds) {
+            if (!sourceMessages.some((message) => message.id === id)) {
+              throw new Error(`message ${id} is not on the source conversation`);
+            }
+          }
+        }
+        const merge: FixtureMerge = {
+          id: this.id("merge"),
+          sourceId,
+          targetId,
+          summary,
+          messageIds,
+          createdAt: new Date().toISOString(),
+        };
+        const list = this.mergesByHome.get(homeId) ?? [];
+        list.push(merge);
+        this.mergesByHome.set(homeId, list);
+        return { merge: cloneMerge(merge) };
+      }
+      case "conversations.merges": {
+        this.requireHome(homeId);
+        const conversationId =
+          typeof params.conversationId === "string" ? params.conversationId : null;
+        const list = (this.mergesByHome.get(homeId) ?? [])
+          .filter(
+            (merge) =>
+              !conversationId || merge.targetId === conversationId || merge.sourceId === conversationId,
+          )
+          .map(cloneMerge);
+        return { merges: list };
       }
       default:
         throw new Error(`unknown method: ${method}`);

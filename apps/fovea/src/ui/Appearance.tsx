@@ -1,75 +1,100 @@
 import { Text, View } from "nsh";
-import type { JSX } from "nsh";
-import { Button, Select } from "nsh/base";
-import { Glyph } from "./atoms";
+import { MenuButton } from "nsh/base";
+import { Glyph, Press } from "./atoms";
 import type { FoveaStore } from "../store";
 import { modes, stylesFor } from "../theme";
 import { transitionStyle } from "./motion";
 
-/** One native nsh/base Button trigger shared by every appearance Select. */
-function SelectTrigger(props: {
-  testID?: string;
+interface Choice {
   value: string;
-  items: { value: string; title?: string }[];
-}): JSX.Element {
-  const title = () => props.items.find((item) => item.value === props.value)?.title ?? "";
+  title: string;
+}
+
+/**
+ * One appearance choice backed by the operating system's own menu. The trigger
+ * is ordinary app chrome; the list, keyboard handling, check marks and placement
+ * belong to the platform.
+ */
+function SettingChoice(props: {
+  testID?: string;
+  label: string;
+  value: string;
+  items: Choice[];
+  onChange: (value: string) => void;
+}) {
+  const current = () =>
+    props.items.find((item) => item.value === props.value)?.title ?? props.value;
   return (
-    <Button
-      testID={props.testID}
-      class="w-full h-full flex-row items-center justify-between gap-2 px-2 rounded-(--radius-control) bg-surface border border-rule-soft hover:bg-hover active:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
-      style={transitionStyle("background-color, border-color, color", "normal")}
-    >
-      <Text class="text-(--size-label) text-ink flex-1" style={{ numberOfLines: 1 }}>
-        {title()}
-      </Text>
-      <Glyph mark="▾" class="text-subtle" />
-    </Button>
+    <View class="flex-row items-center justify-between gap-3">
+      <Text class="text-(--size-label) text-muted-foreground">{props.label}</Text>
+      <MenuButton
+        testID={props.testID}
+        accessibilityLabel={props.label}
+        items={props.items.map((item) => ({
+          id: item.value,
+          label: item.title,
+          checked: item.value === props.value,
+        }))}
+        onSelect={({ id }) => {
+          if (props.items.some((item) => item.value === id)) props.onChange(id);
+        }}
+        class="w-[160px] h-[36px] flex-row items-center justify-between gap-2 rounded-(--radius-control) border border-rule-soft bg-surface px-3 hover:bg-hover active:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
+        style={transitionStyle("background-color, border-color, color", "fast")}
+      >
+        <Text
+          class="flex-1 min-w-0 text-(--size-label) text-ink"
+          style={{ numberOfLines: 1 }}
+        >
+          {current()}
+        </Text>
+        <Glyph mark="▾" />
+      </MenuButton>
+    </View>
   );
 }
 
-export function Appearance(props: { store: FoveaStore }) {
+/** The Settings panel's appearance section. Rendered inside the anchored popover. */
+export function Appearance(props: { store: FoveaStore; onClose?: () => void }) {
   const store = props.store;
   return (
-    <View class="gap-(--space-row) px-2">
-      <View class="flex-row items-center justify-between">
-        <Text class="text-(--size-label) text-muted-foreground">外观</Text>
-        <Select
-          accessibilityLabel="外观"
-          testID="appearance-mode"
-          items={modes}
-          value={store.theme()}
-          onChange={({ value }) => {
-            if (value === "system" || value === "light" || value === "dark") store.setTheme(value);
-          }}
-          trigger={<SelectTrigger testID="appearance-value" value={store.theme()} items={modes} />}
-          class="min-w-[110px] h-[34px] rounded-(--radius-control) bg-surface"
-          style={transitionStyle("background-color, border-color, color", "normal")}
-        />
+    <View testID="settings-panel" class="flex-col gap-[14px]">
+      <View class="flex-row items-center gap-[8px]">
+        <Glyph mark="⚙" />
+        <Text class="flex-1 text-(--size-title) font-semibold text-ink">设置</Text>
+        <Press
+          testID="settings-close"
+          onPress={props.onClose}
+          label="关闭设置"
+          class="w-[28px] h-[28px]"
+        >
+          <Glyph mark="×" />
+        </Press>
       </View>
-      <Each of={stylesFor} key={(entry) => entry.scheme}>
-        {(entry) => (
-          <View class="flex-row items-center justify-between">
-            <Text class="text-(--size-label) text-muted-foreground">{entry().scheme === "light" ? "浅色风格" : "深色风格"}</Text>
-            <Select
-              accessibilityLabel={entry().scheme === "light" ? "浅色风格" : "深色风格"}
+
+      <View class="flex-col gap-[10px]">
+        <SettingChoice
+          testID="appearance-mode"
+          label="外观"
+          value={store.theme()}
+          items={modes}
+          onChange={(value) => {
+            if (value === "system" || value === "light" || value === "dark") {
+              store.setTheme(value);
+            }
+          }}
+        />
+        <Each of={stylesFor} key={(entry) => entry.scheme}>
+          {(entry) => (
+            <SettingChoice
               testID={`appearance-${entry().scheme}-style`}
-              items={entry().items}
+              label={entry().scheme === "light" ? "浅色风格" : "深色风格"}
               value={store.styles()[entry().scheme]}
-              onChange={({ value }) => {
-                if (value) store.setStyle(entry().scheme, value);
-              }}
-              trigger={
-                <SelectTrigger
-                  value={store.styles()[entry().scheme]}
-                  items={entry().items}
-                />
-              }
-              class="min-w-[110px] h-[34px] rounded-(--radius-control) bg-surface"
-              style={transitionStyle("background-color, border-color, color", "normal")}
+              items={entry().items}
+              onChange={(value) => store.setStyle(entry().scheme, value)}
             />
-          </View>
-        )}
-      </Each>
+          )}
+        </Each>
+      </View>
     </View>
   );
 }

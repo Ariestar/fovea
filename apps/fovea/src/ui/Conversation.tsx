@@ -7,7 +7,7 @@ import type {
   MouseEvent,
   Point,
 } from "nsh";
-import { Dot, Glyph, Press } from "./atoms";
+import { Badge, Dot, Glyph, Press } from "./atoms";
 import { Composer } from "./Composer";
 import { isForkDrag, openMessageMenu } from "./ContextMenu";
 import { isReadingLayout, MessageBody } from "./MessageBody";
@@ -15,6 +15,7 @@ import { conversationKey, reentryIndex } from "../model";
 import type {
   ChatMessage,
   Conversation as ConversationInfo,
+  ConversationMerge,
   PlanEntry,
   Run,
   RunNote,
@@ -27,6 +28,7 @@ type RowDraft =
   | { kind: "message"; key: string; message: ChatMessage; index: number; dim: boolean }
   | { kind: "fork"; key: string; child: ConversationInfo; dim: boolean }
   | { kind: "divider"; key: string; count: number; dim: boolean }
+  | { kind: "merge"; key: string; merge: ConversationMerge; dim: boolean }
   | { kind: "run"; key: string; run: Run; dim: boolean }
   | { kind: "note"; key: string; note: RunNote; dim: boolean };
 type Row = RowDraft & { first: boolean; last: boolean };
@@ -38,6 +40,8 @@ export interface ConversationProps {
   compact: boolean;
   /** Opens the Park panel when the composer has no draft (supplied by Shell). */
   onOpenPark?: () => void;
+  /** Opens the Merge into parent confirmation for a child branch. */
+  onMergeParent?: () => void;
 }
 
 interface ForkGesture {
@@ -110,6 +114,9 @@ export function Conversation(props: ConversationProps) {
       push({ kind: "divider", key: `divider-${dividerAt}`, count: 0, dim: false });
     }
     pushForks(trailingForks, false);
+    for (const merge of store.mergesFor(conversationId)) {
+      push({ kind: "merge", key: `merge-${merge.id}`, merge, dim: false });
+    }
     if (run) push({ kind: "run", key: `run-${run.id}`, run, dim: false });
     for (const note of notes) {
       push({ kind: "note", key: note.id, note, dim: false });
@@ -285,7 +292,11 @@ export function Conversation(props: ConversationProps) {
             }}
             header={
               <View class="w-full self-center" style={{ maxWidth: contentMax }}>
-                <ConversationOrigin store={store} onShowEvidence={props.onShowEvidence} />
+                <ConversationOrigin
+                  store={store}
+                  onShowEvidence={props.onShowEvidence}
+                  onMergeParent={props.onMergeParent}
+                />
               </View>
             }
           >
@@ -304,7 +315,11 @@ export function Conversation(props: ConversationProps) {
         }
       >
         <View testID="blank-line" class="flex-1 w-full self-center px-5 justify-end" style={{ maxWidth: 680 }}>
-          <ConversationOrigin store={store} onShowEvidence={props.onShowEvidence} />
+          <ConversationOrigin
+            store={store}
+            onShowEvidence={props.onShowEvidence}
+            onMergeParent={props.onMergeParent}
+          />
         </View>
       </If>
 
@@ -319,7 +334,11 @@ export function Conversation(props: ConversationProps) {
   );
 }
 
-function ConversationOrigin(props: { store: FoveaStore; onShowEvidence: () => void }) {
+function ConversationOrigin(props: {
+  store: FoveaStore;
+  onShowEvidence: () => void;
+  onMergeParent?: () => void;
+}) {
   const store = props.store;
   const parent = () => store.parentOf();
   return (
@@ -340,6 +359,16 @@ function ConversationOrigin(props: { store: FoveaStore; onShowEvidence: () => vo
             </Text>
           </Press>
           <View class="flex-1" />
+          <If when={props.onMergeParent}>
+            <Press
+              onPress={() => props.onMergeParent?.()}
+              testID="merge-into-parent"
+              label="Merge into parent"
+              class="h-[28px] px-[8px] border border-rule-soft"
+            >
+              <Text class="text-(--size-caption) text-muted-foreground">Merge into parent</Text>
+            </Press>
+          </If>
           <Press onPress={props.onShowEvidence} class="h-[28px] px-[6px]">
             <Text class="text-(--size-caption) text-muted-foreground">查看来源</Text>
           </Press>
@@ -366,6 +395,7 @@ function RowCell(props: {
   const divider = () => props.row() as Extract<Row, { kind: "divider" }>;
   const message = () => props.row() as Extract<Row, { kind: "message" }>;
   const fork = () => props.row() as Extract<Row, { kind: "fork" }>;
+  const merge = () => props.row() as Extract<Row, { kind: "merge" }>;
   const run = () => props.row() as Extract<Row, { kind: "run" }>;
   const note = () => props.row() as Extract<Row, { kind: "note" }>;
   const armed = () =>
@@ -413,6 +443,9 @@ function RowCell(props: {
           </If>
           <If when={kind() === "fork"}>
             <ForkRow store={props.store} child={() => fork().child} />
+          </If>
+          <If when={kind() === "merge"}>
+            <MergeRow store={props.store} merge={() => merge().merge} />
           </If>
           <If when={kind() === "run"}>
             <RunRow
@@ -621,6 +654,44 @@ function ForkRow(props: { store: FoveaStore; child: () => ConversationInfo }) {
           {props.child().title}
         </Text>
       </Press>
+    </View>
+  );
+}
+
+function MergeRow(props: { store: FoveaStore; merge: () => ConversationMerge }) {
+  const source = () =>
+    props.store.conversations().find((item) => item.id === props.merge().sourceId) ?? null;
+  return (
+    <View
+      testID={`merge-record-${props.merge().id}`}
+      class="flex-col gap-[4px] py-[6px]"
+    >
+      <View class="flex-row items-center gap-[6px] min-w-0">
+        <Badge text="Merge" tone="ok" />
+        <Text class="text-(--size-caption) text-muted-foreground">来自</Text>
+        <Press
+          onPress={() => {
+            const item = source();
+            if (item) void props.store.selectConversation(item.id);
+          }}
+          label="打开来源分支"
+          class="h-[22px] px-[3px] min-w-0"
+        >
+          <Text class="shrink min-w-0 text-(--size-caption) text-ink" style={{ numberOfLines: 1 }}>
+            {source()?.title ?? props.merge().sourceId}
+          </Text>
+        </Press>
+        <If when={props.merge().messageIds.length > 0}>
+          <Text class="shrink text-(--size-caption) font-mono text-subtle">
+            {props.merge().messageIds.length} 条消息
+          </Text>
+        </If>
+      </View>
+      <View class="rounded-(--radius-control) border border-rule-soft bg-surface px-[10px] py-[8px]">
+        <View selectable>
+          <Text class="text-(--size-label) leading-[1.6] text-ink">{props.merge().summary}</Text>
+        </View>
+      </View>
     </View>
   );
 }

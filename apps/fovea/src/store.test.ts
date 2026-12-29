@@ -51,6 +51,23 @@ class StoreTransport implements TransportLike {
   ]);
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   private counter = 0;
+  attentionCalls = 0;
+  attentionFailure: string | null = null;
+  createFailure: string | null = null;
+  cancelFailure: string | null = null;
+  mergeFailure: string | null = null;
+  readonly instructionRequests: Record<string, unknown>[] = [];
+  readonly cancelRequests: Record<string, unknown>[] = [];
+  readonly mergeRequests: Record<string, unknown>[] = [];
+  readonly instructions: Record<string, unknown>[] = [];
+  readonly merges: {
+    id: string;
+    sourceId: string;
+    targetId: string;
+    summary: string;
+    messageIds: string[];
+    createdAt: string;
+  }[] = [];
 
   send(request: OutboundRequest): void {
     this.sent.push(request);
@@ -77,6 +94,79 @@ class StoreTransport implements TransportLike {
   }
   private reply(id: string, value: unknown): void {
     queueMicrotask(() => this.emit({ type: "result", id, value }));
+  }
+  private fail(id: string, message: string): void {
+    queueMicrotask(() => this.emit({ type: "error", id, message }));
+  }
+  private attentionSnapshot(homeId: string): unknown {
+    const all = this.instructions.filter((item) => item.homeId === homeId);
+    const rank = (reason: unknown) =>
+      reason === "dependencyFailed" ? 0 : reason === "permissionRequired" ? 1 : 2;
+    const needsHuman = all
+      .filter((item) => item.status === "needsHuman")
+      .sort((left, right) => rank(left.reason) - rank(right.reason));
+    const machine = all.filter(
+      (item) =>
+        item.status === "waitingMachine" || item.status === "ready" || item.status === "running",
+    );
+    const settled = all.filter(
+      (item) =>
+        item.status === "completed" || item.status === "failed" || item.status === "cancelled",
+    );
+    return {
+      homeId,
+      needsHuman,
+      machine,
+      settled,
+      counts: { needsHuman: needsHuman.length, machine: machine.length, settled: settled.length },
+    };
+  }
+  private buildInstruction(params: Record<string, unknown>, now: number): Record<string, unknown> {
+    const dependencies = Array.isArray(params.dependencies)
+      ? (params.dependencies as { kind: string; key?: string }[])
+      : [];
+    const capability = typeof params.requiredCapability === "string" ? params.requiredCapability : null;
+    const maxAttempts = typeof params.maxAttempts === "number" ? params.maxAttempts : 1;
+    const status = dependencies.length > 0 ? "waitingMachine" : capability ? "needsHuman" : "ready";
+    return {
+      id: `instr-${this.instructions.length + 1}`,
+      homeId: "h1",
+      title: String(params.title ?? ""),
+      description: typeof params.description === "string" ? params.description : null,
+      requiredCapability: capability,
+      status,
+      waitingOn: status === "needsHuman" ? "human" : "machine",
+      reason:
+        status === "waitingMachine"
+          ? "conditionsPending"
+          : status === "needsHuman"
+            ? "permissionRequired"
+            : null,
+      detail:
+        status === "needsHuman" && capability
+          ? `capability '${capability}' has not been granted`
+          : null,
+      neededCapability: status === "needsHuman" ? capability : null,
+      availableActions: ["update", "cancel"],
+      maxAttempts,
+      attempts: 0,
+      attemptsRemaining: maxAttempts,
+      dependencies,
+      dependencyStates: dependencies.map((dep) => ({
+        kind: "condition",
+        key: dep.key ?? "",
+        status: "pending",
+        detail: null,
+      })),
+      acceptanceCriteria: params.acceptanceCriteria,
+      acceptanceState: "none",
+      specVersion: 1,
+      lastError: null,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+      cancelledAt: null,
+    };
   }
   private handleRpc(request: RpcRequest): void {
     const params = request.params;
@@ -117,6 +207,86 @@ class StoreTransport implements TransportLike {
       case "messages.list": {
         const conversationId = String(params.conversationId ?? "");
         this.reply(request.id, (this.messages.get(conversationId) ?? []).map((m) => ({ ...m })));
+        return;
+      }
+      case "attention.list":
+        this.attentionCalls += 1;
+        if (this.attentionFailure) {
+          this.fail(request.id, this.attentionFailure);
+          return;
+        }
+        this.reply(request.id, this.attentionSnapshot(homeId));
+        return;
+      case "instructions.create": {
+        this.instructionRequests.push({ ...params });
+        if (this.createFailure) {
+          this.fail(request.id, this.createFailure);
+          return;
+        }
+        const instruction = this.buildInstruction(params, 100 + this.instructions.length);
+        this.instructions.push(instruction);
+        this.reply(request.id, { instruction: { ...instruction } });
+        return;
+      }
+      case "instructions.cancel": {
+        this.cancelRequests.push({ ...params });
+        if (this.cancelFailure) {
+          this.fail(request.id, this.cancelFailure);
+          return;
+        }
+        const instructionId = String(params.instructionId ?? "");
+        const found = this.instructions.find((item) => item.id === instructionId);
+        if (!found) {
+          this.fail(request.id, `instruction '${instructionId}' not found`);
+          return;
+        }
+        if (found.status === "completed" || found.status === "failed") {
+          this.fail(request.id, `cannot cancel ${String(found.status)} instruction '${instructionId}'`);
+          return;
+        }
+        found.status = "cancelled";
+        found.waitingOn = null;
+        found.reason = "cancelled";
+        found.detail = typeof params.reason === "string" ? params.reason : null;
+        found.neededCapability = null;
+        found.availableActions = [];
+        found.cancelledAt = 200;
+        found.updatedAt = 200;
+        this.reply(request.id, { instruction: { ...found } });
+        return;
+      }
+      case "conversations.merge": {
+        this.mergeRequests.push({ ...params });
+        if (this.mergeFailure) {
+          this.fail(request.id, this.mergeFailure);
+          return;
+        }
+        const merge = {
+          id: `merge-${this.merges.length + 1}`,
+          sourceId: String(params.sourceId ?? ""),
+          targetId: String(params.targetId ?? ""),
+          summary: String(params.summary ?? ""),
+          messageIds: Array.isArray(params.messageIds)
+            ? params.messageIds.filter((id): id is string => typeof id === "string")
+            : [],
+          createdAt: "2026-12-03T09:00:00Z",
+        };
+        this.merges.push(merge);
+        this.reply(request.id, { merge: { ...merge, messageIds: merge.messageIds.slice() } });
+        return;
+      }
+      case "conversations.merges": {
+        const conversationId = typeof params.conversationId === "string" ? params.conversationId : null;
+        this.reply(request.id, {
+          merges: this.merges
+            .filter(
+              (merge) =>
+                !conversationId ||
+                merge.targetId === conversationId ||
+                merge.sourceId === conversationId,
+            )
+            .map((merge) => ({ ...merge, messageIds: merge.messageIds.slice() })),
+        });
         return;
       }
       case "conversations.create": {
@@ -402,4 +572,213 @@ test("permission null answers as cancelled and disconnect clears active state", 
   expect(store.currentRun()).toBe(null);
   expect(store.runs()).toEqual({});
   expect(store.decidePermission("req_null", "allow_once")).toBe(false);
+});
+
+function wireInstruction(
+  id: string,
+  status: string,
+  reason: string | null,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id,
+    homeId: "h1",
+    title: `指令 ${id}`,
+    description: null,
+    requiredCapability: null,
+    status,
+    waitingOn: status === "needsHuman" ? "human" : "machine",
+    reason,
+    detail: null,
+    neededCapability: null,
+    availableActions: ["update", "cancel"],
+    maxAttempts: 2,
+    attempts: 0,
+    attemptsRemaining: 2,
+    dependencies: [],
+    dependencyStates: [],
+    acceptanceCriteria: [{ id: "build", description: "build passes" }],
+    acceptanceState: "none",
+    specVersion: 1,
+    lastError: null,
+    createdAt: 10,
+    updatedAt: 10,
+    completedAt: null,
+    cancelledAt: null,
+    ...extra,
+  };
+}
+
+async function settle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+test("loads real attention on Home connect, fails quietly, and explicitly refreshes", async () => {
+  const transport = new StoreTransport();
+  transport.instructions.push(
+    wireInstruction("i-perm", "needsHuman", "permissionRequired", {
+      neededCapability: "doc.update",
+      title: "缺少权限的指令",
+    }),
+    wireInstruction("i-wait", "waitingMachine", "conditionsPending", { title: "等待条件的指令" }),
+    wireInstruction("i-done", "completed", null, {
+      title: "收尾的指令",
+      availableActions: [],
+    }),
+  );
+  transport.attentionFailure = "attention backend down";
+  const store = new FoveaStore({ connect: () => transport, prefs: defaultPrefs(), persist: () => {} });
+  const ok = await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64));
+  expect(ok).toBe(true);
+  // A failed attention read never breaks connecting or spams a notice.
+  expect(store.connection()).toBe("online");
+  expect(store.attention()).toBe(null);
+  expect(store.attentionError() ?? "").toContain("attention backend down");
+  expect(store.notice()).toBe(null);
+
+  transport.attentionFailure = null;
+  expect(await store.refreshAttention()).toBe(true);
+  const snapshot = store.attention();
+  expect(snapshot?.counts).toEqual({ needsHuman: 1, machine: 1, settled: 1 });
+  expect(snapshot?.needsHuman[0].id).toBe("i-perm");
+  expect(snapshot?.machine[0].id).toBe("i-wait");
+  expect(snapshot?.settled[0].id).toBe("i-done");
+  expect(store.attentionError()).toBe(null);
+  expect(store.findInstruction("i-perm")?.neededCapability).toBe("doc.update");
+});
+
+test("directives are created and cancelled through RPC with attention refresh", async () => {
+  const { store, transport } = await connected();
+  expect(store.attention()?.counts).toEqual({ needsHuman: 0, machine: 0, settled: 0 });
+
+  const created = await store.createInstruction({
+    title: "PR 合并后更新文档",
+    conditionKey: "pr-42",
+    requiredCapability: "doc.update",
+    acceptanceCriteria: [
+      { id: "criterion-1", description: "docs build passes" },
+      { id: "criterion-2", description: "links resolve" },
+    ],
+    maxAttempts: 3,
+  });
+  expect(created.error).toBe(null);
+  const view = created.instruction;
+  expect(view?.id).toBe("instr-1");
+  expect(view?.status).toBe("waitingMachine");
+  expect(view?.maxAttempts).toBe(3);
+  expect(view?.acceptanceCriteria.length).toBe(2);
+  expect(transport.instructionRequests.length).toBe(1);
+  expect(transport.instructionRequests[0]).toMatchObject({
+    homeId: "h1",
+    title: "PR 合并后更新文档",
+    requiredCapability: "doc.update",
+    maxAttempts: 3,
+    dependencies: [{ kind: "condition", key: "pr-42" }],
+    acceptanceCriteria: [
+      { id: "criterion-1", description: "docs build passes" },
+      { id: "criterion-2", description: "links resolve" },
+    ],
+  });
+  // No protected fields are smuggled into the create request.
+  expect("status" in transport.instructionRequests[0]).toBe(false);
+  expect("availableActions" in transport.instructionRequests[0]).toBe(false);
+  expect(transport.attentionCalls).toBe(2); // initial load + refresh after create
+  expect(store.attention()?.machine[0].id).toBe("instr-1");
+
+  // Backend failure surfaces its reason and adds nothing to the queue.
+  transport.createFailure = "invalid params: duplicate acceptance criterion id";
+  const rejected = await store.createInstruction({
+    title: "会被拒绝",
+    acceptanceCriteria: [{ id: "c1", description: "one" }],
+  });
+  expect(rejected.instruction).toBe(null);
+  expect(rejected.error).toContain("duplicate acceptance criterion id");
+  expect(store.attention()?.machine.length).toBe(1);
+
+  // Cancel uses instructions.cancel, moves the real record to settled, and refreshes.
+  transport.cancelFailure = null;
+  const cancelled = await store.cancelInstruction("instr-1");
+  expect(cancelled.error).toBe(null);
+  expect(cancelled.instruction?.status).toBe("cancelled");
+  expect(transport.cancelRequests[0]).toMatchObject({ homeId: "h1", instructionId: "instr-1" });
+  expect(store.attention()?.machine.length).toBe(0);
+  expect(store.attention()?.settled[0].id).toBe("instr-1");
+  expect(store.attention()?.settled[0].availableActions).toEqual([]);
+  expect(store.findInstruction("instr-1")?.status).toBe("cancelled");
+
+  // A failed cancel keeps the backend's reason and does not fake the transition.
+  transport.cancelFailure = "cannot cancel completed instruction 'instr-0'";
+  const failedCancel = await store.cancelInstruction("instr-1");
+  expect(failedCancel.instruction).toBe(null);
+  expect(failedCancel.error).toContain("cannot cancel completed instruction");
+});
+
+test("finishing a run refreshes attention without polling", async () => {
+  const { store, transport } = await connected();
+  const before = transport.attentionCalls;
+  expect(await store.send("触发一次完成刷新")).toBe("prompted");
+  expect(transport.attentionCalls).toBe(before);
+  const runId = store.currentRun()?.id ?? "";
+  transport.emit({ type: "delta", id: runId, text: "收到" });
+  transport.emit({ type: "done", id: runId });
+  await settle();
+  expect(transport.attentionCalls).toBe(before + 1);
+});
+
+test("merges go through conversations.merge, surface failures, and reload from conversations.merges", async () => {
+  const transport = new StoreTransport();
+  transport.lines.push({
+    id: "c3",
+    title: "子分支",
+    parent_line_id: "c1",
+    selected_message_ids: ["m2"],
+    created_at: "2026-01-03T00:00:00Z",
+  });
+  transport.messages.set("c3", [{ id: "m3", role: "assistant", text: "子分支的结论" }]);
+  const store = new FoveaStore({ connect: () => transport, prefs: defaultPrefs(), persist: () => {} });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64))).toBe(true);
+  await store.selectConversation("c3");
+  expect(store.latestAssistant()?.text).toBe("子分支的结论");
+
+  const merged = await store.mergeConversation({
+    sourceId: "c3",
+    targetId: "c1",
+    summary: "子分支的结论",
+    messageIds: ["m3"],
+  });
+  expect(merged.error).toBe(null);
+  expect(merged.merge?.id).toBe("merge-1");
+  expect(transport.mergeRequests[0]).toMatchObject({
+    homeId: "h1",
+    sourceId: "c3",
+    targetId: "c1",
+    summary: "子分支的结论",
+    messageIds: ["m3"],
+  });
+  await settle();
+  expect(store.mergesFor("c1").map((item) => item.id)).toEqual(["merge-1"]);
+  expect(store.mergesFor("c3").length).toBe(0);
+
+  // A rejected merge shows the backend reason and leaves no record behind.
+  transport.mergeFailure = "merge target must be the parent conversation";
+  const rejected = await store.mergeConversation({
+    sourceId: "c3",
+    targetId: "c2",
+    summary: "不应成功",
+  });
+  expect(rejected.merge).toBe(null);
+  expect(rejected.error).toContain("merge target must be the parent conversation");
+  await settle();
+  expect(store.mergesFor("c1").length).toBe(1);
+  expect(store.mergesFor("c2").length).toBe(0);
+
+  // Switching away and back reloads the persisted merge from conversations.merges.
+  transport.mergeFailure = null;
+  await store.selectConversation("c1");
+  await settle();
+  await store.selectConversation("c3");
+  await settle();
+  await store.selectConversation("c1");
+  await settle();
+  expect(store.mergesFor("c1").map((item) => item.summary)).toEqual(["子分支的结论"]);
 });

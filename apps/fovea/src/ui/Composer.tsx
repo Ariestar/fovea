@@ -1,7 +1,8 @@
-import { signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import type { InputRef } from "nsh";
-import { Dialog, Input } from "nsh/base";
+import { Input, Popover } from "nsh/base";
 import { Badge, Dot, Glyph, Press } from "./atoms";
+import { transitionStyle } from "./motion";
 import type { AgentInfo, PermissionPrompt } from "../model";
 import type { FoveaStore } from "../store";
 export interface ComposerProps {
@@ -67,12 +68,12 @@ function agentLabel(store: FoveaStore): string {
   return agent ? agent.name : "未配置 Agent";
 }
 function agentSecondary(agent: AgentInfo): string {
-  const parts: string[] = [];
-  if (agent.model) parts.push(agent.model);
-  if (agent.permissionMode === "ask") parts.push("询问权限");
-  else if (agent.permissionMode === "full_access") parts.push("完全访问");
-  else parts.push("权限未声明");
-  return parts.join(" · ");
+  return agent.model ?? "ACP";
+}
+function agentPermissionLabel(agent: AgentInfo): string {
+  if (agent.permissionMode === "full_access") return "完全访问";
+  if (agent.permissionMode === "ask") return "Ask";
+  return "权限未声明";
 }
 function homeProjectLabel(store: FoveaStore): string {
   const home = store.home();
@@ -199,29 +200,121 @@ export function Composer(props: ComposerProps) {
           <PermissionBadge store={store} />
           <View class="flex-1 min-w-0" />
           <If when={online()}>
-            <Press
-              onPress={() => agentOpen.set(true)}
-              label="选择 Agent（Agent scope）"
-              testID="agent-chip"
-              class="h-[30px] px-[8px] bg-surface min-w-0 max-w-[46%]"
-            >
-              <Glyph mark="◇" />
-              <Text
-                class="ml-[5px] shrink min-w-0 text-(--size-label) text-muted-foreground"
-                style={{ numberOfLines: 1 }}
-              >
-                {agentLabel(store)}
-              </Text>
-              <If when={store.agent()?.model}>
-                <Text
-                  class="ml-[5px] shrink text-(--size-caption) font-mono text-subtle"
-                  style={{ numberOfLines: 1 }}
+            <Popover
+              open={agentOpen()}
+              onOpenChange={(event) => agentOpen.set(event.open)}
+              placement="top"
+              align="start"
+              offset={8}
+              popupClass="w-[340px] rounded-(--radius-panel) border border-rule bg-popover p-[8px]"
+              popupStyle={transitionStyle("opacity, transform", "fast", "enter")}
+              popupStartingStyle={{ opacity: 0, transform: "translateY(8px) scale(0.97)" }}
+              popupEndingStyle={{ opacity: 0, transform: "translateY(4px) scale(0.98)" }}
+              trigger={
+                <Press
+                  label="选择 Agent（Agent scope）"
+                  testID="agent-chip"
+                  expanded={agentOpen()}
+                  class="h-[30px] px-[8px] bg-surface min-w-0 max-w-[46%]"
+                  style={transitionStyle("background-color, opacity", "fast")}
                 >
-                  {store.agent()?.model ?? ""}
-                </Text>
-              </If>
-              <Text class="ml-[4px] text-(--size-caption) text-subtle">▾</Text>
-            </Press>
+                  <Glyph mark="◇" />
+                  <Text
+                    class="ml-[5px] shrink min-w-0 text-(--size-label) text-muted-foreground"
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {agentLabel(store)}
+                  </Text>
+                  <If when={store.agent()?.model}>
+                    <Text
+                      class="ml-[5px] shrink text-(--size-caption) font-mono text-subtle"
+                      style={{ numberOfLines: 1 }}
+                    >
+                      {store.agent()?.model ?? ""}
+                    </Text>
+                  </If>
+                  <Glyph mark="▾" class="ml-[4px]" />
+                </Press>
+              }
+            >
+              <View class="flex-col gap-[2px]">
+                <View class="flex-row items-center gap-[8px] px-[6px] pt-[2px] pb-[7px]">
+                  <Glyph mark="◇" />
+                  <Text class="flex-1 text-(--size-title) font-semibold text-ink">Agent scope</Text>
+                  <Text class="text-(--size-caption) font-mono text-subtle">
+                    {store.agents().length}
+                  </Text>
+                  <Press
+                    onPress={() => agentOpen.set(false)}
+                    label="关闭 Agent scope"
+                    class="w-[26px] h-[26px]"
+                  >
+                    <Glyph mark="×" />
+                  </Press>
+                </View>
+                <Scroll class="max-h-[320px]" contentClass="flex-col gap-[3px]">
+                  <Each of={store.agents()} key={(agent) => agent.id}>
+                    {(agent) => (
+                      <Press
+                        testID={`agent-option-${agent().id}`}
+                        label={`选择 ${agent().name}`}
+                        onPress={() => {
+                          store.selectAgent(agent().id);
+                          agentOpen.set(false);
+                        }}
+                        class={`w-full min-h-[56px] px-[8px] py-[8px] justify-start gap-[9px] rounded-(--radius-control) border ${
+                          store.selectedAgentId() === agent().id
+                            ? "border-ring bg-surface"
+                            : "border-transparent"
+                        }`}
+                        style={transitionStyle("background-color, border-color, opacity", "fast")}
+                      >
+                        <View
+                          class={`w-[30px] h-[30px] shrink-0 items-center justify-center rounded-(--radius-control) border ${
+                            store.selectedAgentId() === agent().id
+                              ? "border-rule-soft bg-card"
+                              : "border-transparent bg-surface"
+                          }`}
+                        >
+                          <Glyph mark="✧" />
+                        </View>
+                        <View class="flex-1 min-w-0 flex-col gap-[2px]">
+                          <Text
+                            class="text-(--size-label) font-semibold text-ink"
+                            style={{ numberOfLines: 1 }}
+                          >
+                            {agent().name}
+                          </Text>
+                          <Text
+                            class="text-(--size-caption) text-muted-foreground"
+                            style={{ numberOfLines: 1 }}
+                          >
+                            {agentSecondary(agent())}
+                          </Text>
+                        </View>
+                        <View class="flex-row items-center gap-[6px] shrink-0">
+                          <Badge
+                            text={agentPermissionLabel(agent())}
+                            tone={agent().permissionMode === "full_access" ? "danger" : "plain"}
+                          />
+                          <If when={store.selectedAgentId() === agent().id}>
+                            <Dot tone="ok" />
+                          </If>
+                        </View>
+                      </Press>
+                    )}
+                  </Each>
+                  <If when={store.agents().length === 0}>
+                    <View class="flex-col gap-[4px] px-[8px] py-[10px]">
+                      <Text class="text-(--size-label) text-ink">未配置 Agent</Text>
+                      <Text class="text-(--size-caption) text-muted-foreground">
+                        在 fovead 配置后才能 Send。
+                      </Text>
+                    </View>
+                  </If>
+                </Scroll>
+              </View>
+            </Popover>
           </If>
           <Press
             onPress={park}
@@ -287,64 +380,6 @@ export function Composer(props: ComposerProps) {
         </View>
       </View>
 
-      <Dialog
-        open={agentOpen()}
-        onOpenChange={(event) => agentOpen.set(event.open)}
-        accessibilityLabel="Agent scope"
-        accessibilityDescription="选择这次对话的 Agent；每个会话记住自己的选择。"
-        class="w-[92%] max-w-[400px] rounded-(--radius-panel) border border-rule bg-card p-[14px] gap-[9px]"
-        backdropClass="bg-scrim/30"
-      >
-        <View class="flex-row items-center gap-[8px]">
-          <Glyph mark="◇" />
-          <Text class="flex-1 text-(--size-title) font-semibold text-ink">Agent scope</Text>
-          <Press onPress={() => agentOpen.set(false)} label="关闭 Agent scope" class="w-[28px] h-[28px]">
-            <Glyph mark="×" />
-          </Press>
-        </View>
-        <Text class="text-(--size-caption) text-muted-foreground leading-[1.5]">
-          选择这次对话由谁执行；每个会话记住自己的选择。
-        </Text>
-        <Each of={store.agents()} key={(agent) => agent.id}>
-          {(agent) => (
-            <Press
-              testID={`agent-option-${agent().id}`}
-              label={`选择 ${agent().name}`}
-              onPress={() => {
-                store.selectAgent(agent().id);
-                agentOpen.set(false);
-              }}
-              class={`min-h-[40px] px-[9px] py-[6px] justify-start ${
-                store.selectedAgentId() === agent().id ? "bg-surface" : ""
-              }`}
-            >
-              <Dot tone={store.selectedAgentId() === agent().id ? "ok" : "idle"} />
-              <View class="ml-[9px] flex-col flex-1 min-w-0">
-                <Text class="text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
-                  {agent().name}
-                </Text>
-                <Text
-                  class="text-(--size-caption) font-mono text-subtle"
-                  style={{ numberOfLines: 1 }}
-                >
-                  {agentSecondary(agent())}
-                </Text>
-              </View>
-              <If when={agent().permissionMode === "full_access"}>
-                <Badge text="完全访问" tone="danger" />
-              </If>
-            </Press>
-          )}
-        </Each>
-        <If when={store.agents().length === 0}>
-          <View class="flex-col gap-[4px] py-[6px]">
-            <Text class="text-(--size-label) text-ink">未配置 Agent</Text>
-            <Text class="text-(--size-caption) text-muted-foreground leading-[1.5]">
-              在 fovead 配置 Agent 后才能 Send；现在仍可 Park 想法。
-            </Text>
-          </View>
-        </If>
-      </Dialog>
     </View>
   );
 }
