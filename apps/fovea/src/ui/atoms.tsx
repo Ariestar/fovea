@@ -1,8 +1,10 @@
 import { Image, Text, View } from "nsh";
-import type { ImageAsset, JSX } from "nsh";
+import type { ImageAsset, JSX, ViewStyle } from "nsh";
 import { Button } from "nsh/base";
+import { transitionStyle } from "./motion";
 import asteriskIcon from "./icons/asterisk.svg";
 import branchIcon from "./icons/branch.svg";
+import chevronIcon from "./icons/chevron.svg";
 import clockIcon from "./icons/clock.svg";
 import closeIcon from "./icons/close.svg";
 import diamondIcon from "./icons/diamond.svg";
@@ -16,6 +18,8 @@ import sparkleIcon from "./icons/sparkle.svg";
 /** The prototype's marks, drawn as monochrome vector icons that follow the text color. */
 const marks: Record<string, ImageAsset> = {
   "◇": diamondIcon,
+  "▾": chevronIcon,
+  "›": chevronIcon,
   "◫": panelIcon,
   "×": closeIcon,
   "⑂": branchIcon,
@@ -32,22 +36,29 @@ const marks: Record<string, ImageAsset> = {
 export function Press(props: {
   onPress?: () => void;
   disabled?: boolean;
+  expanded?: boolean;
   testID?: string;
   label?: string;
   class?: string;
+  style?: ViewStyle;
   children?: JSX.Element;
 }) {
   // Variants win over plain classes, so a caller's own background (bg-ink,
   // bg-surface, ...) would be replaced by hover:bg-hover. Only add the
   // default state tint when the caller brings no background of its own.
   const ownBackground = (props.class ?? "").split(/\s+/).some((name) => name.startsWith("bg-"));
-  const stateTint = ownBackground ? "" : "hover:bg-hover active:bg-hover";
+  const stateTint = ownBackground ? "hover:opacity-90 active:opacity-80" : "hover:bg-hover active:opacity-80";
   return (
     <Button
       testID={props.testID}
       accessibilityLabel={props.label}
       disabled={props.disabled}
+      expanded={props.expanded}
       onPress={props.onPress}
+      style={{
+        ...transitionStyle("background-color, border-color, color, opacity", "fast"),
+        ...(props.style ?? {}),
+      }}
       class={`flex-row items-center justify-center rounded-(--radius-control) focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 ${stateTint} ${props.class ?? ""}`}
     >
       {props.children}
@@ -56,23 +67,34 @@ export function Press(props: {
 }
 
 /** One of the prototype's restrained marks, as a monochrome SVG icon. */
-export function Glyph(props: { mark: string; class?: string }) {
+export function Glyph(props: { mark: string; class?: string; style?: ViewStyle }) {
   const icon = marks[props.mark];
   if (!icon) {
     return <Text class={`text-(--size-caption) text-subtle ${props.class ?? ""}`}>{props.mark}</Text>;
   }
+  const vertical = props.mark === "▾";
   return (
     <Image
       src={icon}
       accessible={false}
       accessibilityElementsHidden
+      style={{
+        ...(vertical ? { transform: "rotate(90deg)" } : {}),
+        ...transitionStyle("transform", "fast"),
+        ...(props.style ?? {}),
+      }}
       class={`w-[14px] h-[14px] shrink-0 text-subtle tint-current ${props.class ?? ""}`}
     />
   );
 }
 
 export function Hairline(props: { class?: string }) {
-  return <View class={`h-px self-stretch bg-rule ${props.class ?? ""}`} />;
+  return (
+    <View
+      class={`h-px self-stretch bg-rule ${props.class ?? ""}`}
+      style={transitionStyle("background-color", "normal")}
+    />
+  );
 }
 
 export function Dot(props: { tone?: "idle" | "run" | "error" | "ok"; class?: string }) {

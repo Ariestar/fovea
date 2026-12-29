@@ -1,9 +1,11 @@
 import { effect, Image, Scroll, signal, Text, untracked, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Collapsible } from "nsh/base";
 import { Appearance } from "./Appearance";
 import { BranchSearch, branchPath, visibleBranches } from "./BranchSearch";
 import foveaIcon from "./icons/fovea.svg";
 import { Dot, Glyph, Press } from "./atoms";
+import { animateLayout, enterMotion, motionSpring, transitionStyle } from "./motion";
+import type { StashItem } from "../model";
 import type { FoveaStore } from "../store";
 
 export interface SidebarProps {
@@ -18,6 +20,7 @@ export function Sidebar(props: SidebarProps) {
   const store = props.store;
   const query = signal("");
   const collapsed = signal<string[]>([]);
+  const parkedOpen = signal(true);
   const searching = () => query().trim().length > 0;
 
   // A home brings its own branches: neither a search nor a folded subtree carries over.
@@ -47,6 +50,7 @@ export function Sidebar(props: SidebarProps) {
     visibleBranches(store.tree(), store.conversations(), collapsed(), query());
 
   const toggle = (id: string) => {
+    animateLayout("fast");
     collapsed.update((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]));
   };
 
@@ -70,11 +74,11 @@ export function Sidebar(props: SidebarProps) {
             <Glyph mark="＋" /><Text class="text-(--size-label) text-ink">新分支</Text>
           </Press>
         </If>
-        <Press onPress={props.onOpenThink} testID="open-think" class="h-[36px] px-2 gap-3 justify-start">
-          <Glyph mark="✳" /><Text class="text-(--size-label) text-ink">沉思</Text>
+        <Press onPress={props.onOpenThink} testID="open-think" label="Contemplate" class="h-[36px] px-2 gap-3 justify-start">
+          <Glyph mark="✳" /><Text class="text-(--size-label) text-ink">Contemplate</Text>
         </Press>
-        <Press onPress={props.onOpenStash} testID="top-stash" class="h-[36px] px-2 gap-3 justify-start">
-          <Glyph mark="◫" /><Text class="text-(--size-label) text-ink flex-1">暂存</Text>
+        <Press onPress={props.onOpenStash} testID="top-stash" label="Park a thought" class="h-[36px] px-2 gap-3 justify-start">
+          <Glyph mark="◫" /><Text class="text-(--size-label) text-ink flex-1">Park a thought</Text>
           <If when={store.stash().length > 0}><Text class="text-(--size-caption) text-subtle">{store.stash().length}</Text></If>
         </Press>
       </View>
@@ -107,6 +111,7 @@ export function Sidebar(props: SidebarProps) {
                 <View
                   testID={`branch-row-${conversation().id}`}
                   class={`flex-row items-stretch min-h-[34px] rounded-(--radius-control) overflow-hidden ${tint()}`}
+                  style={transitionStyle("background-color", "fast")}
                 >
                   {row().hasChildren ? (
                     searching() ? (
@@ -119,9 +124,13 @@ export function Sidebar(props: SidebarProps) {
                         expanded={!folded()}
                         accessibilityLabel={`${folded() ? "展开" : "折叠"} ${conversation().title}`}
                         onPress={() => toggle(conversation().id)}
-                        class="w-[22px] self-stretch items-center justify-center hover:bg-hover active:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
+                        style={transitionStyle("background-color, opacity", "fast")}
+                        class="w-[22px] self-stretch items-center justify-center hover:bg-hover active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        <Text class="text-(--size-caption) text-subtle">{folded() ? "▸" : "▾"}</Text>
+                        <Glyph
+                          mark="›"
+                          style={{ transform: folded() ? "rotate(0deg)" : "rotate(90deg)" }}
+                        />
                       </Button>
                     )
                   ) : (
@@ -159,7 +168,95 @@ export function Sidebar(props: SidebarProps) {
         </View>
       </Scroll>
 
+      <If when={store.stash().length > 0}>
+        <View testID="parked-section" class="border-t border-rule-soft pt-[5px]" style={transitionStyle("border-color", "normal")}>
+          <Collapsible
+            open={parkedOpen()}
+            reveal
+            revealSpring={motionSpring("reveal")}
+            content={
+              <Scroll class="max-h-[168px]" contentClass="px-[2px] pb-[3px]">
+                <View testID="parked-list" class="flex-col gap-[1px]">
+                  <Each of={store.stash()} key={(item) => item.id}>
+                    {(item) => (
+                      <ParkedRow
+                        item={item}
+                        onUse={() => {
+                          const parked = item();
+                          const key = store.draftKey();
+                          const current = store.draft();
+                          store.useStash(parked.id);
+                          // Offline or on a blank draft there is no conversation key;
+                          // put the thought into that local draft slot as well.
+                          if (!store.key() && key) {
+                            store.setDraft(key, current ? `${current}\n${parked.text}` : parked.text);
+                          }
+                          props.onNavigate?.();
+                        }}
+                        onRemove={() => {
+                          animateLayout("instant");
+                          store.removeStash(item().id);
+                        }}
+                      />
+                    )}
+                  </Each>
+                </View>
+              </Scroll>
+            }
+          >
+            <Press
+              testID="parked-toggle"
+              expanded={parkedOpen()}
+              onPress={() => parkedOpen.set(!parkedOpen())}
+              label="Parked"
+              class="h-[31px] px-[6px] gap-[7px] justify-start"
+            >
+              <Glyph mark="◫" />
+              <Text class="text-(--size-caption) text-muted-foreground flex-1">Parked</Text>
+              <Text class="text-(--size-caption) font-mono text-subtle">{store.stash().length}</Text>
+              <Glyph mark="›" style={{ transform: parkedOpen() ? "rotate(90deg)" : "rotate(0deg)" }} />
+            </Press>
+          </Collapsible>
+        </View>
+      </If>
+
       <Appearance store={store} />
+    </View>
+  );
+}
+
+function ParkedRow(props: {
+  item: () => StashItem;
+  onUse: () => void;
+  onRemove: () => void;
+}) {
+  const motion = enterMotion("fade", "instant");
+  return (
+    <View
+      class="flex-row items-start gap-[4px] rounded-(--radius-control) hover:bg-hover"
+      style={{ ...motion.style, ...transitionStyle("background-color", "fast") }}
+    >
+      <Press
+        onPress={props.onUse}
+        testID="parked-use"
+        label="放回输入框"
+        class="flex-1 min-w-0 px-[6px] py-[5px] justify-start"
+      >
+        <Text
+          class="text-(--size-caption) leading-[1.4] text-muted-foreground"
+          style={{ numberOfLines: 2 }}
+        >
+          {props.item().text}
+        </Text>
+      </Press>
+      <Press
+        onPress={props.onRemove}
+        testID="parked-remove"
+        label="删除"
+        class="w-[20px] h-[20px] shrink-0 mt-[3px]"
+      >
+        <Glyph mark="×" class="w-[10px] h-[10px]" />
+      </Press>
     </View>
   );
 }

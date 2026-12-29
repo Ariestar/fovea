@@ -1,4 +1,11 @@
-import type { AgentEvent, Request, Transport } from "./transport";
+import type {
+  AgentEvent,
+  PermissionMode,
+  PermissionOption,
+  PlanEntry,
+  Request,
+  Transport,
+} from "./transport";
 
 /**
  * Transport to the Rust `fovead` process over NSH's native WebSocket.
@@ -142,8 +149,15 @@ const PROMPT_FIELDS = [
   "conversationId",
   "agentId",
   "text",
+  "permissionMode",
 ] as const;
 const CANCEL_FIELDS = ["type", "id"] as const;
+const PERMISSION_DECISION_FIELDS = [
+  "type",
+  "id",
+  "requestId",
+  "optionId",
+] as const;
 const RESUME_FIELDS = ["type", "id", "after"] as const;
 const RPC_FIELDS = ["type", "id", "method", "params"] as const;
 
@@ -358,6 +372,12 @@ class Bridge implements Transport {
         break;
       }
 
+      case "permissionDecision": {
+        // Fire-and-forget like cancel: fovead routes it by requestId. A local
+        // or server error addressed to this request id is still delivered.
+        break;
+      }
+
       case "rpc": {
         if (this.outstanding.has(check.id)) {
           this.emit({
@@ -546,27 +566,32 @@ class Bridge implements Transport {
     const run = this.runs.get(event.id);
 
     if (event.seq === undefined) {
-      // validateAgentEvent only lets `error` omit seq.
-      if (event.type !== "error") return;
-      const target = this.outstanding.get(event.id);
-      // An rpc id may share a finished run's id; address the rpc first.
-      if (target === "rpc") {
+      if (event.type === "error") {
+        const target = this.outstanding.get(event.id);
+        // An rpc id may share a finished run's id; address the rpc first.
+        if (target === "rpc") {
+          this.outstanding.delete(event.id);
+          this.emit(event);
+          return;
+        }
+        if (run?.terminal) return;
+        // A resume cursor is speculative until the run delivers its first
+        // event. If that resume is refused, forget the baseline so a retry may
+        // choose a different `after`; no prompt can be replayed by this deletion.
+        if (target === "resume" && run !== undefined && !run.hasEvents) {
+          this.runs.delete(event.id);
+          this.outstanding.delete(event.id);
+          this.emit(event);
+          return;
+        }
         this.outstanding.delete(event.id);
+        if (run !== undefined) run.resumeActive = false;
         this.emit(event);
         return;
       }
+      // tool/plan/permission may arrive without a seq: they are transient run
+      // updates and bypass sequence bookkeeping, but never outlive a run.
       if (run?.terminal) return;
-      // A resume cursor is speculative until the run delivers its first event.
-      // If that resume is refused, forget the baseline so a retry may choose a
-      // different `after`; no prompt can be replayed by this deletion.
-      if (target === "resume" && run !== undefined && !run.hasEvents) {
-        this.runs.delete(event.id);
-        this.outstanding.delete(event.id);
-        this.emit(event);
-        return;
-      }
-      this.outstanding.delete(event.id);
-      if (run !== undefined) run.resumeActive = false;
       this.emit(event);
       return;
     }
@@ -919,6 +944,18 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
           return invalid(`prompt.${field} must be a string`);
         }
       }
+      let permissionMode: PermissionMode | undefined;
+      if (input.permissionMode !== undefined && input.permissionMode !== null) {
+        if (
+          input.permissionMode !== "ask" &&
+          input.permissionMode !== "full_access"
+        ) {
+          return invalid(
+            'prompt.permissionMode must be "ask" or "full_access"',
+          );
+        }
+        permissionMode = input.permissionMode;
+      }
       outbound = {
         type: "prompt",
         id: rawId,
@@ -926,6 +963,7 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
         conversationId: input.conversationId as string,
         agentId: input.agentId as string,
         text: input.text as string,
+        ...(permissionMode !== undefined ? { permissionMode } : {}),
       };
       break;
     }
@@ -956,6 +994,35 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
         );
       }
       outbound = { type: "resume", id: rawId, after: input.after };
+      break;
+    }
+
+    case "permissionDecision": {
+      const unexpected = firstUnexpectedKey(input, PERMISSION_DECISION_FIELDS);
+      if (unexpected !== undefined) {
+        return invalid(
+          `permissionDecision has unexpected field ${JSON.stringify(
+            unexpected,
+          )}; fovead rejects unknown fields`,
+        );
+      }
+      if (typeof input.requestId !== "string" || input.requestId.length === 0) {
+        return invalid(
+          "permissionDecision.requestId must be a non-empty string",
+        );
+      }
+      const optionId = input.optionId;
+      if (optionId !== null && typeof optionId !== "string") {
+        return invalid(
+          "permissionDecision.optionId must be a string or null",
+        );
+      }
+      outbound = {
+        type: "permissionDecision",
+        id: rawId,
+        requestId: input.requestId,
+        optionId,
+      };
       break;
     }
 
@@ -1034,6 +1101,103 @@ function validateAgentEvent(
         event: { type: "delta", id, text: frame.text, seq: frame.seq },
       };
 
+    case "tool": {
+      const seq = optionalSeq(frame, "tool");
+      if (!seq.ok) return seq;
+      const callId = frame.callId;
+      if (typeof callId !== "string" || callId.length === 0) {
+        return { ok: false, reason: "tool.callId must be a non-empty string" };
+      }
+      const title = frame.title;
+      if (typeof title !== "string") {
+        return { ok: false, reason: "tool.title must be a string" };
+      }
+      // fovead serializes optional fields as null; null means "not reported".
+      const kind = frame.kind ?? undefined;
+      if (kind !== undefined && typeof kind !== "string") {
+        return {
+          ok: false,
+          reason: "tool.kind must be a string when present",
+        };
+      }
+      const status = frame.status ?? undefined;
+      if (status !== undefined && typeof status !== "string") {
+        return {
+          ok: false,
+          reason: "tool.status must be a string when present",
+        };
+      }
+      const details = frame.details ?? undefined;
+      if (details !== undefined && typeof details !== "string") {
+        return {
+          ok: false,
+          reason: "tool.details must be a string when present",
+        };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "tool",
+          id,
+          ...(seq.value !== undefined ? { seq: seq.value } : {}),
+          callId,
+          title,
+          ...(kind !== undefined ? { kind } : {}),
+          ...(status !== undefined ? { status } : {}),
+          ...(details !== undefined ? { details } : {}),
+        },
+      };
+    }
+
+    case "plan": {
+      const seq = optionalSeq(frame, "plan");
+      if (!seq.ok) return seq;
+      const entries = parsePlanEntries(frame.entries);
+      if (typeof entries === "string") {
+        return { ok: false, reason: entries };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "plan",
+          id,
+          ...(seq.value !== undefined ? { seq: seq.value } : {}),
+          entries,
+        },
+      };
+    }
+
+    case "permission": {
+      const seq = optionalSeq(frame, "permission");
+      if (!seq.ok) return seq;
+      const requestId = frame.requestId;
+      if (typeof requestId !== "string" || requestId.length === 0) {
+        return {
+          ok: false,
+          reason: "permission.requestId must be a non-empty string",
+        };
+      }
+      const title = frame.title;
+      if (typeof title !== "string") {
+        return { ok: false, reason: "permission.title must be a string" };
+      }
+      const options = parsePermissionOptions(frame.options);
+      if (typeof options === "string") {
+        return { ok: false, reason: options };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "permission",
+          id,
+          ...(seq.value !== undefined ? { seq: seq.value } : {}),
+          requestId,
+          title,
+          options,
+        },
+      };
+    }
+
     case "done":
       if (!isValidSeq(frame.seq)) {
         return {
@@ -1081,6 +1245,69 @@ function validateAgentEvent(
         reason: `unknown event type ${JSON.stringify(frame.type)}`,
       };
   }
+}
+
+function optionalSeq(
+  frame: Record<string, unknown>,
+  type: string,
+): { ok: true; value?: number } | { ok: false; reason: string } {
+  const seq = frame.seq;
+  if (seq === undefined) return { ok: true };
+  if (!isValidSeq(seq)) {
+    return {
+      ok: false,
+      reason: `${type}.seq must be a positive safe integer when present`,
+    };
+  }
+  return { ok: true, value: seq };
+}
+
+function parsePlanEntries(value: unknown): PlanEntry[] | string {
+  if (!Array.isArray(value)) return "plan.entries must be an array";
+  const entries: PlanEntry[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) return "plan.entries must contain objects";
+    const content = item.content;
+    if (typeof content !== "string") {
+      return "plan entry content must be a string";
+    }
+    const priority = item.priority ?? undefined;
+    if (priority !== undefined && typeof priority !== "string") {
+      return "plan entry priority must be a string when present";
+    }
+    const status = item.status ?? undefined;
+    if (status !== undefined && typeof status !== "string") {
+      return "plan entry status must be a string when present";
+    }
+    entries.push({
+      content,
+      ...(priority !== undefined ? { priority } : {}),
+      ...(status !== undefined ? { status } : {}),
+    });
+  }
+  return entries;
+}
+
+function parsePermissionOptions(value: unknown): PermissionOption[] | string {
+  if (!Array.isArray(value)) return "permission.options must be an array";
+  const options: PermissionOption[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) return "permission.options must contain objects";
+    const optionId = item.optionId;
+    if (typeof optionId !== "string" || optionId.length === 0) {
+      return "permission option optionId must be a non-empty string";
+    }
+    const name = item.name;
+    if (typeof name !== "string") {
+      return "permission option name must be a string";
+    }
+    const kind = item.kind;
+    if (typeof kind !== "string") {
+      return "permission option kind must be a string";
+    }
+    options.push({ optionId, name, kind });
+  }
+  return options;
 }
 
 function stringifyFrame(outbound: Request): string {

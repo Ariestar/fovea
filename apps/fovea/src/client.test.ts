@@ -93,3 +93,96 @@ test("close rejects work still waiting", async () => {
   client.close();
   await expect(pending).rejects.toThrow("连接已断开");
 });
+
+test("prompt carries permissionMode and new run events are forwarded", () => {
+  const transport = new LoopTransport();
+  const client = new FoveaClient(transport);
+  const runs: RunEvent[] = [];
+  client.onRun((event) => runs.push(event));
+  client.prompt({
+    type: "prompt",
+    id: "p-mode",
+    homeId: "h",
+    conversationId: "c",
+    agentId: "a",
+    text: "你好",
+    permissionMode: "full_access",
+  });
+  expect(transport.sent[0]).toMatchObject({
+    type: "prompt",
+    id: "p-mode",
+    permissionMode: "full_access",
+  });
+  transport.emit({
+    type: "plan",
+    id: "p-mode",
+    seq: 1,
+    entries: [{ content: "确认", status: "in_progress" }],
+  });
+  transport.emit({
+    type: "tool",
+    id: "p-mode",
+    seq: 2,
+    callId: "c1",
+    title: "运行测试",
+    status: "in_progress",
+    details: "bun test",
+  });
+  transport.emit({
+    type: "permission",
+    id: "p-mode",
+    seq: 3,
+    requestId: "r1",
+    title: "允许？",
+    options: [{ optionId: "allow_once", name: "允许", kind: "allow_once" }],
+  });
+  expect(runs.map((event) => event.type)).toEqual(["plan", "tool", "permission"]);
+  expect(runs[1]).toMatchObject({ callId: "c1", status: "in_progress", details: "bun test" });
+  client.close();
+});
+
+test("decidePermission sends the contract frame and routes its errors away from runs", () => {
+  const transport = new LoopTransport();
+  const client = new FoveaClient(transport);
+  const runs: RunEvent[] = [];
+  const errors: string[] = [];
+  client.onRun((event) => runs.push(event));
+  client.decidePermission("req-1", null, (message) => errors.push(message));
+  const sent = transport.sent[0];
+  expect(sent).toMatchObject({
+    type: "permissionDecision",
+    requestId: "req-1",
+    optionId: null,
+  });
+  expect(sent.type).toBe("permissionDecision");
+  transport.emit({
+    type: "error",
+    id: sent.type === "permissionDecision" ? sent.id : "",
+    message: "permission request is no longer pending",
+  });
+  expect(errors).toEqual(["permission request is no longer pending"]);
+  expect(runs.length).toBe(0);
+
+  client.decidePermission("req-1", "allow_once", (message) => errors.push(message));
+  const second = transport.sent[1];
+  expect(second).toMatchObject({
+    type: "permissionDecision",
+    requestId: "req-1",
+    optionId: "allow_once",
+  });
+  // The run stream still receives ordinary delta/done events.
+  transport.emit({ type: "delta", id: "p-1", text: "好" });
+  transport.emit({ type: "done", id: "p-1" });
+  expect(runs.map((event) => event.type)).toEqual(["delta", "done"]);
+  client.close();
+});
+
+test("decidePermission on a closed client reports the disconnect", () => {
+  const transport = new LoopTransport();
+  const client = new FoveaClient(transport);
+  client.close();
+  const errors: string[] = [];
+  client.decidePermission("req-1", "allow_once", (message) => errors.push(message));
+  expect(errors).toEqual(["连接已断开"]);
+  expect(transport.sent.length).toBe(0);
+});

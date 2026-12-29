@@ -43,11 +43,35 @@ async function waitTone(app: App, tone: "light" | "dark"): Promise<string> {
   } catch (error) {
     throw new Error(`expected ${tone} surface, got ${color || "no color"}: ${String(error)}`);
   }
-  // Check actual resolved control text, not only the manifest's color literals.
-  const text = luminance(app.spanStyle("text:外观").color);
-  const bg = luminance(color);
-  expect((Math.max(text, bg) + 0.05) / (Math.min(text, bg) + 0.05) >= 4.5).toBe(true);
+  // Let the shared theme transition finish before reading the resolved color.
+  color = await settledSurface(app);
+  expectTone(color, tone);
+  expectTextContrast(app, color);
   return color;
+}
+
+/** Waits until the surface color stops changing (theme transitions are 180ms). */
+async function settledSurface(app: App): Promise<string> {
+  let last = surfaceColor(app);
+  for (let i = 0; i < 15; i++) {
+    await app.wait(40);
+    const current = surfaceColor(app);
+    if (current === last) return current;
+    last = current;
+  }
+  return last;
+}
+
+function expectTone(color: string, tone: "light" | "dark"): void {
+  const value = luminance(color);
+  expect(tone === "light" ? value > 0.6 : value < 0.15).toBe(true);
+}
+
+/** Check actual resolved control text against the surface, not manifest literals alone. */
+function expectTextContrast(app: App, background: string): void {
+  const text = luminance(app.spanStyle("text:外观").color);
+  const bg = luminance(background);
+  expect((Math.max(text, bg) + 0.05) / (Math.min(text, bg) + 0.05) >= 4.5).toBe(true);
 }
 
 async function waitTrigger(app: App, title: string): Promise<void> {
@@ -122,4 +146,53 @@ test("selecting 浅色/深色 changes real colors, returning to 跟随系统 wor
   expect(await waitTone(app, "light")).toBe(light);
   expect(app.value("id:composer")).toBe(draft);
   expect(joined(app)).not.toContain("已存入本机暂存");
+});
+
+test("per-scheme styles change real colors, keep contrast and keep the draft", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await app.waitFor("id:appearance-mode");
+  await app.waitFor("id:composer");
+  const draft = "切换风格也要保留草稿";
+  await app.type("id:composer", draft);
+
+  const baseLight = await waitTone(app, "light");
+  await app.press("id:appearance-light-style");
+  await app.waitFor("text:纸白");
+  await app.press("text:纸白");
+  await app.waitUntil(() => app.texts("id:appearance-light-style").join("").includes("纸白"));
+  let paper = "";
+  await app.waitUntil(() => {
+    paper = surfaceColor(app);
+    return paper !== baseLight && luminance(paper) > 0.6;
+  });
+  paper = await settledSurface(app);
+  expect(paper).not.toBe(baseLight);
+  expectTone(paper, "light");
+  expectTextContrast(app, paper);
+  expect(app.value("id:composer")).toBe(draft);
+
+  await choose(app, "跟随系统", "深色");
+  const baseDark = await settledSurface(app);
+  expectTone(baseDark, "dark");
+  await app.press("id:appearance-dark-style");
+  await app.waitFor("text:石青");
+  await app.press("text:石青");
+  await app.waitUntil(() => app.texts("id:appearance-dark-style").join("").includes("石青"));
+  let slate = "";
+  await app.waitUntil(() => {
+    slate = surfaceColor(app);
+    return slate !== baseDark && luminance(slate) < 0.15;
+  });
+  slate = await settledSurface(app);
+  expect(slate).not.toBe(baseDark);
+  expectTone(slate, "dark");
+  expectTextContrast(app, slate);
+  expect(app.value("id:composer")).toBe(draft);
+
+  // Each scheme keeps its own choice: light still uses 纸白 when returning.
+  await choose(app, "深色", "浅色");
+  await app.waitUntil(() => surfaceColor(app) === paper);
+  expect(app.texts("id:appearance-light-style").join("")).toContain("纸白");
+  expectTextContrast(app, paper);
+  expect(app.value("id:composer")).toBe(draft);
 });

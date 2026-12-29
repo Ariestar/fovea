@@ -1,13 +1,14 @@
 import { selectedStyles, type Scheme } from "./theme";
 import { batch, signal } from "nsh";
 import { FoveaClient, frameId } from "./client";
-import type { RunEvent } from "./protocol";
+import type { PromptRequest, RunEvent } from "./protocol";
 import type { TransportConfig, TransportLike } from "./protocol";
 import {
   contextMessages,
   conversationKey,
   conversationTree,
   isAncestor,
+  mergeToolCall,
   mergeWithPending,
   newestFirst,
   titleFromText,
@@ -15,6 +16,7 @@ import {
   toConversation,
   toHome,
   toMessage,
+  upsertPermissionPrompt,
 } from "./model";
 import type {
   AgentInfo,
@@ -22,16 +24,19 @@ import type {
   Conversation,
   HomeInfo,
   PendingMessage,
+  PermissionPrompt,
+  PlanEntry,
   ReadingPosition,
   Run,
   RunNote,
   StashItem,
+  ToolCall,
 } from "./model";
 import type { ThemeMode, UiPrefs } from "./persistence";
 import { savePrefs, stashItem } from "./persistence";
 
 export type ConnectionState = "offline" | "connecting" | "online" | "error";
-export type SendOutcome = "prompted" | "recorded" | "stashed" | "busy" | "ignored";
+export type SendOutcome = "prompted" | "stashed" | "busy" | "no-agent" | "ignored";
 
 export interface BranchContext {
   parentId: string;
@@ -63,6 +68,8 @@ export class FoveaStore {
   readonly agents = signal<AgentInfo[]>([]);
   readonly conversations = signal<Conversation[]>([]);
   readonly draftParentId = signal<string | null>(null);
+  /** Messages selected when a branch draft was opened from the transcript. */
+  readonly draftContextIds = signal<string[]>([]);
   readonly conversationId = signal<string | null>(null);
   readonly messages = signal<Record<string, ChatMessage[]>>({});
   readonly pendingMessages = signal<Record<string, PendingMessage[]>>({});
@@ -149,10 +156,28 @@ export class FoveaStore {
   }
 
   selectedAgentId(): string | null {
-    const home = this.homeId();
-    if (!home) return null;
+    const agents = this.agents();
+    if (agents.length === 0) return null;
     const chosen = this.agentSelection();
-    return chosen && this.agents().some(agent => agent.id === chosen) ? chosen : null;
+    if (chosen && agents.some((agent) => agent.id === chosen)) return chosen;
+    return this.resolveStoredAgent(this.homeId(), this.agentKey());
+  }
+  private agentKey(): string | null {
+    return this.key() ?? this.draftKey();
+  }
+  private resolveStoredAgent(homeId: string | null, key: string | null): string | null {
+    const agents = this.agents();
+    if (agents.length === 0) return null;
+    if (homeId) {
+      const saved = key ? this.prefs.agentByConversation[key] : undefined;
+      if (saved && agents.some((agent) => agent.id === saved)) return saved;
+      const legacy = this.prefs.agentByHome[homeId];
+      if (legacy && agents.some((agent) => agent.id === legacy)) return legacy;
+    }
+    return agents[0].id;
+  }
+  private restoreAgentSelection(homeId: string | null, key: string | null): void {
+    this.agentSelection.set(this.resolveStoredAgent(homeId, key));
   }
 
   tree() {
@@ -176,7 +201,7 @@ export class FoveaStore {
     if (key) return key;
     const home = this.homeId();
     const parent = this.draftParentId();
-    if (home && parent) return `${home}:~draft:${parent}`;
+    if (home && parent) return draftSlotKey(home, parent, this.draftContextIds());
     return home ? `${home}:~draft` : "local:~draft";
   }
 
@@ -318,8 +343,7 @@ export class FoveaStore {
       this.conversations.set(conversations);
     });
     this.prefs.lastHomeId = homeId;
-    const savedAgent = this.prefs.agentByHome[homeId];
-    this.agentSelection.set(savedAgent && agents.some(a => a.id === savedAgent) ? savedAgent : null);
+    this.agentSelection.set(this.resolveStoredAgent(homeId, null));
     const savedConversation = this.prefs.lastConversationByHome[homeId];
     const target =
       conversations.find((item) => item.id === savedConversation) ??
@@ -350,13 +374,22 @@ export class FoveaStore {
     }
   }
 
-  selectAgent(agentId: string | null): void {
+  /**
+   * Chooses the Agent for the open conversation (or branch draft). Passing
+   * null restores the default: the first available Agent, never a record-only
+   * mode. Returns false when the Agent does not exist.
+   */
+  selectAgent(agentId: string | null): boolean {
     const home = this.homeId();
-    if (!home) return;
-    if (agentId && !this.agents().some(agent => agent.id === agentId)) return;
-    this.agentSelection.set(agentId);
-    this.prefs.agentByHome[home] = agentId;
+    const agents = this.agents();
+    if (!home || agents.length === 0) return false;
+    if (agentId !== null && !agents.some((agent) => agent.id === agentId)) return false;
+    const target = agentId ?? agents[0].id;
+    this.agentSelection.set(target);
+    const key = this.agentKey();
+    if (key) this.prefs.agentByConversation[key] = target;
     this.touch();
+    return true;
   }
 
   // ---------------------------------------------------------- conversations
@@ -377,8 +410,10 @@ export class FoveaStore {
       this.markSeen(previousKey);
     }
     this.draftParentId.set(null);
+    this.draftContextIds.set([]);
     this.conversationId.set(targetId);
     this.reentry.set(null);
+    this.restoreAgentSelection(home, home && targetId ? conversationKey(home, targetId) : null);
     if (!home || !targetId) {
       this.touch();
       return;
@@ -477,15 +512,44 @@ export class FoveaStore {
     }
   }
 
-  beginBranch(): void {
+  /**
+   * Opens a branch draft from the current conversation. With `messageId`, the
+   * draft remembers that message as its selected context; the first message
+   * sent creates the real child branch with parentId and messageIds. Original
+   * conversation, its draft and returned draft each keep their own slot.
+   */
+  beginBranch(messageId?: string | null): void {
     const parent = this.conversationId();
-    if (!parent || this.connection() !== "online") return;
+    const home = this.homeId();
+    if (!parent || !home || this.connection() !== "online") return;
+    // A row drag calls beginBranch(messageId) and the outer pane's existing
+    // right-drag handler may then call beginBranch() for the same release.
+    if (this.conversationId() === null && this.draftParentId() === parent) return;
+    const inherited = this.selectedAgentId();
+    const contextId =
+      typeof messageId === "string" &&
+      messageId.length > 0 &&
+      this.messagesFor(home, parent).some((message) => message.id === messageId)
+        ? messageId
+        : null;
+    const contextIds = contextId ? [contextId] : [];
+    const slot = draftSlotKey(home, parent, contextIds);
+    const agents = this.agents();
+    const chosen =
+      inherited && agents.some((agent) => agent.id === inherited)
+        ? inherited
+        : this.resolveStoredAgent(home, slot);
     batch(() => {
       this.draftParentId.set(parent);
+      this.draftContextIds.set(contextIds);
       this.conversationId.set(null);
-      this.agentSelection.set(null);
+      this.agentSelection.set(chosen);
       this.reentry.set(null);
     });
+    if (chosen) {
+      this.prefs.agentByConversation[slot] = chosen;
+      this.touch();
+    }
   }
 
   parentOf(conversationId?: string): Conversation | null {
@@ -542,7 +606,16 @@ export class FoveaStore {
       this.runs.update((all) => {
         const current = all[key];
         if (!current || current.id !== event.id) return all;
-        return { ...all, [key]: { ...current, text: current.text + event.text } };
+        // The agent cannot stream while blocked on a permission request, so
+        // any later run update means the answered prompt has been resolved.
+        return {
+          ...all,
+          [key]: {
+            ...current,
+            text: current.text + event.text,
+            permissions: dropAnsweredPermissions(current.permissions),
+          },
+        };
       });
       return;
     }
@@ -552,6 +625,74 @@ export class FoveaStore {
     }
     if (event.type === "error") {
       this.finishRun(key, run, event.message);
+      return;
+    }
+    if (event.type === "tool") {
+      const update: ToolCall = {
+        callId: event.callId,
+        title: event.title,
+        ...(event.kind !== undefined ? { kind: event.kind } : {}),
+        ...(event.status !== undefined ? { status: event.status } : {}),
+        ...(event.details !== undefined ? { details: event.details } : {}),
+      };
+      this.runs.update((all) => {
+        const current = all[key];
+        if (!current || current.id !== event.id) return all;
+        return {
+          ...all,
+          [key]: {
+            ...current,
+            tools: mergeToolCall(current.tools, update),
+            permissions: dropAnsweredPermissions(current.permissions),
+          },
+        };
+      });
+      return;
+    }
+    if (event.type === "plan") {
+      const entries: PlanEntry[] = event.entries.map((entry) => ({
+        content: entry.content,
+        ...(entry.priority !== undefined ? { priority: entry.priority } : {}),
+        ...(entry.status !== undefined ? { status: entry.status } : {}),
+      }));
+      this.runs.update((all) => {
+        const current = all[key];
+        if (!current || current.id !== event.id) return all;
+        return {
+          ...all,
+          [key]: {
+            ...current,
+            plan: entries,
+            permissions: dropAnsweredPermissions(current.permissions),
+          },
+        };
+      });
+      return;
+    }
+    if (event.type === "permission") {
+      const incoming = {
+        requestId: event.requestId,
+        title: event.title,
+        options: event.options.map((option) => ({
+          optionId: option.optionId,
+          name: option.name,
+          kind: option.kind,
+        })),
+      };
+      this.runs.update((all) => {
+        const current = all[key];
+        if (!current || current.id !== event.id) return all;
+        return {
+          ...all,
+          [key]: {
+            ...current,
+            permissions: upsertPermissionPrompt(
+              dropAnsweredPermissions(current.permissions),
+              incoming,
+            ),
+          },
+        };
+      });
     }
   }
 
@@ -587,6 +728,56 @@ export class FoveaStore {
     if (!key) return;
     this.notes.update((all) => ({ ...all, [key]: [] }));
   }
+  /**
+   * Answers the active run's permission request. Stays in a pending state
+   * after sending (no success ack exists); a transport/validation error clears
+   * it quietly for retry, and cancelling/ending the run removes it entirely.
+   */
+  decidePermission(requestId: string, optionId: string | null): boolean {
+    const key = this.key();
+    const run = this.currentRun();
+    const client = this.client;
+    if (!key || !run || !client || run.status === "cancelling") return false;
+    const prompt = run.permissions.find((item) => item.requestId === requestId);
+    if (!prompt || prompt.busy) return false;
+    if (optionId !== null && !prompt.options.some((option) => option.optionId === optionId)) {
+      return false;
+    }
+    const runId = run.id;
+    this.runs.update((all) => {
+      const current = all[key];
+      if (!current || current.id !== runId) return all;
+      return {
+        ...all,
+        [key]: {
+          ...current,
+          permissions: current.permissions.map((item) =>
+            item.requestId === requestId
+              ? { ...item, busy: true, pendingOptionId: optionId, error: null }
+              : item,
+          ),
+        },
+      };
+    });
+    client.decidePermission(requestId, optionId, (message) => {
+      this.runs.update((all) => {
+        const current = all[key];
+        if (!current || current.id !== runId) return all;
+        return {
+          ...all,
+          [key]: {
+            ...current,
+            permissions: current.permissions.map((item) =>
+              item.requestId === requestId && item.busy
+                ? { ...item, busy: false, pendingOptionId: null, error: message }
+                : item,
+            ),
+          },
+        };
+      });
+    });
+    return true;
+  }
 
   // ---------------------------------------------------------------- sending
 
@@ -601,8 +792,13 @@ export class FoveaStore {
       this.prefs.stash = this.stash();
       if (scratch) this.setDraft(scratch, "");
       this.touch();
-      this.showNotice("离线：想法已存入本机暂存");
+      this.showNotice("离线：想法已 Park 到本机，不会自动发送");
       return "stashed";
+    }
+    const agent = this.agent();
+    if (!agent) {
+      this.showNotice("请选择 Agent，或先 Park 这条想法");
+      return "no-agent";
     }
     let conversationId = this.conversationId();
     if (!conversationId) {
@@ -612,48 +808,30 @@ export class FoveaStore {
     }
     const activeKey = conversationKey(home, conversationId);
     if (this.runs()[activeKey]) {
-      this.showNotice("当前回复尚未结束；可取消或先暂存这条想法");
+      this.showNotice("当前回复尚未结束；可取消或先 Park 这条想法");
       return "busy";
     }
+    // The chosen Agent follows the first message into the new conversation.
+    this.agentSelection.set(agent.id);
+    this.prefs.agentByConversation[activeKey] = agent.id;
     if (scratch) this.setDraft(scratch, "");
     this.setDraft(activeKey, "");
-    const agentId = this.selectedAgentId();
-    if (!agentId) {
-      try {
-        const value = await this.client.rpc<unknown>("messages.add", {
-          homeId: home,
-          conversationId,
-          text: trimmed,
-        });
-        const message = toMessage(value);
-        if (message) {
-          this.messages.update((all) => {
-            const list = all[activeKey] ?? [];
-            return { ...all, [activeKey]: [...list, message] };
-          });
-        }
-        return "recorded";
-      } catch (error) {
-        const message = messageOf(error);
-        this.observeTransport(message);
-        this.addNote(activeKey, "error", message);
-        this.showNotice("只记录失败：消息未写入");
-        return "ignored";
-      }
-    }
-    const agent = this.agents().find((item) => item.id === agentId) ?? null;
     const runId = frameId("p");
     const baseline = this.messages()[activeKey]?.length ?? 0;
     const run: Run = {
       id: runId,
       homeId: home,
       conversationId,
-      agentId,
-      agentName: agent?.name ?? "Agent",
+      agentId: agent.id,
+      agentName: agent.name,
+      ...(agent.permissionMode ? { permissionMode: agent.permissionMode } : {}),
       userText: trimmed,
       text: "",
       status: "streaming",
       startedAt: this.now(),
+      tools: [],
+      plan: null,
+      permissions: [],
     };
     batch(() => {
       this.runs.update((all) => ({ ...all, [activeKey]: run }));
@@ -662,24 +840,26 @@ export class FoveaStore {
         [activeKey]: [...(all[activeKey] ?? []), { id: runId, text: trimmed, baseline }],
       }));
     });
-    this.client.prompt({
+    const request: PromptRequest = {
       type: "prompt",
       id: runId,
       homeId: home,
       conversationId,
-      agentId,
+      agentId: agent.id,
       text: trimmed,
-    });
+      ...(agent.permissionMode ? { permissionMode: agent.permissionMode } : {}),
+    };
+    this.client.prompt(request);
     return "prompted";
   }
-
   private async createConversationForText(text: string): Promise<Conversation | null> {
+    const parentId = this.draftParentId();
     return this.createConversation({
       title: titleFromText(text),
-      parentId: this.draftParentId(),
+      parentId,
+      messageIds: parentId ? this.draftContextIds().slice() : [],
     });
   }
-
   cancelRun(): void {
     const run = this.currentRun();
     if (!run || !this.client || run.status === "cancelling") return;
@@ -724,7 +904,16 @@ export class FoveaStore {
     this.stash.update((items) => [stashItem(frameId("stash"), clean, source), ...items]);
     this.prefs.stash = this.stash();
     this.touch();
-    this.showNotice("已存入本机暂存");
+    this.showNotice("已 Park 到本机");
+  }
+  /** Parks the current composer draft, if any; returns whether text was parked. */
+  parkDraft(source = "输入框"): boolean {
+    const text = this.draft();
+    const key = this.draftKey();
+    if (!key || !text.trim()) return false;
+    this.addStash(text, source);
+    this.setDraft(key, "");
+    return true;
   }
 
   removeStash(id: string): void {
@@ -775,6 +964,19 @@ export class FoveaStore {
   }
 }
 
+function dropAnsweredPermissions(prompts: PermissionPrompt[]): PermissionPrompt[] {
+  return prompts.some((prompt) => prompt.busy)
+    ? prompts.filter((prompt) => !prompt.busy)
+    : prompts;
+}
+function draftSlotKey(
+  homeId: string,
+  parentId: string,
+  contextIds: readonly string[],
+): string {
+  if (contextIds.length === 0) return `${homeId}:~draft:${parentId}`;
+  return `${homeId}:~draft:${parentId}:${contextIds.map((id) => encodeURIComponent(id)).join(",")}`;
+}
 function messageOf(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);

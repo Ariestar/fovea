@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   CancelRequest,
   OutboundRequest,
+  PermissionDecisionRequest,
   PromptRequest,
   RpcRequest,
   TransportLike,
@@ -31,12 +32,15 @@ interface FixtureAgent {
   id: string;
   name: string;
   homeId: string;
+  model?: string;
+  permissionMode?: "ask" | "full_access";
 }
 
 interface ActivePrompt {
   request: PromptRequest;
   cancelled: boolean;
   timers: number[];
+  permissionRequestId?: string;
 }
 
 /**
@@ -60,9 +64,26 @@ export class FakeTransport implements TransportLike {
       { id: "home_second", name: "第二空间", isDefault: false },
     ];
     this.agents = [
-      { id: "agent_claude", name: "Claude Code", homeId: "home_studio" },
-      { id: "agent_review", name: "Reviewer", homeId: "home_studio" },
-      { id: "agent_other", name: "Second Agent", homeId: "home_second" },
+      {
+        id: "agent_claude",
+        name: "Claude Code",
+        homeId: "home_studio",
+        model: "claude-sonnet-5-6",
+        permissionMode: "ask",
+      },
+      {
+        id: "agent_review",
+        name: "Reviewer",
+        homeId: "home_studio",
+        model: "gpt-5.2-codex",
+        permissionMode: "full_access",
+      },
+      {
+        id: "agent_other",
+        name: "Second Agent",
+        homeId: "home_second",
+        permissionMode: "ask",
+      },
     ];
     this.lines = [
       {
@@ -109,6 +130,10 @@ export class FakeTransport implements TransportLike {
     }
     if (request.type === "prompt") {
       this.handlePrompt(request);
+      return;
+    }
+    if (request.type === "permissionDecision") {
+      this.handlePermissionDecision(request);
       return;
     }
     this.handleCancel(request);
@@ -247,8 +272,19 @@ export class FakeTransport implements TransportLike {
       this.emit({ type: "error", id: request.id, message: "conversation not found" });
       return;
     }
-    if (!this.agents.some((agent) => agent.id === request.agentId && agent.homeId === request.homeId)) {
+    const agent = this.agents.find(
+      (item) => item.id === request.agentId && item.homeId === request.homeId,
+    );
+    if (!agent) {
       this.emit({ type: "error", id: request.id, message: "agent not configured for this Home" });
+      return;
+    }
+    if (agent.permissionMode && request.permissionMode !== agent.permissionMode) {
+      this.emit({
+        type: "error",
+        id: request.id,
+        message: "prompt is missing the selected agent's permissionMode",
+      });
       return;
     }
     for (const prompt of this.active.values()) {
@@ -269,6 +305,35 @@ export class FakeTransport implements TransportLike {
     this.append(request.conversationId, userMessage);
     const prompt: ActivePrompt = { request, cancelled: false, timers: [] };
     this.active.set(request.id, prompt);
+    if (request.text.includes("权限")) {
+      prompt.permissionRequestId = this.id("perm");
+      const requestId = prompt.permissionRequestId;
+      prompt.timers.push(
+        setTimeout(() => {
+          if (prompt.cancelled) return;
+          this.emit({
+            type: "plan",
+            id: request.id,
+            entries: [
+              { content: "确认执行权限", priority: "high", status: "in_progress" },
+              { content: "运行最小验证", priority: "medium", status: "pending" },
+            ],
+          });
+          this.emit({
+            type: "permission",
+            id: request.id,
+            requestId,
+            title: "允许运行本地验证命令？",
+            options: [
+              { optionId: "allow_once", name: "允许一次", kind: "allow_once" },
+              { optionId: "allow_always", name: "始终允许", kind: "allow_always" },
+              { optionId: "reject_once", name: "拒绝", kind: "reject_once" },
+            ],
+          });
+        }, 15) as unknown as number,
+      );
+      return;
+    }
     const slow = request.text.includes("慢慢");
     prompt.timers.push(
       setTimeout(() => {
@@ -291,6 +356,81 @@ export class FakeTransport implements TransportLike {
         }, 70) as unknown as number,
       );
     }
+  }
+  private handlePermissionDecision(request: PermissionDecisionRequest): void {
+    const prompt = Array.from(this.active.values()).find(
+      (item) => !item.cancelled && item.permissionRequestId === request.requestId,
+    );
+    if (!prompt) return;
+    const optionId = request.optionId;
+    const allowed = typeof optionId === "string" && optionId.startsWith("allow");
+    if (optionId !== null && !allowed && optionId !== "reject_once") {
+      this.emit({ type: "error", id: request.id, message: "permission option was not offered" });
+      return;
+    }
+    prompt.permissionRequestId = undefined;
+    const runId = prompt.request.id;
+    const conversationId = prompt.request.conversationId;
+    const emitStep = (delay: number, fn: () => void) => {
+      prompt.timers.push(
+        setTimeout(() => {
+          if (prompt.cancelled) return;
+          fn();
+        }, delay) as unknown as number,
+      );
+    };
+    if (allowed) {
+      emitStep(140, () => {
+        this.emit({
+          type: "tool",
+          id: runId,
+          callId: "call_test",
+          title: "运行测试",
+          kind: "execute",
+          status: "in_progress",
+          details: "$ bun test\n12 passed, 0 failed",
+        });
+        this.emit({
+          type: "plan",
+          id: runId,
+          entries: [
+            { content: "确认执行权限", priority: "high", status: "completed" },
+            { content: "运行最小验证", priority: "medium", status: "in_progress" },
+          ],
+        });
+      });
+      emitStep(650, () => {
+        this.emit({
+          type: "tool",
+          id: runId,
+          callId: "call_test",
+          title: "运行测试",
+          kind: "execute",
+          status: "completed",
+        });
+        const reply = "权限已确认，最小验证通过。";
+        this.append(conversationId, {
+          id: this.id("msg"),
+          role: "assistant",
+          text: reply,
+        });
+        this.active.delete(runId);
+        this.emit({ type: "delta", id: runId, text: reply });
+        this.emit({ type: "done", id: runId });
+      });
+      return;
+    }
+    emitStep(20, () => {
+      const reply = optionId === null ? "已取消权限请求。" : "已拒绝权限请求。";
+      this.append(conversationId, {
+        id: this.id("msg"),
+        role: "assistant",
+        text: reply,
+      });
+      this.active.delete(runId);
+      this.emit({ type: "delta", id: runId, text: reply });
+      this.emit({ type: "done", id: runId });
+    });
   }
 
   private handleCancel(request: CancelRequest): void {

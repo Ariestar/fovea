@@ -1,5 +1,6 @@
 import { Clipboard, effect, signal, Text, View } from "nsh";
 import { Hairline, Press } from "./atoms";
+import { enterMotion, transitionStyle } from "./motion";
 import { extractEvidence, refLabel } from "./evidence";
 import type { EvidenceItem } from "./evidence";
 import type { ChatMessage } from "../model";
@@ -234,8 +235,12 @@ function Detail(props: {
   failed: () => boolean;
   onCopy: () => void;
 }) {
+  const motion = enterMotion("rise", "fast");
   return (
-    <View class="flex-col gap-[6px] rounded-(--radius-control) border border-rule bg-card p-[8px]">
+    <View
+      class="flex-col gap-[6px] rounded-(--radius-control) border border-rule bg-card p-[8px]"
+      style={{ ...motion.style, ...transitionStyle("background-color, border-color", "normal") }}
+    >
       <View class="flex-row items-center gap-[6px]">
         <Text
           class="text-(--size-caption) font-mono text-subtle flex-1"

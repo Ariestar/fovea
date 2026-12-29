@@ -12,7 +12,10 @@ export interface UiPrefs {
   lastConversationByHome: Record<string, string>;
   seenCounts: Record<string, number>;
   readingPositions: Record<string, ReadingPosition>;
+  /** Legacy per-Home choice; kept so old storage parses and acts as a fallback. */
   agentByHome: Record<string, string | null>;
+  /** The Agent chosen for each conversation (and branch draft) key. */
+  agentByConversation: Record<string, string>;
   drafts: Record<string, string>;
   stash: StashItem[];
 }
@@ -30,6 +33,7 @@ export function defaultPrefs(): UiPrefs {
     seenCounts: {},
     readingPositions: {},
     agentByHome: {},
+    agentByConversation: {},
     drafts: {},
     stash: [],
   };
@@ -100,6 +104,10 @@ export function parsePrefs(text: string | null | undefined): UiPrefs {
   for (const [key, value] of Object.entries(agents)) {
     if (value === null || typeof value === "string") agentByHome[key] = value;
   }
+  const agentByConversation: Record<string, string> = {};
+  for (const [key, value] of Object.entries(record<unknown>(raw.agentByConversation))) {
+    if (typeof value === "string" && value.length > 0) agentByConversation[key] = value;
+  }
   const drafts: Record<string, string> = {};
   for (const [key, value] of Object.entries(record<unknown>(raw.drafts))) {
     if (typeof value === "string" && value.length > 0) drafts[key] = value;
@@ -117,6 +125,7 @@ export function parsePrefs(text: string | null | undefined): UiPrefs {
     seenCounts: numbers(raw.seenCounts),
     readingPositions: positions(raw.readingPositions),
     agentByHome,
+    agentByConversation,
     drafts,
     stash: stash(raw.stash),
   };

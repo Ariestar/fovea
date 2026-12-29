@@ -1,3 +1,4 @@
+import type { ContextMenuEvent } from "nsh";
 import { TextView } from "nsh/base";
 
 /** Reading typography of message bodies, built on the theme's semantic tokens. */
@@ -40,7 +41,16 @@ const CONTEXT_MENU = [{ id: "copy", label: "复制" }];
  * selection, copying and code-block copy. Reads its text through an accessor
  * so recycled List cells update in place.
  */
-export function MessageBody(props: { text: () => string; streaming?: boolean }) {
+export function MessageBody(props: {
+  text: () => string;
+  streaming?: boolean;
+  /**
+   * When set, the message's own context menu handles right-press (and
+   * Shift+F10) instead of TextView's built-in copy menu, so right-drag can
+   * start on the message body. Text stays selectable and copyable by keyboard.
+   */
+  onContextMenu?: (event: ContextMenuEvent) => void;
+}) {
   return (
     <TextView
       markdown={props.text()}
@@ -48,7 +58,8 @@ export function MessageBody(props: { text: () => string; streaming?: boolean }) 
       options={props.streaming ? STREAM_OPTIONS : OPTIONS}
       classes={CLASSES}
       codeBlockActions={CODE_ACTIONS}
-      contextMenu={CONTEXT_MENU}
+      contextMenu={props.onContextMenu ? [] : CONTEXT_MENU}
+      onContextMenu={props.onContextMenu}
     />
   );
 }

@@ -4,6 +4,7 @@ import type { JSX } from "nsh";
 import { BranchDialog, ConnectDialog, HomeDialog, StashDialog, ThinkDialog } from "./dialogs";
 import type { BranchSeed } from "./dialogs";
 import { Conversation } from "./Conversation";
+import { createPresence, transitionStyle } from "./motion";
 import { RightPanel } from "./RightPanel";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
@@ -22,6 +23,19 @@ export function Shell(props: { store: FoveaStore }) {
   const stashOpen = signal(false);
   const branchOpen = signal(false);
   const branchSeed = signal<BranchSeed | null>(null);
+
+  const desktopSidebar = createPresence(() => !compact() && !sidebarHidden(), {
+    enter: "fromLeft",
+    exit: "fromLeft",
+    enterSpeed: "fast",
+    exitSpeed: "instant",
+  });
+  const desktopRight = createPresence(() => !compact() && rightOpen(), {
+    enter: "fromRight",
+    exit: "fromRight",
+    enterSpeed: "fast",
+    exitSpeed: "instant",
+  });
 
   let drag: { x: number; y: number } | null = null;
   const toggleSidebar = () => {
@@ -47,14 +61,28 @@ export function Shell(props: { store: FoveaStore }) {
   );
 
   return (
-    <View class="flex-1 flex-row bg-canvas pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-      <If when={!compact() && !sidebarHidden()}>
-        <View class="bg-sidebar border-r border-rule" style={{ width: sidebarWidth }}>
+    <View
+      class="flex-1 flex-row bg-canvas pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+      style={transitionStyle("background-color", "normal")}
+    >
+      <If when={desktopSidebar.mounted()}>
+        <View
+          testID="sidebar-panel"
+          class="bg-sidebar border-r border-rule overflow-hidden"
+          style={{
+            width: sidebarWidth,
+            ...desktopSidebar.motion.style,
+            ...transitionStyle("background-color, border-color", "normal"),
+          }}
+        >
           {sidebar()}
         </View>
       </If>
 
-      <View class="flex-1 min-w-0 flex-col bg-background">
+      <View
+        class="flex-1 min-w-0 flex-col bg-background"
+        style={transitionStyle("background-color", "normal")}
+      >
         <Topbar
           store={store}
           compact={compact()}
@@ -88,9 +116,18 @@ export function Shell(props: { store: FoveaStore }) {
             compact={compact()}
             onOpenBranch={(seed) => openBranch(seed)}
             onShowEvidence={() => rightOpen.set(true)}
+            onOpenPark={() => stashOpen.set(true)}
           />
-          <If when={!compact() && rightOpen()}>
-            <View style={{ width: rightWidth }}>
+          <If when={desktopRight.mounted()}>
+            <View
+              testID="right-panel"
+              class="overflow-hidden"
+              style={{
+                width: rightWidth,
+                ...desktopRight.motion.style,
+                ...transitionStyle("border-color", "normal"),
+              }}
+            >
               <RightPanel store={store} onClose={() => rightOpen.set(false)} />
             </View>
           </If>
@@ -105,7 +142,7 @@ export function Shell(props: { store: FoveaStore }) {
         popupClass="bg-sidebar"
         popupStyle={{ width: 282 }}
         backdropClass="bg-scrim/30"
-        accessibilityLabel="分支与暂存"
+        accessibilityLabel="分支与 Parked"
       >
         {sidebar(() => mobileNav.set(false))}
       </Sheet>

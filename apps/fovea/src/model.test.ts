@@ -4,13 +4,16 @@ import {
   conversationKey,
   contextMessages,
   dedupeMessages,
+  mergeToolCall,
   mergeWithPending,
   newestFirst,
   reentryIndex,
   titleFromText,
+  toAgent,
   toConversation,
+  upsertPermissionPrompt,
 } from "./model";
-import type { ChatMessage, Conversation, PendingMessage } from "./model";
+import type { ChatMessage, Conversation, PendingMessage, ToolCall } from "./model";
 
 const lines = [
   {
@@ -128,4 +131,82 @@ test("keys split and dedupe keeps order", () => {
     { id: "2", role: "assistant", text: "b" },
   ];
   expect(dedupeMessages(messages).length).toBe(2);
+});
+
+test("maps Agent model and permission mode from agents.list", () => {
+  const agent = toAgent({
+    id: "a1",
+    name: "Claude Code",
+    homeId: "h1",
+    model: "claude-sonnet-5-6",
+    permissionMode: "ask",
+  });
+  expect(agent).toEqual({
+    id: "a1",
+    name: "Claude Code",
+    homeId: "h1",
+    model: "claude-sonnet-5-6",
+    permissionMode: "ask",
+  });
+  expect(toAgent({ id: "a2", name: "Reviewer", permission_mode: "full_access" })).toEqual({
+    id: "a2",
+    name: "Reviewer",
+    permissionMode: "full_access",
+  });
+  // Unknown or missing modes stay undeclared; they are never treated as ask.
+  expect(toAgent({ id: "a3", name: "Old", permissionMode: "custom" })).toEqual({
+    id: "a3",
+    name: "Old",
+  });
+});
+
+test("tool snapshots update by callId and keep the existing order", () => {
+  const first: ToolCall = {
+    callId: "c1",
+    title: "运行测试",
+    kind: "execute",
+    status: "in_progress",
+    details: "bun test",
+  };
+  const second: ToolCall = { callId: "c2", title: "读取文件" };
+  const updated = mergeToolCall([first, second], {
+    callId: "c1",
+    title: "运行测试",
+    status: "completed",
+  });
+  expect(updated.length).toBe(2);
+  expect(updated[0]).toEqual({
+    callId: "c1",
+    title: "运行测试",
+    kind: "execute",
+    status: "completed",
+    details: "bun test",
+  });
+  expect(updated[1].callId).toBe("c2");
+  const appended = mergeToolCall(updated, { callId: "c3", title: "新工具", status: "pending" });
+  expect(appended.map((tool) => tool.callId)).toEqual(["c1", "c2", "c3"]);
+});
+
+test("duplicate permission events keep the pending decision state", () => {
+  const options = [
+    { optionId: "allow_once", name: "允许一次", kind: "allow_once" },
+    { optionId: "reject_once", name: "拒绝", kind: "reject_once" },
+  ];
+  const first = upsertPermissionPrompt([], {
+    requestId: "r1",
+    title: "允许运行命令？",
+    options,
+  });
+  expect(first[0].busy).toBe(false);
+  expect(first[0].pendingOptionId).toBe(null);
+  const busy = [{ ...first[0], busy: true, pendingOptionId: "allow_once" }];
+  const duplicate = upsertPermissionPrompt(busy, {
+    requestId: "r1",
+    title: "允许运行命令？",
+    options: options.slice(0, 1),
+  });
+  expect(duplicate.length).toBe(1);
+  expect(duplicate[0].busy).toBe(true);
+  expect(duplicate[0].pendingOptionId).toBe("allow_once");
+  expect(duplicate[0].options.length).toBe(1);
 });

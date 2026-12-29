@@ -2,6 +2,8 @@ import { Scroll, signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Checkbox, Dialog, Input, Tab, Tabs } from "nsh/base";
 import { Badge, Dot, Glyph, Press } from "./atoms";
+import { enterMotion, transitionStyle } from "./motion";
+import type { StashItem } from "../model";
 import type { FoveaStore } from "../store";
 
 const DIALOG =
@@ -72,6 +74,8 @@ export function ConnectDialog(props: {
 
   return (
     <Dialog
+      animation="fade"
+      style={transitionStyle("background-color, border-color", "normal")}
       open={props.open}
       onOpenChange={(event) => close(event.open)}
       accessibilityLabel="连接工作环境"
@@ -181,6 +185,8 @@ export function HomeDialog(props: {
 
   return (
     <Dialog
+      animation="fade"
+      style={transitionStyle("background-color, border-color", "normal")}
       open={props.open}
       onOpenChange={(event) => {
         if (!event.open) creating.set(false);
@@ -307,6 +313,8 @@ export function BranchDialog(props: {
 
   return (
     <Dialog
+      animation="fade"
+      style={transitionStyle("background-color, border-color", "normal")}
       open={props.open}
       onOpenChange={(event) => props.onOpenChange(event.open)}
       accessibilityLabel="新建分支"
@@ -453,16 +461,18 @@ export function ThinkDialog(props: {
 
   return (
     <Dialog
+      animation="fade"
+      style={transitionStyle("background-color, border-color", "normal")}
       open={props.open}
       onOpenChange={(event) => props.onOpenChange(event.open)}
-      accessibilityLabel="沉思"
+      accessibilityLabel="Contemplate"
       accessibilityDescription="只在本机书写，不发送、不执行。"
       class={`${DIALOG} max-w-[760px] h-[72%]`}
       backdropClass="bg-scrim/40"
     >
       <DialogHeader
         leading={<Glyph mark="✳" />}
-        title="沉思"
+        title="Contemplate"
         subtitle="不发送 · 不执行 · 只在本机"
         trailing={
           <If when={messages().length > 0}>
@@ -475,7 +485,7 @@ export function ThinkDialog(props: {
                   confirming.set(true);
                 }
               }}
-              label="清空沉思"
+              label="Clear Contemplate"
               class="h-[22px] px-[5px]"
             >
               <Text class="text-(--size-caption) font-mono text-subtle">
@@ -491,25 +501,11 @@ export function ThinkDialog(props: {
         <View class="flex-col gap-[10px]">
           <Each of={messages()} key={(message) => message.id}>
             {(message) => (
-              <View class="flex-col gap-[3px]">
-                <View selectable>
-                  <Text class="text-(--size-body) leading-[1.7] text-ink">{message().text}</Text>
-                </View>
-                <View class="flex-row items-center gap-[8px]">
-                  <Press
-                    onPress={() => store.addStash(message().text, "沉思")}
-                    class="h-[20px] px-[3px]"
-                  >
-                    <Text class="text-(--size-caption) font-mono text-subtle">暂存</Text>
-                  </Press>
-                  <Press
-                    onPress={() => sendToDraft(message().text)}
-                    class="h-[20px] px-[3px]"
-                  >
-                    <Text class="text-(--size-caption) font-mono text-subtle">放到输入框</Text>
-                  </Press>
-                </View>
-              </View>
+              <ContemplateNote
+                message={message}
+                onPark={() => store.addStash(message().text, "Contemplate")}
+                onDraft={() => sendToDraft(message().text)}
+              />
             )}
           </Each>
         </View>
@@ -541,65 +537,152 @@ export function ThinkDialog(props: {
   );
 }
 
+function ContemplateNote(props: {
+  message: () => { id: string; text: string };
+  onPark: () => void;
+  onDraft: () => void;
+}) {
+  const motion = enterMotion("rise", "fast");
+  return (
+    <View class="flex-col gap-[3px]" style={motion.style}>
+      <View selectable>
+        <Text class="text-(--size-body) leading-[1.7] text-ink">{props.message().text}</Text>
+      </View>
+      <View class="flex-row items-center gap-[8px]">
+        <Press onPress={props.onPark} testID="think-park" label="Park" class="h-[20px] px-[3px]">
+          <Text class="text-(--size-caption) font-mono text-subtle">Park</Text>
+        </Press>
+        <Press onPress={props.onDraft} label="放到输入框" class="h-[20px] px-[3px]">
+          <Text class="text-(--size-caption) font-mono text-subtle">放到输入框</Text>
+        </Press>
+      </View>
+    </View>
+  );
+}
+
 export function StashDialog(props: {
   store: FoveaStore;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const store = props.store;
+  const draft = signal("");
+
+  const close = (open: boolean) => {
+    if (!open) draft.set("");
+    props.onOpenChange(open);
+  };
+
+  const park = (text?: string) => {
+    const value = (text ?? draft()).trim();
+    if (!value) return;
+    store.addStash(value, "Parked");
+    draft.set("");
+    props.onOpenChange(false);
+  };
+
   return (
     <Dialog
+      animation="fade"
+      style={transitionStyle("background-color, border-color", "normal")}
       open={props.open}
-      onOpenChange={(event) => props.onOpenChange(event.open)}
-      accessibilityLabel="暂存"
-      accessibilityDescription="暂存只在本机，不会自动发送。"
-      class={`${DIALOG} max-w-[560px] max-h-[72%]`}
+      onOpenChange={(event) => close(event.open)}
+      accessibilityLabel="Park a thought"
+      accessibilityDescription="Parked thoughts stay on this device."
+      class={`${DIALOG} max-w-[560px] max-h-[78%]`}
       backdropClass="bg-scrim/30"
     >
       <DialogHeader
         leading={<Glyph mark="◫" />}
-        title="暂存"
-        onClose={() => props.onOpenChange(false)}
+        title="Park a thought"
+        onClose={() => close(false)}
       />
-      <Text class="text-(--size-caption) text-muted-foreground">
-        暂存只在本机，不会自动发送。
-      </Text>
+      <View class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[6px]">
+        <Input
+          testID="park-input"
+          value={draft()}
+          onChange={(event) => draft.set(event.value)}
+          onSubmit={(event) => park(event.text)}
+          placeholder="Park it; stay in flow…"
+          multiline
+          submitBehavior="submit"
+          autoFocus
+          class="w-full min-h-[40px] max-h-[120px] text-(--size-body) text-ink"
+          style={{ backgroundColor: "transparent" }}
+          scrollbar={false}
+        />
+        <View class="flex-row items-center gap-[8px]">
+          <Text class="text-(--size-caption) font-mono text-subtle flex-1">
+            Enter park · Esc cancel
+          </Text>
+          <Press
+            onPress={() => park()}
+            disabled={!draft().trim()}
+            testID="park-save"
+            label="Park"
+            class="h-[24px] px-[10px] bg-ink"
+          >
+            <Text class="text-(--size-label) text-background">Park</Text>
+          </Press>
+        </View>
+      </View>
       <Scroll class="flex-1" contentClass="py-[2px]">
         <View class="flex-col gap-[6px]">
           <Each of={store.stash()} key={(item) => item.id}>
             {(item) => (
-              <View class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[5px]">
-                <View selectable>
-                  <Text class="text-(--size-label) leading-[1.6] text-ink" style={{ numberOfLines: 6 }}>
-                    {item().text}
-                  </Text>
-                </View>
-                <View class="flex-row items-center gap-[8px]">
-                  <Text class="text-(--size-caption) font-mono text-subtle flex-1">{item().source}</Text>
-                  <Press
-                    onPress={() => store.useStash(item().id)}
-                    label="放到输入框"
-                    class="h-[22px] px-[5px]"
-                  >
-                    <Text class="text-(--size-caption) text-muted-foreground">放到输入框</Text>
-                  </Press>
-                  <Press
-                    onPress={() => store.removeStash(item().id)}
-                    label="删除暂存"
-                    class="h-[22px] px-[4px]"
-                  >
-                    <Text class="text-(--size-caption) text-subtle">×</Text>
-                  </Press>
-                </View>
-              </View>
+              <ParkedDialogItem
+                item={item}
+                onUse={() => {
+                  const parked = item();
+                  const key = store.draftKey();
+                  const current = store.draft();
+                  store.useStash(parked.id);
+                  if (!store.key() && key) {
+                    store.setDraft(key, current ? `${current}\n${parked.text}` : parked.text);
+                  }
+                  close(false);
+                }}
+                onRemove={() => store.removeStash(item().id)}
+              />
             )}
           </Each>
           <If when={store.stash().length === 0}>
-            <Text class="text-(--size-caption) text-subtle py-[20px] text-center">还没有暂存。</Text>
+            <Text class="text-(--size-caption) text-subtle py-[12px] text-center">
+              Nothing parked yet.
+            </Text>
           </If>
         </View>
       </Scroll>
     </Dialog>
+  );
+}
+
+function ParkedDialogItem(props: {
+  item: () => StashItem;
+  onUse: () => void;
+  onRemove: () => void;
+}) {
+  const motion = enterMotion("fade", "instant");
+  return (
+    <View
+      class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[5px]"
+      style={{ ...motion.style, ...transitionStyle("background-color, border-color", "normal") }}
+    >
+      <View selectable>
+        <Text class="text-(--size-label) leading-[1.6] text-ink" style={{ numberOfLines: 6 }}>
+          {props.item().text}
+        </Text>
+      </View>
+      <View class="flex-row items-center gap-[8px]">
+        <Text class="text-(--size-caption) font-mono text-subtle flex-1">{props.item().source}</Text>
+        <Press onPress={props.onUse} label="放到输入框" class="h-[22px] px-[5px]">
+          <Text class="text-(--size-caption) text-muted-foreground">放到输入框</Text>
+        </Press>
+        <Press onPress={props.onRemove} label="删除" class="h-[22px] px-[4px]">
+          <Text class="text-(--size-caption) text-subtle">×</Text>
+        </Press>
+      </View>
+    </View>
   );
 }
 

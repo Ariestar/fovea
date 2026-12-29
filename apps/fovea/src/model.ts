@@ -1,3 +1,4 @@
+import type { PermissionMode } from "./transport";
 /** Pure data shapes and derivations; no signals, sockets or rendering here. */
 
 export interface HomeInfo {
@@ -10,6 +11,36 @@ export interface AgentInfo {
   id: string;
   name: string;
   homeId?: string;
+  /** Model reported by `agents.list`; absent when the backend does not say. */
+  model?: string;
+  /** Permission policy reported by `agents.list`; absent when undeclared. */
+  permissionMode?: PermissionMode;
+}
+export interface ToolCall {
+  callId: string;
+  title: string;
+  kind?: string;
+  status?: string;
+  details?: string;
+}
+export interface PlanEntry {
+  content: string;
+  priority?: string;
+  status?: string;
+}
+export interface PermissionOption {
+  optionId: string;
+  name: string;
+  kind: string;
+}
+/** A permission request waiting in the active run; answers are per requestId. */
+export interface PermissionPrompt {
+  requestId: string;
+  title: string;
+  options: PermissionOption[];
+  busy: boolean;
+  pendingOptionId: string | null;
+  error: string | null;
 }
 
 /** A conversation as fovead's store keeps it (`Line`). */
@@ -46,10 +77,17 @@ export interface Run {
   conversationId: string;
   agentId: string;
   agentName: string;
+  permissionMode?: PermissionMode;
   userText: string;
   text: string;
   status: RunStatus;
   startedAt: number;
+  /** Tool-call snapshots updated in place by callId. */
+  tools: ToolCall[];
+  /** Latest plan reported for this run, or null when none arrived. */
+  plan: PlanEntry[] | null;
+  /** Permission requests waiting for an explicit decision. */
+  permissions: PermissionPrompt[];
 }
 
 export type RunNoteKind = "error" | "cancelled" | "disconnected";
@@ -118,13 +156,29 @@ export function toHome(value: unknown): HomeInfo | null {
   return { id, name, isDefault: raw.isDefault === true };
 }
 
+export function toPermissionMode(value: unknown): PermissionMode | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase().replace(/-/g, "_");
+  if (normalized === "ask") return "ask";
+  if (normalized === "full_access" || normalized === "fullaccess") return "full_access";
+  return undefined;
+}
 export function toAgent(value: unknown): AgentInfo | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
   const id = asString(raw.id);
   const name = asString(raw.name);
   if (!id || !name) return null;
-  return { id, name, homeId: asString(raw.homeId) ?? undefined };
+  const homeId = asString(raw.homeId) ?? asString(raw.home_id);
+  const model = asString(raw.model);
+  const permissionMode = toPermissionMode(raw.permissionMode ?? raw.permission_mode);
+  return {
+    id,
+    name,
+    ...(homeId ? { homeId } : {}),
+    ...(model ? { model } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
+  };
 }
 
 export function toMessage(value: unknown): ChatMessage | null {
@@ -263,6 +317,49 @@ export function contextMessages(
   return { picked, missing };
 }
 
+/** Applies a tool snapshot by callId: unknown calls append, known calls update in place. */
+export function mergeToolCall(
+  tools: readonly ToolCall[],
+  update: ToolCall,
+): ToolCall[] {
+  const index = tools.findIndex((tool) => tool.callId === update.callId);
+  if (index < 0) return [...tools, update];
+  return tools.map((tool, at) => {
+    if (at !== index) return tool;
+    return {
+      ...tool,
+      title: update.title,
+      ...(update.kind !== undefined ? { kind: update.kind } : {}),
+      ...(update.status !== undefined ? { status: update.status } : {}),
+      ...(update.details !== undefined ? { details: update.details } : {}),
+    };
+  });
+}
+/** Adds or refreshes a permission request; a duplicate keeps its pending state. */
+export function upsertPermissionPrompt(
+  prompts: readonly PermissionPrompt[],
+  incoming: { requestId: string; title: string; options: PermissionOption[] },
+): PermissionPrompt[] {
+  const index = prompts.findIndex((prompt) => prompt.requestId === incoming.requestId);
+  if (index < 0) {
+    return [
+      ...prompts,
+      {
+        requestId: incoming.requestId,
+        title: incoming.title,
+        options: incoming.options,
+        busy: false,
+        pendingOptionId: null,
+        error: null,
+      },
+    ];
+  }
+  return prompts.map((prompt, at) =>
+    at === index
+      ? { ...prompt, title: incoming.title, options: incoming.options }
+      : prompt,
+  );
+}
 export function shortId(id: string): string {
   return id.length > 18 ? `${id.slice(0, 10)}…${id.slice(-4)}` : id;
 }

@@ -1,5 +1,6 @@
-import { Text, View } from "nsh";
+import { createMotion, effect, Text, View } from "nsh";
 import { Dot, Glyph, Press } from "./atoms";
+import { motionSpec, transitionStyle } from "./motion";
 import type { FoveaStore } from "../store";
 
 export interface TopbarProps {
@@ -22,8 +23,19 @@ export function Topbar(props: TopbarProps) {
   const parent = () => store.parentOf() ?? store.conversations().find(line => line.id === store.draftParentId());
   const online = () => store.connection() === "online";
 
+  const pathMotion = createMotion({ initial: { opacity: 0, translateY: -2 } });
+  effect(() => {
+    store.key();
+    store.parentOf();
+    store.conversation();
+    void pathMotion.play(motionSpec("drop", "fast", true));
+  });
+
   return (
-    <View class="h-[52px] flex-row items-center gap-(--space-row) px-4 bg-background">
+    <View
+      class="h-[52px] flex-row items-center gap-(--space-row) px-4 bg-background"
+      style={transitionStyle("background-color", "normal")}
+    >
       <If
         when={props.compact || !props.sidebarVisible}
         else={
@@ -63,7 +75,7 @@ export function Topbar(props: TopbarProps) {
       <Text class="text-(--size-caption) text-subtle">/</Text>
       </If>
 
-      <View class="flex-row items-center gap-[6px] min-w-0 flex-1">
+      <View class="flex-row items-center gap-[6px] min-w-0 flex-1" style={pathMotion.style}>
         <If when={parent()}>
           <Press testID="parent-line" label="返回上级分支" class="h-[32px] max-w-[45%] px-1"
             onPress={() => { const source = parent(); if (source) void store.selectConversation(source.id); }}>
@@ -82,8 +94,8 @@ export function Topbar(props: TopbarProps) {
         <If when={online()}>
           <Press onPress={props.onOpenBranch} label="新分支" testID="new-branch-top" class="w-[32px] h-[32px]"><Glyph mark="＋" /></Press>
         </If>
-        <Press onPress={props.onOpenThink} label="沉思" testID="top-think" class="w-[32px] h-[32px]"><Glyph mark="✳" /></Press>
-        <Press onPress={props.onOpenStash} label="暂存" testID="top-stash" class="w-[32px] h-[32px]"><Glyph mark="◫" /></Press>
+        <Press onPress={props.onOpenThink} label="Contemplate" testID="top-think" class="w-[32px] h-[32px]"><Glyph mark="✳" /></Press>
+        <Press onPress={props.onOpenStash} label="Park a thought" testID="top-stash" class="w-[32px] h-[32px]"><Glyph mark="◫" /></Press>
       </If>
       <If when={online() && store.conversation()}>
         <Press testID="quick-fork" onPress={() => store.beginBranch()} label="新建空白子分支" class="w-[34px] h-[34px]">

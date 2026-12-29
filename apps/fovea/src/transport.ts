@@ -10,11 +10,15 @@
  * ```text
  * client → fovead: { type: "auth", token }
  * fovead → client: { type: "ready" }
- * client → fovead: { type: "prompt", id, homeId, conversationId, agentId, text }
+ * client → fovead: { type: "prompt", id, homeId, conversationId, agentId, text, permissionMode? }
  * client → fovead: { type: "cancel", id }
  * client → fovead: { type: "resume", id, after }
  * client → fovead: { type: "rpc", id, method, params }
+ * client → fovead: { type: "permissionDecision", id, requestId, optionId }
  * fovead → client: { type: "delta", id, text, seq }
+ * fovead → client: { type: "tool", id, seq?, callId, title, kind?, status?, details? }
+ * fovead → client: { type: "plan", id, seq?, entries }
+ * fovead → client: { type: "permission", id, seq?, requestId, title, options }
  * fovead → client: { type: "done", id, seq }
  * fovead → client: { type: "error", id, message, seq }
  * fovead → client: { type: "error", id, message }        (control errors)
@@ -23,14 +27,27 @@
  *
  * Run events are numbered per run from 1. `resume` asks fovead to replay every
  * retained event with `seq > after` and then continue with live events; it does
- * not start or repeat a prompt. A control error (resume rejected, invalid
- * request, subscriber fell behind) has no `seq` and is not part of a run
- * stream.
+ * not start or repeat a prompt. Tool, plan and permission events may carry a
+ * `seq` and then follow the same ordered replay rules, or omit it and are
+ * delivered as transient run updates. A control error (resume rejected,
+ * invalid request, subscriber fell behind) has no `seq` and is not part of a
+ * run stream. `optionId: null` answers the permission request as cancelled.
  *
  * This file is types only. The implementation is in `./bridge.ts`.
  */
 
 /** A request the UI sends to fovead. `id` is required on every request. */
+export type PermissionMode = "ask" | "full_access";
+export interface PlanEntry {
+  content: string;
+  priority?: string;
+  status?: string;
+}
+export interface PermissionOption {
+  optionId: string;
+  name: string;
+  kind: string;
+}
 export type Request =
   | {
       type: "prompt";
@@ -39,14 +56,42 @@ export type Request =
       conversationId: string;
       agentId: string;
       text: string;
+      /** Sent when the selected agent declares its permission policy. */
+      permissionMode?: PermissionMode;
     }
   | { type: "cancel"; id: string }
   | { type: "resume"; id: string; after: number }
-  | { type: "rpc"; id: string; method: string; params: object };
+  | { type: "rpc"; id: string; method: string; params: object }
+  | {
+      type: "permissionDecision";
+      id: string;
+      requestId: string;
+      /** `null` answers the permission request as cancelled. */
+      optionId: string | null;
+    };
 
 /** An event fovead sends back, or a local transport error. */
 export type AgentEvent =
   | { type: "delta"; id: string; text: string; seq: number }
+  | {
+      type: "tool";
+      id: string;
+      seq?: number;
+      callId: string;
+      title: string;
+      kind?: string;
+      status?: string;
+      details?: string;
+    }
+  | { type: "plan"; id: string; seq?: number; entries: PlanEntry[] }
+  | {
+      type: "permission";
+      id: string;
+      seq?: number;
+      requestId: string;
+      title: string;
+      options: PermissionOption[];
+    }
   | { type: "done"; id: string; seq: number }
   | {
       type: "error";

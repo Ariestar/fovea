@@ -20,7 +20,56 @@ type Style = { value: string; title: string; colors: Palette };
 
 // Each appearance has its own list. Add only the colors that differ from the built-in theme.
 const standard: Style = { value: "default", title: "默认", colors: {} };
-const palettes: Record<Scheme, Style[]> = { light: [standard], dark: [standard] };
+const palettes: Record<Scheme, Style[]> = {
+  light: [
+    standard,
+    {
+      value: "paper",
+      title: "纸白",
+      colors: {
+        background: "#FCFAF5",
+        card: "#FFFDF8",
+        popover: "#FFFDF8",
+        canvas: "#F7F4EC",
+        sidebar: "#F2EEE4",
+        muted: "#EFEAE0",
+        "surface-2": "#E9E3D7",
+        hover: "#E7E0D2",
+        border: "#DCD5C7",
+        "rule-soft": "#E7E1D5",
+        foreground: "#221E16",
+        "muted-foreground": "#4D4638",
+        subtle: "#5F5747",
+        bubble: "#F0E9DA",
+        ring: "#8A5A1F",
+      },
+    },
+  ],
+  dark: [
+    standard,
+    {
+      value: "slate",
+      title: "石青",
+      colors: {
+        background: "#101318",
+        card: "#191E26",
+        popover: "#1D222B",
+        canvas: "#0E1116",
+        sidebar: "#151920",
+        muted: "#202630",
+        "surface-2": "#28303C",
+        hover: "#28303C",
+        border: "#343D4A",
+        "rule-soft": "#252D38",
+        foreground: "#EDF1F6",
+        "muted-foreground": "#B8C2CE",
+        subtle: "#9AA6B4",
+        bubble: "#1D2632",
+        ring: "#8FB4F2",
+      },
+    },
+  ],
+};
 export const stylesFor = (["light", "dark"] as const)
   .map(scheme => ({scheme, items: palettes[scheme].map(({value, title}) => ({value, title}))}))
   .filter(({items}) => items.length > 1);

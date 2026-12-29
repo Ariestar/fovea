@@ -1,10 +1,25 @@
-import { Canvas, effect, List, signal, Text, token, View } from "nsh";
-import { Dialog, Input } from "nsh/base";
-import type { CanvasRenderingContext2D, CanvasSize, InputRef, ListRef } from "nsh";
+import { Canvas, effect, List, Scroll, signal, Text, token, View } from "nsh";
+import type {
+  CanvasRenderingContext2D,
+  CanvasSize,
+  ContextMenuEvent,
+  ListRef,
+  MouseEvent,
+  Point,
+} from "nsh";
 import { Dot, Glyph, Press } from "./atoms";
+import { Composer } from "./Composer";
+import { isForkDrag, openMessageMenu } from "./ContextMenu";
 import { isReadingLayout, MessageBody } from "./MessageBody";
 import { conversationKey, reentryIndex } from "../model";
-import type { ChatMessage, Conversation as ConversationInfo, Run, RunNote } from "../model";
+import type {
+  ChatMessage,
+  Conversation as ConversationInfo,
+  PlanEntry,
+  Run,
+  RunNote,
+  ToolCall,
+} from "../model";
 import type { FoveaStore } from "../store";
 import { contentMax } from "../theme";
 
@@ -21,14 +36,24 @@ export interface ConversationProps {
   onOpenBranch: (seed: { messageId?: string } | null) => void;
   onShowEvidence: () => void;
   compact: boolean;
+  /** Opens the Park panel when the composer has no draft (supplied by Shell). */
+  onOpenPark?: () => void;
+}
+
+interface ForkGesture {
+  startX: number;
+  startY: number;
+  messageId: string;
+  armed: boolean;
 }
 
 export function Conversation(props: ConversationProps) {
   const store = props.store;
   let listRef: ListRef | null = null;
-  let inputRef: InputRef | null = null;
-  const agentOpen = signal(false);
   let restoredKey: string | null = null;
+  let gesture: ForkGesture | null = null;
+  const armedMessageId = signal<string | null>(null);
+  const expandedTools = signal<Record<string, boolean>>({});
 
   const rows = (): Row[] => {
     const home = store.homeId();
@@ -98,6 +123,7 @@ export function Conversation(props: ConversationProps) {
 
   effect(() => {
     const key = store.key();
+    expandedTools.set({});
     if (!key) {
       restoredKey = null;
       return;
@@ -142,16 +168,103 @@ export function Conversation(props: ConversationProps) {
       });
   };
 
-  const activeRun = () => store.currentRun();
-  const canSend = () => store.draft().trim().length > 0;
-
-  const submitText = (text: string) => {
-    if (!text.trim()) return;
-    void store.send(text);
+  const clearGesture = () => {
+    gesture = null;
+    armedMessageId.set(null);
+  };
+  const parkFromMenu = () => {
+    if (props.onOpenPark) {
+      props.onOpenPark();
+      return;
+    }
+    if (store.parkDraft("消息菜单")) return;
+    store.showNotice("写点内容再 Park，或从侧栏打开 Park 面板");
+  };
+  const openMenu = (messageId: string, at?: Point) => {
+    openMessageMenu({
+      ...(at ? { at } : {}),
+      canBranch: store.connection() === "online" && store.conversation() !== null,
+      onForkMessage: () => {
+        store.beginBranch(messageId);
+        if (store.draftParentId() && store.conversationId() === null) {
+          store.showNotice("已开出子 Agent 草稿 · 基于这条消息");
+        }
+      },
+      onBlankBranch: () => {
+        store.beginBranch();
+        if (store.draftParentId() && store.conversationId() === null) {
+          store.showNotice("已开出空白子分支草稿");
+        }
+      },
+      onPark: parkFromMenu,
+    });
+  };
+  const beginRightPress = (messageId: string, event: ContextMenuEvent) => {
+    if (event.pointerType === null) {
+      // Keyboard (Shift+F10 / Menu key) or assistive technology: no drag.
+      openMenu(messageId);
+      return;
+    }
+    gesture = {
+      startX: event.pagePosition.x,
+      startY: event.pagePosition.y,
+      messageId,
+      armed: false,
+    };
+    armedMessageId.set(null);
+  };
+  const onPaneMouseMove = (event: MouseEvent) => {
+    const active = gesture;
+    if (!active) return;
+    if (event.pressedButton !== "right") {
+      if (event.pressedButton === null || event.pressedButton === "left") clearGesture();
+      return;
+    }
+    const armed = isForkDrag(
+      { x: active.startX, y: active.startY },
+      event.pagePosition,
+    );
+    if (armed !== active.armed) {
+      active.armed = armed;
+      armedMessageId.set(armed ? active.messageId : null);
+    }
+  };
+  const onPaneMouseUp = (event: MouseEvent) => {
+    const active = gesture;
+    if (!active) return;
+    if (event.button !== "right") {
+      if (event.button !== null) clearGesture();
+      return;
+    }
+    const armed = isForkDrag(
+      { x: active.startX, y: active.startY },
+      event.pagePosition,
+    );
+    clearGesture();
+    if (armed) {
+      if (store.connection() === "online" && store.conversation() !== null) {
+        store.beginBranch(active.messageId);
+        if (store.draftParentId() && store.conversationId() === null) {
+          store.showNotice("已开出子 Agent 草稿 · 基于这条消息");
+        }
+      } else {
+        store.showNotice("连接后才能从这条消息分出子 Agent");
+      }
+      return;
+    }
+    openMenu(active.messageId, event.pagePosition);
+  };
+  const toggleTool = (callId: string) => {
+    expandedTools.update((all) => ({ ...all, [callId]: !all[callId] }));
   };
 
   return (
-    <View class="flex-1 min-w-0 flex-col bg-background">
+    <View
+      class="flex-1 min-w-0 flex-col bg-background"
+      onMouseMove={onPaneMouseMove}
+      onMouseUp={onPaneMouseUp}
+      onMouseLeave={clearGesture}
+    >
       <If
         when={rows().length === 0}
         else={
@@ -176,7 +289,17 @@ export function Conversation(props: ConversationProps) {
               </View>
             }
           >
-            {(row) => <RowCell store={store} row={row} onOpenBranch={props.onOpenBranch} />}
+            {(row) => (
+              <RowCell
+                store={store}
+                row={row}
+                armedMessageId={armedMessageId}
+                expandedTools={expandedTools}
+                onToggleTool={toggleTool}
+                onMessageContextMenu={beginRightPress}
+                onOpenMessageMenu={(messageId) => openMenu(messageId)}
+              />
+            )}
           </List>
         }
       >
@@ -187,177 +310,13 @@ export function Conversation(props: ConversationProps) {
 
       <View class="shrink-0 items-center bg-background px-[16px] pt-[4px] pb-[calc(env(keyboard-inset-height)+12px)]">
         <View class="w-full flex-col gap-[8px]" style={{ maxWidth: rows().length ? contentMax : 680 }}>
-          <If when={store.notice()}>
-            <Press
-              onPress={() => store.dismissNotice()}
-              label="关闭提示"
-              class="justify-start gap-[8px] px-[10px] py-[7px] bg-surface"
-            >
-              <Text class="flex-1 text-(--size-caption) text-muted-foreground" style={{ numberOfLines: 2 }}>
-                {store.notice() ?? ""}
-              </Text>
-              <Glyph mark="×" />
-            </Press>
-          </If>
-
-          <View class="rounded-(--radius-panel) border border-rule bg-card px-[16px] pt-[14px] pb-3 gap-2 focus-within:border-ring">
-            <Input
-              testID="composer"
-              ref={(node) => {
-                inputRef = node;
-              }}
-              value={store.draft()}
-              onChange={(event) => {
-                const key = store.draftKey();
-                if (key) store.setDraft(key, event.value);
-              }}
-              onSubmit={(event) => submitText(event.text)}
-              multiline
-              submitBehavior="submit"
-              returnKeyType="send"
-              placeholder={placeholder(store)}
-              class="w-full min-h-[44px] max-h-[180px] bg-card text-(--size-body) leading-[1.6] text-ink placeholder:text-subtle caret-ink"
-              scrollbar={false}
-            />
-            <View class="flex-row items-center gap-[6px]">
-              <If when={store.connection() === "online"}>
-              <Press
-                onPress={() => agentOpen.set(true)}
-                label="选择 agent"
-                testID="agent-chip"
-                class="h-[32px] px-[9px] bg-surface min-w-0 max-w-[55%]"
-              >
-                <Glyph mark="◇" />
-                <Text
-                  class="ml-[6px] shrink min-w-0 text-(--size-label) text-muted-foreground"
-                  style={{ numberOfLines: 1 }}
-                >
-                  {agentLabel(store)}
-                </Text>
-                <Text class="ml-[4px] text-(--size-caption) text-subtle">▾</Text>
-              </Press>
-              </If>
-              <View class="flex-1" />
-              <If when={store.connection() === "online" || !!activeRun()}>
-                <Press
-                  onPress={() => {
-                    const text = store.draft();
-                    if (!text.trim()) return;
-                    store.addStash(text, "输入框");
-                    const key = store.draftKey();
-                    if (key) store.setDraft(key, "");
-                  }}
-                  disabled={!canSend()}
-                  label="暂存想法"
-                  testID="composer-stash"
-                  class="h-[32px] px-[9px]"
-                >
-                  <Glyph mark="◫" />
-                  <Text class="ml-[5px] text-(--size-label) text-muted-foreground">暂存</Text>
-                </Press>
-              </If>
-              <If
-                when={activeRun()}
-                else={
-                  <Press
-                    onPress={() => {
-                      inputRef?.commitComposition();
-                      setTimeout(() => submitText(store.draft()), 0);
-                    }}
-                    disabled={!canSend()}
-                    label={store.connection() === "online" ? "发送" : "存入暂存"}
-                    testID="send"
-                    class="h-[32px] px-[12px] bg-ink"
-                  >
-                    <Text class="text-(--size-label) text-background font-medium">
-                      {store.connection() === "online" ? "发送" : "暂存"}
-                    </Text>
-                    <Text class="ml-[5px] text-(--size-label) text-background">↑</Text>
-                  </Press>
-                }
-              >
-                <Press
-                  onPress={() => store.cancelRun()}
-                  label="取消当前回复"
-                  testID="cancel-run"
-                  class="h-[32px] px-[10px] border border-rule-soft"
-                >
-                  <Dot tone="run" />
-                  <Text class="ml-[6px] text-(--size-label) text-ink">
-                    {activeRun()?.status === "cancelling" ? "取消中…" : "取消"}
-                  </Text>
-                </Press>
-              </If>
-            </View>
-          </View>
+          <Composer store={store} compact={props.compact} onOpenPark={props.onOpenPark} />
         </View>
       </View>
 
       <If when={!props.compact && rows().length === 0}><View class="flex-1" /></If>
-
-      <Dialog
-        open={agentOpen()}
-        onOpenChange={(event) => agentOpen.set(event.open)}
-        accessibilityLabel="选择 agent"
-        class="w-[92%] max-w-[420px] rounded-(--radius-panel) border border-rule bg-card p-[16px] gap-[10px]"
-        backdropClass="bg-scrim/30"
-      >
-        <View class="flex-row items-center gap-[8px]">
-          <Glyph mark="◇" />
-          <Text class="flex-1 text-(--size-title) font-semibold text-ink">选择 Agent</Text>
-          <Press onPress={() => agentOpen.set(false)} label="关闭" class="w-[28px] h-[28px]">
-            <Glyph mark="×" />
-          </Press>
-        </View>
-        <Press
-          onPress={() => {
-            store.selectAgent(null);
-            agentOpen.set(false);
-          }}
-          class={`min-h-[44px] px-[10px] py-[8px] justify-start ${store.selectedAgentId() === null ? "bg-surface" : ""}`}
-        >
-          <Dot tone={store.selectedAgentId() === null ? "ok" : "idle"} />
-          <View class="ml-[10px] flex-col flex-1">
-            <Text class="text-(--size-label) text-ink">仅记录，不执行</Text>
-          </View>
-        </Press>
-        <Each of={store.agents()} key={(agent) => agent.id}>
-          {(agent) => (
-            <Press
-              onPress={() => {
-                store.selectAgent(agent().id);
-                agentOpen.set(false);
-              }}
-              class={`min-h-[44px] px-[10px] py-[8px] justify-start ${store.selectedAgentId() === agent().id ? "bg-surface" : ""}`}
-            >
-              <Dot tone={store.selectedAgentId() === agent().id ? "ok" : "idle"} />
-              <View class="ml-[10px] flex-col flex-1">
-                <Text class="text-(--size-label) text-ink">{agent().name}</Text>
-              </View>
-            </Press>
-          )}
-        </Each>
-        <If when={store.agents().length === 0}>
-          <Text class="text-(--size-label) text-muted-foreground leading-[1.6]">
-            暂无可用 Agent
-          </Text>
-        </If>
-      </Dialog>
     </View>
   );
-}
-
-function placeholder(store: FoveaStore): string {
-  if (store.connection() !== "online") return "写下一个想法…";
-  const agent = store.agent();
-  if (!agent) return "写下一个想法…";
-  return `写给 ${agent.name}…`;
-}
-
-function agentLabel(store: FoveaStore): string {
-  if (store.connection() !== "online") return "仅记录";
-  const agent = store.agent();
-  return agent ? agent.name : "仅记录";
 }
 
 function ConversationOrigin(props: { store: FoveaStore; onShowEvidence: () => void }) {
@@ -397,7 +356,11 @@ function ConversationOrigin(props: { store: FoveaStore; onShowEvidence: () => vo
 function RowCell(props: {
   store: FoveaStore;
   row: () => Row;
-  onOpenBranch: (seed: { messageId?: string } | null) => void;
+  armedMessageId: () => string | null;
+  expandedTools: () => Record<string, boolean>;
+  onToggleTool: (callId: string) => void;
+  onMessageContextMenu: (messageId: string, event: ContextMenuEvent) => void;
+  onOpenMessageMenu: (messageId: string) => void;
 }) {
   const kind = () => props.row().kind;
   const divider = () => props.row() as Extract<Row, { kind: "divider" }>;
@@ -405,9 +368,29 @@ function RowCell(props: {
   const fork = () => props.row() as Extract<Row, { kind: "fork" }>;
   const run = () => props.row() as Extract<Row, { kind: "run" }>;
   const note = () => props.row() as Extract<Row, { kind: "note" }>;
+  const armed = () =>
+    kind() === "message" && props.armedMessageId() === message().message.id;
 
   return (
-    <View class="w-full self-center" style={{ maxWidth: contentMax }}>
+    <View
+      testID={kind() === "message" ? `message-${message().message.id}` : undefined}
+      focusable={kind() === "message"}
+      class={`w-full self-center rounded-(--radius-control) ${armed() ? "bg-surface" : ""}`}
+      style={{ maxWidth: contentMax }}
+      onContextMenu={(event) => {
+        if (kind() !== "message") return;
+        props.onMessageContextMenu(message().message.id, event);
+      }}
+      onKeyDown={(event) => {
+        if (kind() !== "message") return;
+        if (
+          event.key === "ContextMenu" ||
+          (event.key === "F10" && event.modifiers.shift)
+        ) {
+          props.onOpenMessageMenu(message().message.id);
+        }
+      }}
+    >
       <View class="flex-row items-stretch" style={{ opacity: props.row().dim ? 0.5 : 1 }}>
         <Canvas
           class="w-[34px] shrink-0 self-stretch"
@@ -423,7 +406,8 @@ function RowCell(props: {
             <MessageRow
               store={props.store}
               message={() => message().message}
-              onBranch={() => props.onOpenBranch({ messageId: message().message.id })}
+              armed={armed}
+              onContextMenu={(event) => props.onMessageContextMenu(message().message.id, event)}
               agentName={() => props.store.agent()?.name ?? "Agent"}
             />
           </If>
@@ -431,7 +415,12 @@ function RowCell(props: {
             <ForkRow store={props.store} child={() => fork().child} />
           </If>
           <If when={kind() === "run"}>
-            <RunRow store={props.store} run={() => run().run} />
+            <RunRow
+              store={props.store}
+              run={() => run().run}
+              expandedTools={props.expandedTools}
+              onToggleTool={props.onToggleTool}
+            />
           </If>
           <If when={kind() === "note"}>
             <NoteRow store={props.store} note={() => note().note} />
@@ -526,14 +515,6 @@ function drawTopology(cx: CanvasRenderingContext2D, size: CanvasSize, row: Row) 
   }
 }
 
-function BranchButton(props: { onPress: () => void; label: string; testID: string }) {
-  return (
-    <Press onPress={props.onPress} label={props.label} testID={props.testID} class="h-[24px] px-[6px]">
-      <Text class="text-(--size-caption) text-muted-foreground">分叉</Text>
-    </Press>
-  );
-}
-
 function DividerRow(props: { store: FoveaStore; count: () => number }) {
   return (
     <View class="flex-row items-center gap-[10px] py-[14px]">
@@ -554,10 +535,23 @@ function DividerRow(props: { store: FoveaStore; count: () => number }) {
   );
 }
 
+function ArmBadge(props: { messageId: () => string }) {
+  return (
+    <View
+      testID={`fork-arm-${props.messageId()}`}
+      class="ml-auto flex-row items-center gap-[5px] rounded-full bg-ink px-[8px] py-[3px]"
+    >
+      <Glyph mark="⑂" class="text-background" />
+      <Text class="text-(--size-caption) font-medium text-background">松开 → 子 Agent</Text>
+    </View>
+  );
+}
+
 function MessageRow(props: {
   store: FoveaStore;
   message: () => ChatMessage;
-  onBranch: () => void;
+  armed: () => boolean;
+  onContextMenu: (event: ContextMenuEvent) => void;
   agentName: () => string;
 }) {
   return (
@@ -569,13 +563,11 @@ function MessageRow(props: {
             <Dot tone="ok" />
             <Text class="text-(--size-caption) font-medium text-muted-foreground">{props.agentName()}</Text>
             <View class="flex-1" />
-            <BranchButton
-              onPress={props.onBranch}
-              label="从这条回复分叉"
-              testID={`branch-${props.message().id}`}
-            />
+            <If when={props.armed()}>
+              <ArmBadge messageId={() => props.message().id} />
+            </If>
           </View>
-          <MessageBody text={() => props.message().text} />
+          <MessageBody text={() => props.message().text} onContextMenu={props.onContextMenu} />
         </View>
       }
     >
@@ -587,14 +579,12 @@ function MessageRow(props: {
               <Text class="text-(--size-caption) text-subtle">
                 {props.message().pending ? "发送中…" : "你"}
               </Text>
-              <BranchButton
-                onPress={props.onBranch}
-                label="从这条消息分叉"
-                testID={`branch-${props.message().id}`}
-              />
+              <If when={props.armed()}>
+                <ArmBadge messageId={() => props.message().id} />
+              </If>
             </View>
             <View class="max-w-[86%] rounded-(--radius-panel) border border-rule-soft bg-bubble px-[12px] py-[9px]">
-              <MessageBody text={() => props.message().text} />
+              <MessageBody text={() => props.message().text} onContextMenu={props.onContextMenu} />
             </View>
           </View>
         }
@@ -603,13 +593,11 @@ function MessageRow(props: {
           <View class="flex-row items-center gap-[8px] mb-[4px]">
             <Text class="text-(--size-caption) font-medium text-muted-foreground">你</Text>
             <View class="flex-1" />
-            <BranchButton
-              onPress={props.onBranch}
-              label="从这条消息分叉"
-              testID={`branch-${props.message().id}`}
-            />
+            <If when={props.armed()}>
+              <ArmBadge messageId={() => props.message().id} />
+            </If>
           </View>
-          <MessageBody text={() => props.message().text} />
+          <MessageBody text={() => props.message().text} onContextMenu={props.onContextMenu} />
         </View>
       </If>
     </If>
@@ -637,14 +625,150 @@ function ForkRow(props: { store: FoveaStore; child: () => ConversationInfo }) {
   );
 }
 
-function RunRow(props: { store: FoveaStore; run: () => Run }) {
+function planMark(status?: string): string {
+  const value = (status ?? "").toLowerCase();
+  if (value === "completed" || value === "done") return "✓";
+  if (value === "in_progress" || value === "running" || value === "active") return "●";
+  if (value === "failed" || value === "error") return "✕";
+  return "○";
+}
+function planStatusClass(status?: string): string {
+  const value = (status ?? "").toLowerCase();
+  if (value === "completed" || value === "done") return "text-verified";
+  if (value === "in_progress" || value === "running" || value === "active") return "text-warn";
+  if (value === "failed" || value === "error") return "text-danger";
+  return "text-subtle";
+}
+function toolTone(status?: string): "idle" | "run" | "error" | "ok" {
+  const value = (status ?? "").toLowerCase();
+  if (value === "completed" || value === "done" || value === "success") return "ok";
+  if (value === "failed" || value === "error") return "error";
+  if (
+    value === "in_progress" ||
+    value === "running" ||
+    value === "pending" ||
+    value === "active"
+  ) {
+    return "run";
+  }
+  return "idle";
+}
+function toolStatusLabel(status?: string): string {
+  const value = (status ?? "").toLowerCase();
+  if (!value) return "";
+  if (value === "pending") return "等待中";
+  if (value === "in_progress" || value === "running" || value === "active") return "进行中";
+  if (value === "completed" || value === "done" || value === "success") return "完成";
+  if (value === "failed" || value === "error") return "失败";
+  if (value === "cancelled" || value === "canceled") return "已取消";
+  return status ?? "";
+}
+
+function PlanCard(props: { plan: () => PlanEntry[] }) {
+  return (
+    <View
+      testID="plan"
+      class="mb-[8px] flex-col gap-[5px] rounded-(--radius-control) border border-rule-soft bg-surface px-[10px] py-[8px]"
+    >
+      <Text class="text-(--size-caption) font-mono text-subtle">Plan</Text>
+      <Each of={props.plan()} key="index">
+        {(entry) => (
+          <View class="flex-row items-start gap-[6px]">
+            <Text class={`w-[12px] text-(--size-label) ${planStatusClass(entry().status)}`}>
+              {planMark(entry().status)}
+            </Text>
+            <Text class="flex-1 text-(--size-label) leading-[1.5] text-ink">
+              {entry().content}
+            </Text>
+            <If when={entry().priority}>
+              <Text class="text-(--size-caption) font-mono text-subtle">
+                {entry().priority ?? ""}
+              </Text>
+            </If>
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+}
+
+function ToolRow(props: {
+  tool: () => ToolCall;
+  expanded: () => boolean;
+  onToggle: () => void;
+}) {
+  const details = () => props.tool().details ?? "";
+  const hasDetails = () => details().trim().length > 0;
+  const statusLabel = () => toolStatusLabel(props.tool().status);
+  return (
+    <View class="flex-col">
+      <Press
+        testID={`tool-${props.tool().callId}`}
+        label={`工具调用：${props.tool().title}`}
+        onPress={() => {
+          if (hasDetails()) props.onToggle();
+        }}
+        class="min-h-[30px] px-[6px] py-[4px] justify-start gap-[7px]"
+      >
+        <Dot tone={toolTone(props.tool().status)} />
+        <Text
+          class="shrink min-w-0 text-(--size-label) text-ink"
+          style={{ numberOfLines: 1 }}
+        >
+          {props.tool().title}
+        </Text>
+        <If when={props.tool().kind}>
+          <Text
+            class="shrink text-(--size-caption) font-mono text-subtle"
+            style={{ numberOfLines: 1 }}
+          >
+            {props.tool().kind ?? ""}
+          </Text>
+        </If>
+        <If when={statusLabel()}>
+          <Text
+            class="shrink text-(--size-caption) text-muted-foreground"
+            style={{ numberOfLines: 1 }}
+          >
+            {statusLabel()}
+          </Text>
+        </If>
+        <View class="flex-1" />
+        <If when={hasDetails()}>
+          <Text class="text-(--size-caption) text-subtle">
+            {props.expanded() ? "▾" : "▸"}
+          </Text>
+        </If>
+      </Press>
+      <If when={props.expanded() && hasDetails()}>
+        <View class="mx-[6px] mb-[6px] rounded-(--radius-control) border border-rule-soft bg-surface px-[9px] py-[7px]">
+          <Scroll class="max-h-[220px]" contentClass="gap-[2px]">
+            <View selectable>
+              <Text class="font-mono text-(--size-caption) leading-[1.55] text-muted-foreground">
+                {details()}
+              </Text>
+            </View>
+          </Scroll>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+function RunRow(props: {
+  store: FoveaStore;
+  run: () => Run;
+  expandedTools: () => Record<string, boolean>;
+  onToggleTool: (callId: string) => void;
+}) {
+  const run = () => props.run();
   return (
     <View class="flex-col py-[8px]">
       <View class="flex-row items-center gap-[8px] mb-[4px]">
         <Dot tone="run" />
-        <Text class="text-(--size-caption) font-medium text-muted-foreground">{props.run().agentName}</Text>
+        <Text class="text-(--size-caption) font-medium text-muted-foreground">{run().agentName}</Text>
         <Text class="text-(--size-caption) text-subtle">
-          {props.run().status === "cancelling" ? "正在取消…" : "正在写"}
+          {run().status === "cancelling" ? "正在取消…" : "正在写"}
         </Text>
         <View class="flex-1" />
         <Press
@@ -655,8 +779,24 @@ function RunRow(props: { store: FoveaStore; run: () => Run }) {
           <Text class="text-(--size-caption) text-muted-foreground">取消</Text>
         </Press>
       </View>
+      <If when={(run().plan?.length ?? 0) > 0}>
+        <PlanCard plan={() => run().plan ?? []} />
+      </If>
+      <If when={run().tools.length > 0}>
+        <View testID="tool-calls" class="mb-[8px] flex-col gap-[3px]">
+          <Each of={run().tools} key={(tool) => tool.callId}>
+            {(tool) => (
+              <ToolRow
+                tool={tool}
+                expanded={() => Boolean(props.expandedTools()[tool().callId])}
+                onToggle={() => props.onToggleTool(tool().callId)}
+              />
+            )}
+          </Each>
+        </View>
+      </If>
       <If
-        when={props.run().text.length > 0}
+        when={run().text.length > 0}
         else={<Text class="text-(--size-body) leading-[1.7] text-ink">…</Text>}
       >
         <MessageBody text={() => props.run().text} streaming />

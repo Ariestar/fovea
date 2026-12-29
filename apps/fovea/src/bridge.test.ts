@@ -1246,3 +1246,424 @@ describe("server frame validation", () => {
     expect(error.message).toContain("second");
   });
 });
+
+
+describe("structured events and permission decisions", () => {
+  test("prompt permissionMode and permissionDecision frames are forwarded", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(event("delta", frame.id, 1, { text: "ok" }));
+        socket.send(event("done", frame.id, 2));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    const request = {
+      ...prompt("p-mode"),
+      permissionMode: "full_access",
+    } as Request;
+    transport.send(request);
+    await waitFor(
+      () =>
+        recorder.events.find(
+          (event) => event.type === "done" && event.id === "p-mode",
+        ),
+      "done for permissionMode prompt",
+    );
+
+    transport.send({
+      type: "permissionDecision",
+      id: "perm-1",
+      requestId: "req-1",
+      optionId: "allow_once",
+    });
+    transport.send({
+      type: "permissionDecision",
+      id: "perm-2",
+      requestId: "req-2",
+      optionId: null,
+    });
+    await waitFor(
+      () =>
+        fake.state.frames.filter((frame) => frame.type === "permissionDecision")
+          .length === 2,
+      "permissionDecision frames",
+    );
+    expect(fake.state.frames[1]).toEqual({
+      type: "prompt",
+      id: "p-mode",
+      homeId: "home-1",
+      conversationId: "conversation-1",
+      agentId: "agent-1",
+      text: "hello",
+      permissionMode: "full_access",
+    });
+    expect(fake.state.frames[2]).toEqual({
+      type: "permissionDecision",
+      id: "perm-1",
+      requestId: "req-1",
+      optionId: "allow_once",
+    });
+    expect(fake.state.frames[3]).toEqual({
+      type: "permissionDecision",
+      id: "perm-2",
+      requestId: "req-2",
+      optionId: null,
+    });
+  });
+
+  test("validates permissionMode and permissionDecision locally", async () => {
+    const fake = fakeFovead();
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    const bad: Array<{ request: any; message: string }> = [
+      {
+        request: { ...prompt("bad-mode"), permissionMode: "always" },
+        message: 'prompt.permissionMode must be "ask" or "full_access"',
+      },
+      {
+        request: {
+          type: "permissionDecision",
+          id: "bad-req-missing",
+          optionId: "allow_once",
+        },
+        message: "permissionDecision.requestId must be a non-empty string",
+      },
+      {
+        request: {
+          type: "permissionDecision",
+          id: "bad-option-type",
+          requestId: "req-1",
+          optionId: 7,
+        },
+        message: "permissionDecision.optionId must be a string or null",
+      },
+      {
+        request: {
+          type: "permissionDecision",
+          id: "bad-extra",
+          requestId: "req-1",
+          optionId: null,
+          cwd: "/",
+        },
+        message: "unexpected field",
+      },
+    ];
+    for (const { request, message } of bad) {
+      transport.send(request);
+      const error = recorder.errorFor(request.id);
+      expect(error).toBeDefined();
+      expect(error!.message).toContain("invalid request");
+      expect(error!.message).toContain(message);
+    }
+    await waitFor(() => fake.state.authenticated, "server authentication");
+    await Bun.sleep(40);
+    expect(
+      fake.state.frames.filter((frame) => frame.type !== "auth"),
+    ).toHaveLength(0);
+  });
+
+  test("seq-bearing tool, plan and permission events use gap and resume rules", async () => {
+    let resumed = false;
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type === "prompt") {
+          socket.send(
+            JSON.stringify({
+              type: "plan",
+              id: frame.id,
+              seq: 1,
+              entries: [{ content: "第一步", priority: "high", status: "in_progress" }],
+            }),
+          );
+          // seq 2 is intentionally missing; seq 3 must be held and reported.
+          socket.send(
+            JSON.stringify({
+              type: "tool",
+              id: frame.id,
+              seq: 3,
+              callId: "call-1",
+              title: "运行测试",
+              kind: "execute",
+              status: "in_progress",
+              details: "bun test",
+            }),
+          );
+          socket.send(
+            JSON.stringify({
+              type: "permission",
+              id: frame.id,
+              seq: 4,
+              requestId: "req-1",
+              title: "允许？",
+              options: [{ optionId: "allow_once", name: "允许", kind: "allow_once" }],
+            }),
+          );
+        } else if (frame.type === "resume") {
+          resumed = true;
+          expect(frame.after).toBe(1);
+          socket.send(
+            JSON.stringify({
+              type: "tool",
+              id: frame.id,
+              seq: 2,
+              callId: "call-1",
+              title: "运行测试",
+              kind: "execute",
+              status: "in_progress",
+              details: "bun test",
+            }),
+          );
+          socket.send(
+            JSON.stringify({
+              type: "permission",
+              id: frame.id,
+              seq: 3,
+              requestId: "req-1",
+              title: "允许？",
+              options: [{ optionId: "allow_once", name: "允许", kind: "allow_once" }],
+            }),
+          );
+          // A replay duplicate at seq 2 must be dropped.
+          socket.send(
+            JSON.stringify({
+              type: "tool",
+              id: frame.id,
+              seq: 2,
+              callId: "call-1",
+              title: "重复",
+            }),
+          );
+          socket.send(event("done", frame.id, 4));
+        }
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-structured"));
+    const gap = await waitFor(
+      () =>
+        recorder.events.find(
+          (event) =>
+            event.type === "error" &&
+            event.id === "p-structured" &&
+            event.message.includes("sequence gap"),
+        ),
+      "sequence gap error",
+    );
+    expect(gap.message).toContain("seq 2");
+    expect(recorder.events.some((event) => event.type === "tool")).toBe(false);
+    expect(recorder.events.some((event) => event.type === "permission")).toBe(false);
+
+    transport.send({ type: "resume", id: "p-structured", after: 1 });
+    await waitFor(
+      () =>
+        recorder.events.find(
+          (event) => event.type === "done" && event.id === "p-structured",
+        ),
+      "done after resume",
+    );
+    expect(resumed).toBe(true);
+    expect(
+      recorder.events.map((event) =>
+        event.type === "result" ? "result" : `${event.type}:${"seq" in event ? event.seq : "-"}`,
+      ),
+    ).toEqual([
+      "plan:1",
+      "error:-",
+      "tool:2",
+      "permission:3",
+      "done:4",
+    ]);
+    expect(
+      recorder.events.filter(
+        (event) => event.type === "error" && event.id === "p-structured",
+      ),
+    ).toHaveLength(1);
+  });
+
+  test("seq-less tool, plan and permission events are delivered as transient updates", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(
+          JSON.stringify({
+            type: "tool",
+            id: frame.id,
+            callId: "call-1",
+            title: "读取文件",
+          }),
+        );
+        socket.send(
+          JSON.stringify({
+            type: "plan",
+            id: frame.id,
+            entries: [{ content: "检查" }],
+          }),
+        );
+        socket.send(
+          JSON.stringify({
+            type: "permission",
+            id: frame.id,
+            requestId: "req-1",
+            title: "允许？",
+            options: [],
+          }),
+        );
+        socket.send(event("done", frame.id, 1));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-transient"));
+    await waitFor(
+      () =>
+        recorder.events.find(
+          (event) => event.type === "done" && event.id === "p-transient",
+        ),
+      "done after transient events",
+    );
+    expect(recorder.events.map((event) => event.type)).toEqual([
+      "tool",
+      "plan",
+      "permission",
+      "done",
+    ]);
+    expect(recorder.events[0]).toEqual({
+      type: "tool",
+      id: "p-transient",
+      callId: "call-1",
+      title: "读取文件",
+    });
+    expect(recorder.events[1]).toEqual({
+      type: "plan",
+      id: "p-transient",
+      entries: [{ content: "检查" }],
+    });
+    expect(recorder.events[2]).toEqual({
+      type: "permission",
+      id: "p-transient",
+      requestId: "req-1",
+      title: "允许？",
+      options: [],
+    });
+  });
+
+  test("accepts fovead's null optional event fields as absent", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(
+          JSON.stringify({
+            type: "tool",
+            id: frame.id,
+            seq: 1,
+            callId: "call-null",
+            title: "读取文件",
+            kind: null,
+            status: null,
+            details: null,
+          }),
+        );
+        socket.send(event("done", frame.id, 2));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send({ ...prompt("p-null-fields"), permissionMode: null } as any);
+    await waitFor(
+      () =>
+        recorder.events.find(
+          (event) => event.type === "done" && event.id === "p-null-fields",
+        ),
+      "done after null-field tool event",
+    );
+    expect(fake.state.frames[1]).toEqual(prompt("p-null-fields"));
+    expect(recorder.events[0]).toEqual({
+      type: "tool",
+      id: "p-null-fields",
+      seq: 1,
+      callId: "call-null",
+      title: "读取文件",
+    });
+  });
+
+  test("closes on malformed tool, plan and permission frames", async () => {
+    const cases: Array<{ frame: Record<string, any>; message: string }> = [
+      {
+        frame: {
+          type: "tool",
+          callId: "",
+          title: "x",
+        },
+        message: "tool.callId must be a non-empty string",
+      },
+      {
+        frame: {
+          type: "tool",
+          callId: "c1",
+          title: "x",
+          details: 42,
+        },
+        message: "tool.details must be a string when present",
+      },
+      {
+        frame: {
+          type: "tool",
+          callId: "c1",
+          title: "x",
+          seq: 0,
+        },
+        message: "tool.seq must be a positive safe integer when present",
+      },
+      {
+        frame: {
+          type: "plan",
+          entries: [{ content: 1 }],
+        },
+        message: "plan entry content must be a string",
+      },
+      {
+        frame: {
+          type: "permission",
+          requestId: "r1",
+          title: "允许？",
+          options: [{ optionId: "a", name: "允许" }],
+        },
+        message: "permission option kind must be a string",
+      },
+      {
+        frame: {
+          type: "permission",
+          requestId: "",
+          title: "允许？",
+          options: [],
+        },
+        message: "permission.requestId must be a non-empty string",
+      },
+    ];
+    for (const [index, item] of cases.entries()) {
+      const id = `p-bad-structured-${index}`;
+      const fake = fakeFovead({
+        onRequest(frame, socket) {
+          socket.send(JSON.stringify({ ...item.frame, id: frame.id }));
+        },
+      });
+      const transport = transportFor({ url: fake.url, token: TOKEN });
+      const recorder = record(transport);
+      transport.send(prompt(id));
+      const error = await waitFor(
+        () => recorder.errorFor(id),
+        `validation error for ${item.frame.type}`,
+      );
+      expect(error.message).toContain("protocol error");
+      expect(error.message).toContain(item.message);
+      const closed = await waitFor(
+        () => fake.state.closes.find((close) => close.code === 4002),
+        "protocol close",
+      );
+      expect(closed.code).toBe(4002);
+    }
+  });
+});

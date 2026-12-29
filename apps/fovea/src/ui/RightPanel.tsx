@@ -1,6 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Dot, Glyph, Hairline, Press } from "./atoms";
 import { EvidenceBrowser } from "./EvidenceBrowser";
+import { enterMotion, transitionStyle } from "./motion";
 import type { FoveaStore } from "../store";
 
 export interface RightPanelProps {
@@ -32,7 +33,10 @@ export function RightPanel(props: RightPanelProps) {
   const empty = () => !hasMessages() && !hasContext() && !run() && notes().length === 0;
 
   return (
-    <View class="flex-1 min-h-0 flex-col bg-canvas border-l border-rule">
+    <View
+      class="flex-1 min-h-0 flex-col bg-canvas border-l border-rule"
+      style={transitionStyle("background-color, border-color", "normal")}
+    >
       <View class="h-[46px] flex-row items-center gap-[7px] px-(--space-panel) border-b border-rule">
         <Glyph mark="◫" />
         <Text class="text-(--size-label) font-semibold text-ink flex-1">上下文与证据</Text>
@@ -63,19 +67,7 @@ export function RightPanel(props: RightPanelProps) {
                 </Text>
               </If>
               <Each of={visibleContext()} key={(message) => message.id}>
-                {(message) => (
-                  <View class="rounded-(--radius-control) border border-rule-soft bg-card px-[8px] py-[6px]">
-                    <Text class="text-(--size-caption) font-mono text-subtle mb-[2px]">
-                      {message().role === "user" ? "你 · 来源" : "Agent · 来源"}
-                    </Text>
-                    <Text
-                      class="text-(--size-label) leading-[1.6] text-muted-foreground"
-                      style={{ numberOfLines: 6 }}
-                    >
-                      {message().text}
-                    </Text>
-                  </View>
-                )}
+                {(message) => <ContextCard message={message} />}
               </Each>
               <If when={picked().length > 4}>
                 <Press onPress={() => expanded.set(!expanded())} class="h-[22px] px-[4px] self-start">
@@ -141,6 +133,26 @@ export function RightPanel(props: RightPanelProps) {
           </If>
         </View>
       </Scroll>
+    </View>
+  );
+}
+
+function ContextCard(props: { message: () => { id: string; role: string; text: string } }) {
+  const motion = enterMotion("rise", "fast");
+  return (
+    <View
+      class="rounded-(--radius-control) border border-rule-soft bg-card px-[8px] py-[6px]"
+      style={{ ...motion.style, ...transitionStyle("background-color, border-color", "normal") }}
+    >
+      <Text class="text-(--size-caption) font-mono text-subtle mb-[2px]">
+        {props.message().role === "user" ? "你 · 来源" : "Agent · 来源"}
+      </Text>
+      <Text
+        class="text-(--size-label) leading-[1.6] text-muted-foreground"
+        style={{ numberOfLines: 6 }}
+      >
+        {props.message().text}
+      </Text>
     </View>
   );
 }
