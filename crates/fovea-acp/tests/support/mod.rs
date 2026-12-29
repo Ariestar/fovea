@@ -5,7 +5,7 @@ use std::process::Command as StdCommand;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fovea_acp::{Command, Event};
+use fovea_acp::{Command, Event, PermissionMode};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -128,15 +128,36 @@ impl Harness {
     }
 
     pub async fn prompt(&self, id: &str, text: &str) {
+        self.prompt_with_mode(id, text, PermissionMode::Ask).await;
+    }
+
+    pub async fn prompt_with_mode(&self, id: &str, text: &str, permission_mode: PermissionMode) {
         self.send(Command::Prompt {
             id: id.to_owned(),
             text: text.to_owned(),
+            permission_mode,
         })
         .await;
     }
 
     pub async fn cancel(&self, id: &str) {
         self.send(Command::Cancel { id: id.to_owned() }).await;
+    }
+
+    pub async fn decide(&self, request_id: &str, option_id: Option<&str>) {
+        self.send(Command::PermissionDecision {
+            request_id: request_id.to_owned(),
+            option_id: option_id.map(str::to_owned),
+        })
+        .await;
+    }
+
+    /// Asserts the bridge emits no event for `wait` (used to prove Ask mode
+    /// waits for a decision instead of auto-answering).
+    pub async fn expect_no_event(&mut self, wait: Duration) {
+        if let Ok(event) = tokio::time::timeout(wait, self.events.recv()).await {
+            panic!("unexpected bridge event while waiting: {event:?}");
+        }
     }
 
     pub async fn next_event(&mut self) -> Event {

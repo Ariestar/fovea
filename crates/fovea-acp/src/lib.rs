@@ -1,8 +1,8 @@
 //! Minimal ACP (Agent Client Protocol) client bridge used by `fovead`.
 //!
 //! [`run`] spawns one ACP agent process, performs the ACP `initialize` and
-//! `session/new` handshake, and then serves one serial text conversation over
-//! the caller-provided command/event channels.
+//! `session/new` handshake, and then serves one serial conversation over the
+//! caller-provided command/event channels.
 //!
 //! # Wire behavior
 //!
@@ -14,35 +14,36 @@
 //! # Events
 //!
 //! Every accepted [`Command::Prompt`] receives exactly one terminal
-//! [`Event::Done`] or [`Event::Error`], after zero or more [`Event::Delta`]s,
-//! while [`run`] is still running and the event channel remains open. Prompts are
-//! serial: a prompt received while another is active is rejected with
+//! [`Event::Done`] or [`Event::Error`], after zero or more [`Event::Delta`],
+//! [`Event::Tool`], [`Event::Plan`], and [`Event::PermissionRequest`] events,
+//! while [`run`] is still running and the event channel remains open. Prompts
+//! are serial: a prompt received while another is active is rejected with
 //! [`Event::Error`] `"busy"`.
 //!
-//! # Shutdown and timeouts
+//! Structured `session/update` notifications are translated as follows:
 //!
-//! Dropping all command senders is a shutdown signal: an active prompt is
-//! failed with [`Event::Error`] `"shutting down"` and [`run`] stops the agent
-//! even if a turn is in progress. Commands sent during a successful handshake
-//! are buffered; closing the channel during setup aborts the handshake and
-//! discards buffered commands. Shutdown closes the agent's stdin, waits briefly,
-//! escalates to a kill if needed, and reaps the child before returning. The same
-//! cleanup runs on protocol or I/O failures and when the future is dropped.
-//!
-//! Startup and prompt waits are bounded. Defaults are 30 s for the whole
-//! initialize/session-new handshake and 300 s per prompt; both can be tuned with
-//! `FOVEA_ACP_INIT_TIMEOUT_MS` and `FOVEA_ACP_PROMPT_TIMEOUT_MS` (`0` disables
-//! that timeout). A prompt timeout emits [`Event::Error`] and sends
-//! `session/cancel` to the agent.
+//! * `agent_message_chunk` with text content becomes [`Event::Delta`].
+//! * `tool_call` and `tool_call_update` become [`Event::Tool`] snapshot events.
+//!   Missing fields on an update keep their previous values for that
+//!   `toolCallId`; `details` is derived from `rawInput`, tool content, or
+//!   `rawOutput` and is bounded.
+//! * `plan` becomes [`Event::Plan`].
+//! * Unknown updates are ignored.
 //!
 //! # Permissions and isolation
 //!
-//! ACP permission requests are always answered with a reject option when one is
-//! offered and with `cancelled` otherwise; the bridge never auto-approves.
-//! This is a protocol-level policy only: it is **not** a sandbox, and an agent
-//! can still act through its own process. The bridge advertises no client file
-//! system or terminal capabilities and answers such agent requests with
-//! JSON-RPC `-32601`.
+//! Each prompt carries a [`PermissionMode`]. In the default [`PermissionMode::Ask`]
+//! mode an agent `session/request_permission` request is surfaced as
+//! [`Event::PermissionRequest`] and the agent waits for
+//! [`Command::PermissionDecision`]; `option_id: None` answers with ACP's
+//! `cancelled` outcome, and cancelling the prompt also cancels every pending
+//! permission request. Only an explicit [`PermissionMode::FullAccess`] prompt
+//! auto-selects `allow_once`, falling back to `allow_always` when no
+//! `allow_once` option is offered. Ask mode never auto-approves.
+//!
+//! This is a client policy, not a sandbox: an agent can still act through its
+//! own process. The bridge advertises no client file system or terminal
+//! capabilities and answers such agent requests with JSON-RPC `-32601`.
 //!
 //! See `README.md` in this crate for the full behavior and limitations.
 
@@ -54,13 +55,72 @@ use std::path::PathBuf;
 
 use tokio::sync::mpsc;
 
+/// How the bridge answers ACP `session/request_permission` requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PermissionMode {
+    /// Surface the request to the caller and wait for a decision.
+    #[default]
+    Ask,
+    /// Explicitly auto-select an allowing option (`allow_once`, then
+    /// `allow_always`) without asking the caller.
+    FullAccess,
+}
+
+impl PermissionMode {
+    /// The wire/config spelling of this mode: `"ask"` or `"full_access"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::FullAccess => "full_access",
+        }
+    }
+
+    /// Parses `"ask"` or `"full_access"`.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "ask" => Some(Self::Ask),
+            "full_access" => Some(Self::FullAccess),
+            _ => None,
+        }
+    }
+}
+
+/// One entry of an ACP plan update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanEntry {
+    pub content: String,
+    pub priority: String,
+    pub status: String,
+}
+
+/// One option offered by an ACP permission request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionOption {
+    pub option_id: String,
+    pub name: String,
+    pub kind: String,
+}
+
 /// A command from the embedding application to the agent bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Send one text prompt to the agent, tagged with a caller-chosen id.
-    Prompt { id: String, text: String },
+    Prompt {
+        id: String,
+        text: String,
+        permission_mode: PermissionMode,
+    },
     /// Ask the agent to cancel the active prompt with this id.
     Cancel { id: String },
+    /// Answer a pending [`Event::PermissionRequest`].
+    ///
+    /// `option_id: None` answers with the ACP `cancelled` outcome. An option id
+    /// that was not offered is also answered as cancelled; unknown request ids
+    /// are ignored.
+    PermissionDecision {
+        request_id: String,
+        option_id: Option<String>,
+    },
 }
 
 /// An event emitted by the agent bridge.
@@ -68,6 +128,25 @@ pub enum Command {
 pub enum Event {
     /// A chunk of streamed assistant text for the prompt with this id.
     Delta { id: String, text: String },
+    /// A tool call snapshot for the prompt with this id.
+    Tool {
+        id: String,
+        call_id: String,
+        title: String,
+        kind: Option<String>,
+        status: Option<String>,
+        details: Option<String>,
+    },
+    /// The latest plan for the prompt with this id.
+    Plan { id: String, entries: Vec<PlanEntry> },
+    /// The agent is waiting for a permission decision for the prompt with this
+    /// id. Answer with [`Command::PermissionDecision`] using `request_id`.
+    PermissionRequest {
+        id: String,
+        request_id: String,
+        title: String,
+        options: Vec<PermissionOption>,
+    },
     /// The prompt with this id completed successfully.
     Done { id: String },
     /// The prompt with this id failed, was cancelled, timed out, or the agent

@@ -3,11 +3,12 @@ mod sessions;
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, bail, ensure};
-use fovea_store::{MessageRole, Store};
+use fovea_acp::PermissionMode;
+use fovea_store::{Line, Message, MessageRole, Store};
 use fovead::{
     rpc,
     server::{Incoming, router},
-    wire::{Request, error},
+    wire::{Request, deserialize_permission_mode, error},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,6 +24,10 @@ struct Profile {
     #[serde(default)]
     args: Vec<String>,
     cwd: PathBuf,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_permission_mode")]
+    permission_mode: PermissionMode,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +132,44 @@ async fn main() -> Result<()> {
     tokio::select! { result=axum::serve(listener,app).into_future()=>Ok(result?), result=work=>result }
 }
 
+/// Builds the text sent to the agent for one prompt.
+///
+/// A forked conversation carries selected message ids from its parent line.
+/// Those messages are read in selection order and prepended as a one-shot
+/// context block; the user's stored message stays exactly the original text.
+/// Conversations without selected context send the original text unchanged.
+fn agent_prompt_text(store: &Store, home_id: &str, line: &Line, text: &str) -> Result<String> {
+    if line.selected_message_ids.is_empty() {
+        return Ok(text.to_owned());
+    }
+    let parent_id = line
+        .parent_line_id
+        .as_deref()
+        .context("conversation has selected context but no parent conversation")?;
+    let parent_messages = store.list_messages(home_id, parent_id).with_context(|| {
+        format!("failed to load selected context from parent conversation {parent_id}")
+    })?;
+    let by_id: BTreeMap<&str, &Message> = parent_messages
+        .iter()
+        .map(|message| (message.id.as_str(), message))
+        .collect();
+    let mut agent_text = String::from("[Selected context]\n");
+    for message_id in &line.selected_message_ids {
+        let message = by_id.get(message_id.as_str()).with_context(|| {
+            format!(
+                "selected context message {message_id} is missing from parent conversation {parent_id}"
+            )
+        })?;
+        agent_text.push_str(message.role.as_str());
+        agent_text.push_str(": ");
+        agent_text.push_str(&message.content);
+        agent_text.push_str("\n\n");
+    }
+    agent_text.push_str("[User message]\n");
+    agent_text.push_str(text);
+    Ok(agent_text)
+}
+
 async fn dispatch(
     db: &Db,
     sessions: &Sessions,
@@ -141,7 +184,15 @@ async fn dispatch(
                     agents
                         .iter()
                         .filter(|(_, p)| params.get("homeId").is_none_or(|h| h == &p.home_id))
-                        .map(|(id, p)| json!({"id":id,"name":p.name,"homeId":p.home_id}))
+                        .map(|(id, p)| {
+                            json!({
+                                "id": id,
+                                "name": p.name,
+                                "homeId": p.home_id,
+                                "model": p.model,
+                                "permissionMode": p.permission_mode.as_str()
+                            })
+                        })
                         .collect(),
                 )
             } else {
@@ -172,6 +223,15 @@ async fn dispatch(
             reply.try_send(json!({"type":"result","id":id,"value":value}))?;
         }
         Request::Cancel { id } => sessions.cancel(&id).await?,
+        Request::PermissionDecision {
+            id,
+            request_id,
+            option_id,
+        } => {
+            sessions
+                .permission_decision(&id, &request_id, option_id)
+                .await?
+        }
         Request::Resume { id, after } => {
             let mut events = sessions.resume(&id, after).await?;
             let reply = reply.clone();
@@ -189,31 +249,38 @@ async fn dispatch(
             conversation_id,
             agent_id,
             text,
+            permission_mode,
         } => {
             ensure!(!text.trim().is_empty(), "empty prompt");
             let profile = agents
                 .get(&agent_id)
                 .filter(|p| p.home_id == home_id)
                 .context("agent not configured for this Home")?;
+            let permission_mode = permission_mode.unwrap_or(profile.permission_mode);
             let agent = Agent {
                 executable: profile.executable.clone(),
                 args: profile.args.clone(),
                 cwd: profile.cwd.clone(),
             };
             let (h, c, t) = (home_id.clone(), conversation_id.clone(), text.clone());
-            database(db, move |s| {
+            // Store the user's original text, but send the agent any selected
+            // context from the parent conversation as a one-shot prefix.
+            let agent_text = database(db, move |s| {
+                let line = s.store.get_line(&h, &c)?;
+                let agent_text = agent_prompt_text(&s.store, &h, &line, &t)?;
                 s.store.add_message(&h, &c, MessageRole::User, &t)?;
-                Ok(())
+                Ok(agent_text)
             })
             .await?;
             let mut events = sessions
-                .prompt(
+                .prompt_with_permission(
                     home_id.clone(),
                     conversation_id.clone(),
                     agent_id,
                     agent,
                     id.clone(),
-                    text,
+                    agent_text,
+                    permission_mode,
                 )
                 .await?;
             let (db, reply, sessions) = (db.clone(), reply.clone(), sessions.clone());
@@ -291,4 +358,80 @@ async fn dispatch(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_defaults_to_ask_and_rejects_invalid_permission_modes() {
+        let base = json!({
+            "name": "Agent",
+            "homeId": "home_1",
+            "executable": "/bin/agent",
+            "cwd": "/tmp"
+        });
+        let profile: Profile = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(profile.model, None);
+        assert_eq!(profile.permission_mode, PermissionMode::Ask);
+
+        let mut full = base.clone();
+        full["model"] = json!("claude-opus-5-6");
+        full["permissionMode"] = json!("full_access");
+        let profile: Profile = serde_json::from_value(full).unwrap();
+        assert_eq!(profile.model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(profile.permission_mode, PermissionMode::FullAccess);
+
+        let mut bad = base;
+        bad["permissionMode"] = json!("fullAccess");
+        assert!(serde_json::from_value::<Profile>(bad).is_err());
+    }
+
+    #[test]
+    fn selected_context_text_uses_only_selected_messages_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let home = store.default_home().unwrap();
+        let parent = store.create_line(&home.id, "Parent").unwrap();
+        let kept = store
+            .add_message(&home.id, &parent.id, MessageRole::User, "kept")
+            .unwrap();
+        store
+            .add_message(&home.id, &parent.id, MessageRole::User, "unselected")
+            .unwrap();
+        let child = store
+            .fork_line(
+                &home.id,
+                &parent.id,
+                "Child",
+                std::slice::from_ref(&kept.id),
+            )
+            .unwrap();
+
+        assert_eq!(
+            agent_prompt_text(&store, &home.id, &child, "question").unwrap(),
+            "[Selected context]\nuser: kept\n\n[User message]\nquestion"
+        );
+        let root = store.create_line(&home.id, "Root").unwrap();
+        assert_eq!(
+            agent_prompt_text(&store, &home.id, &root, "original").unwrap(),
+            "original"
+        );
+
+        let mut missing = child.clone();
+        missing.selected_message_ids = vec!["msg_00000000-0000-4000-8000-000000000000".into()];
+        let error = agent_prompt_text(&store, &home.id, &missing, "question").unwrap_err();
+        assert!(
+            format!("{error:#}").contains("missing from parent conversation"),
+            "unexpected error: {error:#}"
+        );
+        let mut orphan = child;
+        orphan.parent_line_id = None;
+        let error = agent_prompt_text(&store, &home.id, &orphan, "question").unwrap_err();
+        assert!(
+            format!("{error:#}").contains("no parent conversation"),
+            "unexpected error: {error:#}"
+        );
+    }
 }

@@ -8,9 +8,16 @@
 //! A run is independent of its subscribers. Events are numbered per run
 //! starting at 1 and kept in a bounded replay buffer:
 //!
-//! * `{"type":"delta","id":..,"text":..,"seq":n}`
+//! * `{"type":"delta","id":..,"seq":n,"text":..}`
+//! * `{"type":"tool","id":..,"seq":n,"callId":..,"title":..,"kind":..,"status":..,"details":..}`
+//! * `{"type":"plan","id":..,"seq":n,"entries":[{"content":..,"priority":..,"status":..}]}`
+//! * `{"type":"permission","id":..,"seq":n,"requestId":..,"title":..,"options":[{"optionId":..,"name":..,"kind":..}]}`
 //! * `{"type":"done","id":..,"seq":n}`
-//! * `{"type":"error","id":..,"message":..,"seq":n}`
+//! * `{"type":"error","id":..,"seq":n,"message":..}`
+//!
+//! Only `done` and `error` are terminal. Pending permission requests are
+//! tracked per run until answered, cancelled, or terminal, so a reconnecting
+//! subscriber can resume, see the replayed permission request, and answer it.
 //!
 //! Dropping a receiver only drops that subscription; the agent keeps running.
 //! Subscribers get a bounded queue: one that falls behind is disconnected (its
@@ -21,19 +28,21 @@
 //! way. Finished runs are retained only up to a fixed count.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use anyhow::bail;
-use fovea_acp::{Command, Event};
+use fovea_acp::{Command, Event, PermissionMode};
 use serde_json::{Value, json};
 use tokio::{
     sync::mpsc,
     task::{AbortHandle, JoinHandle},
 };
 
+/// Per-record bookkeeping allowance used for the replay byte budget.
+const REPLAY_EVENT_OVERHEAD_BYTES: usize = 24;
 const MAX_KEY_BYTES: usize = 256;
 const MAX_AGENT_ARGS: usize = 256;
 
@@ -60,12 +69,14 @@ pub struct Agent {
 
 impl Sessions {
     /// Start a prompt run on the session for `(home_id, conversation_id,
-    /// agent_id)` and return a live subscription to its events.
+    /// agent_id)` with the safe [`PermissionMode::Ask`] default and return a
+    /// live subscription to its events.
     ///
     /// The session is created on first use and kept alive for later prompts.
     /// A prompt is rejected while the session still has an active run, while
     /// `id` collides with a retained run, or when a resource limit is reached.
     /// Failures after the run is accepted are reported as an `error` event.
+    #[allow(dead_code)]
     pub async fn prompt(
         &self,
         home_id: String,
@@ -74,6 +85,31 @@ impl Sessions {
         agent: Agent,
         id: String,
         text: String,
+    ) -> anyhow::Result<mpsc::Receiver<Value>> {
+        self.prompt_with_permission(
+            home_id,
+            conversation_id,
+            agent_id,
+            agent,
+            id,
+            text,
+            PermissionMode::Ask,
+        )
+        .await
+    }
+
+    /// Like [`Sessions::prompt`], with an explicit per-prompt permission mode.
+    /// The mode applies to this prompt only; it is not stored on the session.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn prompt_with_permission(
+        &self,
+        home_id: String,
+        conversation_id: String,
+        agent_id: String,
+        agent: Agent,
+        id: String,
+        text: String,
+        permission_mode: PermissionMode,
     ) -> anyhow::Result<mpsc::Receiver<Value>> {
         check_token("home id", &home_id)?;
         check_token("conversation id", &conversation_id)?;
@@ -209,6 +245,7 @@ impl Sessions {
                     bytes: 0,
                     subscribers: vec![sub_tx],
                     terminal: false,
+                    pending_permissions: HashSet::new(),
                 },
             );
             if let Some(entry) = state.sessions.get_mut(&key) {
@@ -226,6 +263,7 @@ impl Sessions {
             .send(Command::Prompt {
                 id: id.clone(),
                 text,
+                permission_mode,
             })
             .await
             .is_err()
@@ -240,17 +278,22 @@ impl Sessions {
     /// no-op; the run's terminal event still arrives through its subscribers.
     pub async fn cancel(&self, id: &str) -> anyhow::Result<()> {
         let commands = {
-            let state = lock(&self.inner.state);
-            let Some(run) = state.runs.get(id) else {
+            let mut state = lock(&self.inner.state);
+            let Some(run) = state.runs.get_mut(id) else {
                 bail!("unknown run: {id}");
             };
             if run.terminal {
                 return Ok(());
             }
+            // A cancelled prompt no longer accepts permission decisions; the
+            // bridge answers its pending ACP permission requests as cancelled.
+            run.pending_permissions.clear();
+            let key = run.key.clone();
+            let session_id = run.session_id;
             state
                 .sessions
-                .get(&run.key)
-                .filter(|entry| entry.session_id == run.session_id)
+                .get(&key)
+                .filter(|entry| entry.session_id == session_id)
                 .map(|entry| entry.commands.clone())
         };
         let Some(commands) = commands else {
@@ -265,6 +308,81 @@ impl Sessions {
         {
             self.inner.fail_run(id, "agent session ended before cancel");
             bail!("agent session ended before cancel");
+        }
+        Ok(())
+    }
+
+    /// Route a permission decision to the active run and session that own
+    /// `request_id`, returning an error when the run or pending request is
+    /// unknown.
+    ///
+    /// The native client sends a transport frame id as `id`. When `id` names a
+    /// known run, `request_id` must be pending on that run; otherwise the
+    /// unique pending request is located by `request_id` alone. A decision is
+    /// accepted at most once per pending request; finishing or cancelling
+    /// clears pending requests.
+    pub async fn permission_decision(
+        &self,
+        id: &str,
+        request_id: &str,
+        option_id: Option<String>,
+    ) -> anyhow::Result<()> {
+        check_token("permission request id", request_id)?;
+        let (commands, run_id) = {
+            let mut state = lock(&self.inner.state);
+            let run_id = if state.runs.contains_key(id) {
+                id.to_string()
+            } else {
+                let mut matching = state
+                    .runs
+                    .iter()
+                    .filter(|(_, run)| {
+                        !run.terminal && run.pending_permissions.contains(request_id)
+                    })
+                    .map(|(run_id, _)| run_id.clone());
+                let Some(found) = matching.next() else {
+                    bail!("no pending permission request {request_id}");
+                };
+                if matching.next().is_some() {
+                    bail!("permission request {request_id} belongs to more than one run");
+                }
+                found
+            };
+            let Some(run) = state.runs.get_mut(&run_id) else {
+                bail!("unknown run: {run_id}");
+            };
+            if run.terminal {
+                bail!("run has already finished: {run_id}");
+            }
+            if !run.pending_permissions.remove(request_id) {
+                bail!("no pending permission request {request_id} for run {run_id}");
+            }
+            let key = run.key.clone();
+            let session_id = run.session_id;
+            let Some(entry) = state
+                .sessions
+                .get(&key)
+                .filter(|entry| entry.session_id == session_id)
+                .map(|entry| entry.commands.clone())
+            else {
+                let message = "agent session is no longer available";
+                drop(state);
+                self.inner.fail_run(&run_id, message);
+                bail!("{message}");
+            };
+            (entry, run_id)
+        };
+        if commands
+            .send(Command::PermissionDecision {
+                request_id: request_id.to_string(),
+                option_id,
+            })
+            .await
+            .is_err()
+        {
+            self.inner
+                .fail_run(&run_id, "agent session ended before permission decision");
+            bail!("agent session ended before permission decision");
         }
         Ok(())
     }
@@ -435,6 +553,7 @@ struct Run {
     bytes: usize,
     subscribers: Vec<mpsc::Sender<Value>>,
     terminal: bool,
+    pending_permissions: HashSet<String>,
 }
 
 struct Record {
@@ -464,14 +583,15 @@ impl State {
     /// Append one event to run `id`, keeping the replay buffer inside its
     /// event and byte budgets and pushing a copy to every live subscriber.
     /// A subscriber whose queue is full is removed (closing its stream) so a
-    /// slow reader can never stall the session.
+    /// slow reader can never stall the session. Returns whether the run
+    /// accepted the event.
     fn append(
         &mut self,
         session_id: u64,
         id: &str,
         terminal: bool,
-        build: impl FnOnce(u64) -> (Value, usize),
-    ) {
+        build: impl FnOnce(u64) -> Value,
+    ) -> bool {
         let State {
             runs,
             finished,
@@ -480,14 +600,15 @@ impl State {
             ..
         } = self;
         let Some(run) = runs.get_mut(id) else {
-            return;
+            return false;
         };
         if run.terminal || run.session_id != session_id {
-            return;
+            return false;
         }
 
         let seq = run.next_seq;
-        let (value, size) = build(seq);
+        let value = build(seq);
+        let size = value.to_string().len() + REPLAY_EVENT_OVERHEAD_BYTES;
         run.next_seq += 1;
         run.bytes = run.bytes.saturating_add(size);
         run.records.push_back(Record {
@@ -517,6 +638,7 @@ impl State {
         if terminal {
             run.terminal = true;
             run.subscribers.clear();
+            run.pending_permissions.clear();
             let key = run.key.clone();
             let run_session_id = run.session_id;
             if let Some(entry) = sessions.get_mut(&key)
@@ -527,35 +649,103 @@ impl State {
             }
             finished.push_back(id.to_string());
         }
+        true
     }
 
     fn append_event(&mut self, session_id: u64, event: Event) {
         match event {
             Event::Delta { id, text } => {
-                let size = id.len() + text.len() + 64;
+                let event_id = id.clone();
+                self.append(
+                    session_id,
+                    &id,
+                    false,
+                    move |seq| json!({"type": "delta", "id": event_id, "text": text, "seq": seq}),
+                );
+            }
+            Event::Tool {
+                id,
+                call_id,
+                title,
+                kind,
+                status,
+                details,
+            } => {
                 let event_id = id.clone();
                 self.append(session_id, &id, false, move |seq| {
-                    (
-                        json!({"type": "delta", "id": event_id, "text": text, "seq": seq}),
-                        size,
-                    )
+                    json!({
+                        "type": "tool",
+                        "id": event_id,
+                        "seq": seq,
+                        "callId": call_id,
+                        "title": title,
+                        "kind": kind,
+                        "status": status,
+                        "details": details
+                    })
                 });
+            }
+            Event::Plan { id, entries } => {
+                let event_id = id.clone();
+                let entries: Vec<Value> = entries
+                    .into_iter()
+                    .map(|entry| {
+                        json!({
+                            "content": entry.content,
+                            "priority": entry.priority,
+                            "status": entry.status
+                        })
+                    })
+                    .collect();
+                self.append(session_id, &id, false, move |seq| {
+                    json!({"type": "plan", "id": event_id, "seq": seq, "entries": entries})
+                });
+            }
+            Event::PermissionRequest {
+                id,
+                request_id,
+                title,
+                options,
+            } => {
+                let event_id = id.clone();
+                let pending_id = request_id.clone();
+                let options: Vec<Value> = options
+                    .into_iter()
+                    .map(|option| {
+                        json!({
+                            "optionId": option.option_id,
+                            "name": option.name,
+                            "kind": option.kind
+                        })
+                    })
+                    .collect();
+                let appended = self.append(session_id, &id, false, move |seq| {
+                    json!({
+                        "type": "permission",
+                        "id": event_id,
+                        "seq": seq,
+                        "requestId": request_id,
+                        "title": title,
+                        "options": options
+                    })
+                });
+                if appended && let Some(run) = self.runs.get_mut(&id) {
+                    run.pending_permissions.insert(pending_id);
+                }
             }
             Event::Done { id } => {
-                let size = id.len() + 64;
                 let event_id = id.clone();
-                self.append(session_id, &id, true, move |seq| {
-                    (json!({"type": "done", "id": event_id, "seq": seq}), size)
-                });
+                self.append(
+                    session_id,
+                    &id,
+                    true,
+                    move |seq| json!({"type": "done", "id": event_id, "seq": seq}),
+                );
             }
             Event::Error { id, message } => {
-                let size = id.len() + message.len() + 64;
                 let event_id = id.clone();
                 self.append(session_id, &id, true, move |seq| {
-                    (
-                        json!({"type": "error", "id": event_id, "message": message, "seq": seq}),
-                        size,
-                    )
+                    json!({"type": "error", "id": event_id, "message": message, "seq": seq})
                 });
             }
         }
@@ -569,14 +759,13 @@ impl State {
             return;
         }
         let session_id = run.session_id;
-        let size = id.len() + message.len() + 64;
         let event_id = id.to_string();
-        self.append(session_id, id, true, move |seq| {
-            (
-                json!({"type": "error", "id": event_id, "message": message, "seq": seq}),
-                size,
-            )
-        });
+        self.append(
+            session_id,
+            id,
+            true,
+            move |seq| json!({"type": "error", "id": event_id, "message": message, "seq": seq}),
+        );
     }
 }
 
@@ -661,7 +850,7 @@ mod tests {
         time::Duration,
     };
 
-    use fovea_acp::{Command, Event};
+    use fovea_acp::{Command, Event, PermissionMode, PermissionOption, PlanEntry};
     use serde_json::{Value, json};
     use tokio::{
         sync::{Notify, mpsc},
@@ -727,11 +916,68 @@ mod tests {
     ) -> anyhow::Result<()> {
         probe.record(format!("start:{instance}"));
         let mut held: HashMap<String, &'static str> = HashMap::new();
+        let mut pending_permissions: HashMap<String, String> = HashMap::new();
         while let Some(command) = commands.recv().await {
             match command {
-                Command::Prompt { id, text } => {
+                Command::Prompt {
+                    id,
+                    text,
+                    permission_mode,
+                } => {
                     probe.record(format!("prompt:{instance}:{id}:{text}"));
+                    probe.record(format!("mode:{instance}:{id}:{permission_mode:?}"));
                     match text.as_str() {
+                        "structured" => {
+                            if !sendable(
+                                &events,
+                                Event::Tool {
+                                    id: id.clone(),
+                                    call_id: "call-1".into(),
+                                    title: "Run".into(),
+                                    kind: Some("execute".into()),
+                                    status: Some("pending".into()),
+                                    details: Some("echo hi".into()),
+                                },
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            if !sendable(
+                                &events,
+                                Event::Plan {
+                                    id: id.clone(),
+                                    entries: vec![PlanEntry {
+                                        content: "step".into(),
+                                        priority: "high".into(),
+                                        status: "pending".into(),
+                                    }],
+                                },
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            let request_id = format!("{id}:perm-1");
+                            if !sendable(
+                                &events,
+                                Event::PermissionRequest {
+                                    id: id.clone(),
+                                    request_id: request_id.clone(),
+                                    title: "Ask".into(),
+                                    options: vec![PermissionOption {
+                                        option_id: "allow".into(),
+                                        name: "Allow".into(),
+                                        kind: "allow_once".into(),
+                                    }],
+                                },
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                            pending_permissions.insert(request_id, id);
+                        }
                         "error" => {
                             if !sendable(
                                 &events,
@@ -912,6 +1158,33 @@ mod tests {
                             .await;
                         }
                         _ => {}
+                    }
+                }
+                Command::PermissionDecision {
+                    request_id,
+                    option_id,
+                } => {
+                    probe.record(format!(
+                        "decision:{instance}:{request_id}:{}",
+                        option_id.as_deref().unwrap_or("cancel")
+                    ));
+                    if let Some(run_id) = pending_permissions.remove(&request_id) {
+                        let text = if option_id.as_deref() == Some("allow") {
+                            "allowed"
+                        } else {
+                            "denied"
+                        };
+                        if sendable(
+                            &events,
+                            Event::Delta {
+                                id: run_id.clone(),
+                                text: text.into(),
+                            },
+                        )
+                        .await
+                        {
+                            let _ = sendable(&events, Event::Done { id: run_id }).await;
+                        }
                     }
                 }
             }
@@ -1721,6 +1994,135 @@ mod tests {
             drain(&mut replay).await,
             vec![json!({"type":"done","id":"s1","seq":1})]
         );
+    }
+
+    #[tokio::test]
+    async fn structured_events_are_sequenced_replayed_and_permission_decisions_route() {
+        let probe = Probe::default();
+        let sessions = sessions_with(&probe, Config::default());
+        let agent = test_agent();
+
+        let mut rx = sessions
+            .prompt_with_permission(
+                "h".into(),
+                "c".into(),
+                "a".into(),
+                agent.clone(),
+                "r1".into(),
+                "structured".into(),
+                PermissionMode::FullAccess,
+            )
+            .await
+            .unwrap();
+        let tool = json!({
+            "type":"tool",
+            "id":"r1",
+            "seq":1,
+            "callId":"call-1",
+            "title":"Run",
+            "kind":"execute",
+            "status":"pending",
+            "details":"echo hi"
+        });
+        let plan = json!({
+            "type":"plan",
+            "id":"r1",
+            "seq":2,
+            "entries":[{"content":"step","priority":"high","status":"pending"}]
+        });
+        let permission = json!({
+            "type":"permission",
+            "id":"r1",
+            "seq":3,
+            "requestId":"r1:perm-1",
+            "title":"Ask",
+            "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]
+        });
+        assert_eq!(next(&mut rx).await, tool);
+        assert_eq!(next(&mut rx).await, plan);
+        assert_eq!(next(&mut rx).await, permission);
+
+        // The permission decision routes to the run's session and is accepted once.
+        sessions
+            .permission_decision("r1", "r1:perm-1", Some("allow".into()))
+            .await
+            .unwrap();
+        assert!(
+            sessions
+                .permission_decision("r1", "r1:perm-1", Some("allow".into()))
+                .await
+                .is_err(),
+            "a request can only be answered once"
+        );
+        assert!(
+            sessions
+                .permission_decision("r1", "missing", None)
+                .await
+                .is_err()
+        );
+        let delta = json!({"type":"delta","id":"r1","text":"allowed","seq":4});
+        let done = json!({"type":"done","id":"r1","seq":5});
+        assert_eq!(next(&mut rx).await, delta);
+        assert_eq!(next(&mut rx).await, done);
+        closed(&mut rx).await;
+        assert!(
+            sessions
+                .permission_decision("r1", "r1:perm-1", None)
+                .await
+                .is_err(),
+            "pending requests clear when the run finishes"
+        );
+
+        // All new event types are retained and resume replays from any cursor.
+        let mut replay = sessions.resume("r1", 2).await.unwrap();
+        assert_eq!(
+            drain(&mut replay).await,
+            vec![permission, delta, done.clone()]
+        );
+        let mut full = sessions.resume("r1", 0).await.unwrap();
+        assert_eq!(drain(&mut full).await.len(), 5);
+        assert!(
+            probe
+                .entries()
+                .contains(&"mode:1:r1:FullAccess".to_string())
+        );
+
+        // A caller may pass a transport frame id instead of the run id; the
+        // unique pending request still routes to the right run.
+        let mut rx = sessions
+            .prompt(
+                "h".into(),
+                "c".into(),
+                "a".into(),
+                agent.clone(),
+                "r2".into(),
+                "structured".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next(&mut rx).await["type"], "tool");
+        assert_eq!(next(&mut rx).await["type"], "plan");
+        assert_eq!(next(&mut rx).await["type"], "permission");
+        assert!(probe.entries().contains(&"mode:1:r2:Ask".to_string()));
+        sessions
+            .permission_decision("frame-xyz", "r2:perm-1", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut rx).await,
+            json!({"type":"delta","id":"r2","text":"denied","seq":4})
+        );
+        assert_eq!(
+            next(&mut rx).await,
+            json!({"type":"done","id":"r2","seq":5})
+        );
+        closed(&mut rx).await;
+        assert!(
+            probe
+                .entries()
+                .contains(&"decision:1:r2:perm-1:cancel".to_string())
+        );
+        assert_eq!(probe.instances(), 1, "the same session is reused");
     }
 
     #[tokio::test]

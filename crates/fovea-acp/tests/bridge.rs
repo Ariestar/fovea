@@ -1,8 +1,9 @@
 mod support;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
-use fovea_acp::Event;
+use fovea_acp::{Event, PermissionMode, PermissionOption, PlanEntry};
 use support::{Harness, TempDir};
 
 #[tokio::test]
@@ -110,25 +111,60 @@ async fn cancel_yields_error_and_session_continues() {
     harness.finish().await.expect("clean shutdown");
 }
 
-#[tokio::test]
-async fn permission_requests_are_denied() {
-    let mut harness = Harness::spawn("permission");
-    harness.prompt("p1", "write a file").await;
-
+async fn finish_permission_turn(harness: &mut Harness, prompt_id: &str) -> String {
     let mut last_delta = String::new();
     loop {
         match harness.next_event().await {
             Event::Delta { id, text } => {
-                assert_eq!(id, "p1");
+                assert_eq!(id, prompt_id);
                 last_delta = text;
             }
             Event::Done { id } => {
-                assert_eq!(id, "p1");
-                break;
+                assert_eq!(id, prompt_id);
+                return last_delta;
             }
             other => panic!("unexpected event: {other:?}"),
         }
     }
+}
+
+#[tokio::test]
+async fn permission_requests_are_denied_when_user_rejects() {
+    let mut harness = Harness::spawn("permission");
+    harness.prompt("p1", "write a file").await;
+
+    let request_id = match harness.next_event().await {
+        Event::PermissionRequest {
+            id,
+            request_id,
+            title,
+            options,
+        } => {
+            assert_eq!(id, "p1");
+            assert_eq!(title, "Write a file");
+            assert_eq!(
+                options,
+                vec![
+                    PermissionOption {
+                        option_id: "allow".into(),
+                        name: "Allow".into(),
+                        kind: "allow_once".into(),
+                    },
+                    PermissionOption {
+                        option_id: "reject".into(),
+                        name: "Reject".into(),
+                        kind: "reject_once".into(),
+                    },
+                ]
+            );
+            request_id
+        }
+        other => panic!("expected a permission request, got {other:?}"),
+    };
+    // Ask mode must wait for the decision instead of auto-approving.
+    harness.expect_no_event(Duration::from_millis(150)).await;
+    harness.decide(&request_id, Some("reject")).await;
+    let last_delta = finish_permission_turn(&mut harness, "p1").await;
     assert_eq!(
         last_delta, "permission:denied",
         "the bridge must never auto-approve an ACP permission request"
@@ -142,24 +178,266 @@ async fn permission_without_reject_option_is_cancelled() {
     let mut harness = Harness::spawn("permission_cancel");
     harness.prompt("p1", "write a file").await;
 
-    let mut last_delta = String::new();
-    loop {
-        match harness.next_event().await {
-            Event::Delta { id, text } => {
-                assert_eq!(id, "p1");
-                last_delta = text;
-            }
-            Event::Done { id } => {
-                assert_eq!(id, "p1");
-                break;
-            }
-            other => panic!("unexpected event: {other:?}"),
+    let request_id = match harness.next_event().await {
+        Event::PermissionRequest {
+            id,
+            request_id,
+            options,
+            ..
+        } => {
+            assert_eq!(id, "p1");
+            assert_eq!(options.len(), 1);
+            assert_eq!(options[0].kind, "allow_once");
+            request_id
         }
-    }
+        other => panic!("expected a permission request, got {other:?}"),
+    };
+    harness.expect_no_event(Duration::from_millis(150)).await;
+    harness.decide(&request_id, None).await;
+    let last_delta = finish_permission_turn(&mut harness, "p1").await;
     assert_eq!(
         last_delta, "permission:denied",
         "without a reject option the bridge must answer cancelled, not allow"
     );
+
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn permission_decision_allows_selected_option() {
+    let mut harness = Harness::spawn("permission");
+    harness.prompt("p1", "write a file").await;
+
+    let request_id = match harness.next_event().await {
+        Event::PermissionRequest { id, request_id, .. } => {
+            assert_eq!(id, "p1");
+            request_id
+        }
+        other => panic!("expected a permission request, got {other:?}"),
+    };
+    harness.decide(&request_id, Some("allow")).await;
+    let last_delta = finish_permission_turn(&mut harness, "p1").await;
+    assert_eq!(last_delta, "permission:allowed");
+
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn permission_decision_with_unoffered_option_is_cancelled() {
+    let mut harness = Harness::spawn("permission");
+    harness.prompt("p1", "write a file").await;
+
+    let request_id = match harness.next_event().await {
+        Event::PermissionRequest { id, request_id, .. } => {
+            assert_eq!(id, "p1");
+            request_id
+        }
+        other => panic!("expected a permission request, got {other:?}"),
+    };
+    harness.decide(&request_id, Some("not-offered")).await;
+    let last_delta = finish_permission_turn(&mut harness, "p1").await;
+    assert_eq!(last_delta, "permission:denied");
+
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn full_access_auto_selects_allow_once() {
+    let mut harness = Harness::spawn("permission");
+    harness
+        .prompt_with_mode("p1", "write a file", PermissionMode::FullAccess)
+        .await;
+
+    let last_delta = finish_permission_turn(&mut harness, "p1").await;
+    assert_eq!(last_delta, "permission:allowed");
+
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn full_access_falls_back_to_allow_always() {
+    let mut harness = Harness::spawn("permission_always");
+    harness
+        .prompt_with_mode("p1", "write a file", PermissionMode::FullAccess)
+        .await;
+
+    let last_delta = finish_permission_turn(&mut harness, "p1").await;
+    assert_eq!(last_delta, "permission:allowed:allow-always");
+
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn cancel_while_waiting_for_permission_keeps_session_usable() {
+    let mut harness = Harness::spawn("permission");
+    harness.prompt("p1", "write a file").await;
+    match harness.next_event().await {
+        Event::PermissionRequest { id, .. } => assert_eq!(id, "p1"),
+        other => panic!("expected a permission request, got {other:?}"),
+    }
+
+    harness.cancel("p1").await;
+    match harness.next_event().await {
+        Event::Error { id, message } => {
+            assert_eq!(id, "p1");
+            assert_eq!(message, "cancelled");
+        }
+        other => panic!("expected cancellation error, got {other:?}"),
+    }
+
+    harness.prompt("p2", "write another file").await;
+    let request_id = match harness.next_event().await {
+        Event::PermissionRequest { id, request_id, .. } => {
+            assert_eq!(id, "p2");
+            request_id
+        }
+        other => panic!("expected a second permission request, got {other:?}"),
+    };
+    harness.decide(&request_id, Some("allow")).await;
+    assert_eq!(
+        finish_permission_turn(&mut harness, "p2").await,
+        "permission:allowed"
+    );
+
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn prompts_can_still_be_answered_while_permission_is_pending() {
+    let mut harness = Harness::spawn("permission");
+    harness.prompt("p1", "write a file").await;
+    let request_id = match harness.next_event().await {
+        Event::PermissionRequest { id, request_id, .. } => {
+            assert_eq!(id, "p1");
+            request_id
+        }
+        other => panic!("expected a permission request, got {other:?}"),
+    };
+
+    // Another prompt while waiting is rejected as busy; the permission request
+    // and active prompt remain intact.
+    harness.prompt("p2", "second").await;
+    match harness.next_event().await {
+        Event::Error { id, message } => {
+            assert_eq!(id, "p2");
+            assert_eq!(message, "busy");
+        }
+        other => panic!("expected busy error, got {other:?}"),
+    }
+    harness.decide(&request_id, Some("allow")).await;
+    assert_eq!(
+        finish_permission_turn(&mut harness, "p1").await,
+        "permission:allowed"
+    );
+
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn structured_tool_plan_and_unknown_updates() {
+    let mut harness = Harness::spawn("events");
+    harness.prompt("p1", "do work").await;
+
+    let mut events = Vec::new();
+    loop {
+        let event = harness.next_event().await;
+        let done = matches!(event, Event::Done { .. });
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    assert_eq!(events.len(), 5, "unexpected events: {events:?}");
+    match &events[0] {
+        Event::Tool {
+            id,
+            call_id,
+            title,
+            kind,
+            status,
+            details,
+        } => {
+            assert_eq!(id, "p1");
+            assert_eq!(call_id, "call-1");
+            assert_eq!(title, "Run command");
+            assert_eq!(kind.as_deref(), Some("execute"));
+            assert_eq!(status.as_deref(), Some("pending"));
+            let details = details.as_deref().expect("rawInput details");
+            assert!(details.contains("echo hi"), "unexpected details: {details}");
+        }
+        other => panic!("expected first tool event, got {other:?}"),
+    }
+    match &events[1] {
+        Event::Tool {
+            id,
+            call_id,
+            title,
+            kind,
+            status,
+            details,
+        } => {
+            assert_eq!(id, "p1");
+            assert_eq!(call_id, "call-1");
+            assert_eq!(title, "Run command", "title is carried across updates");
+            assert_eq!(kind.as_deref(), Some("execute"));
+            assert_eq!(status.as_deref(), Some("completed"));
+            assert_eq!(details.as_deref(), Some("hi"));
+        }
+        other => panic!("expected second tool event, got {other:?}"),
+    }
+    assert_eq!(
+        events[2],
+        Event::Plan {
+            id: "p1".into(),
+            entries: vec![
+                PlanEntry {
+                    content: "Inspect repo".into(),
+                    priority: "high".into(),
+                    status: "completed".into(),
+                },
+                PlanEntry {
+                    content: "Edit file".into(),
+                    priority: "medium".into(),
+                    status: "in_progress".into(),
+                },
+            ],
+        }
+    );
+    assert_eq!(
+        events[3],
+        Event::Delta {
+            id: "p1".into(),
+            text: "finished".into(),
+        }
+    );
+    assert_eq!(events[4], Event::Done { id: "p1".into() });
+
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn tool_details_are_bounded() {
+    let mut harness = Harness::spawn("events_big");
+    harness.prompt("p1", "do work").await;
+
+    match harness.next_event().await {
+        Event::Tool { details, .. } => {
+            let details = details.expect("bounded details");
+            assert_eq!(details.chars().count(), 2048);
+            assert!(details.ends_with('…'));
+        }
+        other => panic!("expected tool event, got {other:?}"),
+    }
+    loop {
+        match harness.next_event().await {
+            Event::Done { id } => {
+                assert_eq!(id, "p1");
+                break;
+            }
+            Event::Delta { .. } => {}
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
 
     harness.finish().await.expect("clean shutdown");
 }

@@ -5,8 +5,12 @@
 //! second is a scratch directory used for `pid`, `ready`, and `exited` markers.
 //!
 //! Scenarios: `graceful`, `basic`, `cancel`, `permission`, `permission_cancel`,
-//! `fs_request`, `refusal`, `max_tokens`, `exit`, `long`, `slow_init`, `noise`,
-//! `wrong_protocol`, `session_new_error`.
+//! `permission_always`, `events`, `events_big`, `fs_request`, `refusal`,
+//! `max_tokens`, `exit`, `long`, `slow_init`, `noise`, `wrong_protocol`,
+//! `session_new_error`.
+//!
+//! Every `session/prompt` line is also appended verbatim to `prompts.jsonl` in
+//! the scratch directory so tests can inspect exactly what the agent received.
 
 use std::env;
 use std::fs;
@@ -75,6 +79,11 @@ fn main() {
             let Some(id) = find_id(&line) else {
                 continue;
             };
+            let _ = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("prompts.jsonl"))
+                .and_then(|mut file| writeln!(file, "{line}"));
             prompt_id = Some(id);
             prompt_count += 1;
             match scenario.as_str() {
@@ -110,6 +119,42 @@ fn main() {
                     pending_permission = Some(900);
                     send_permission_request(900, false);
                 }
+                "permission_always" => {
+                    pending_permission = Some(900);
+                    send_permission_request_always(900);
+                }
+                "events" => {
+                    send_tool_call(
+                        "call-1",
+                        "Run command",
+                        "execute",
+                        "pending",
+                        "{\"command\":\"echo hi\"}",
+                    );
+                    send_tool_update("call-1", "completed", "hi");
+                    send_plan(
+                        "[{\"content\":\"Inspect repo\",\"priority\":\"high\",\"status\":\"completed\"},\
+                         {\"content\":\"Edit file\",\"priority\":\"medium\",\"status\":\"in_progress\"}]",
+                    );
+                    send_unknown_update();
+                    chunk("finished");
+                    finish_prompt(id, "end_turn");
+                    prompt_id = None;
+                }
+                "events_big" => {
+                    let huge = "x".repeat(10_000);
+                    let raw_input = format!("{{\"payload\":\"{huge}\"}}");
+                    send_tool_call(
+                        "call-big",
+                        "Huge output",
+                        "execute",
+                        "pending",
+                        &raw_input,
+                    );
+                    chunk("finished");
+                    finish_prompt(id, "end_turn");
+                    prompt_id = None;
+                }
                 "fs_request" => {
                     pending_client_request = Some(901);
                     send_client_request(901);
@@ -142,6 +187,9 @@ fn main() {
                 finish_prompt(id, "cancelled");
                 cancelled_before = true;
             }
+            // A cancelled prompt no longer waits for permission; any later
+            // response to the old permission request is ignored.
+            pending_permission = None;
             continue;
         }
 
@@ -149,11 +197,13 @@ fn main() {
             if find_id(&line) == Some(permission_id) {
                 let denied = line.contains("\"optionId\":\"reject\"")
                     || line.contains("\"outcome\":\"cancelled\"");
-                chunk(if denied {
-                    "permission:denied"
+                if denied {
+                    chunk("permission:denied");
+                } else if line.contains("\"optionId\":\"allow-always\"") {
+                    chunk("permission:allowed:allow-always");
                 } else {
-                    "permission:allowed"
-                });
+                    chunk("permission:allowed");
+                }
                 if let Some(id) = prompt_id.take() {
                     finish_prompt(id, "end_turn");
                 }
@@ -218,6 +268,42 @@ fn send_permission_request(id: u64, include_reject: bool) {
     };
     send_raw(&format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"toolCall\":{{\"toolCallId\":\"call-1\",\"title\":\"Write a file\",\"kind\":\"edit\",\"status\":\"pending\"}},\"options\":[{options}]}}}}"
+    ));
+}
+
+fn send_permission_request_always(id: u64) {
+    let options = "{\"optionId\":\"allow-always\",\"name\":\"Always allow\",\"kind\":\"allow_always\"},\
+         {\"optionId\":\"reject\",\"name\":\"Reject\",\"kind\":\"reject_once\"}";
+    send_permission_request_options(id, options);
+}
+
+fn send_permission_request_options(id: u64, options: &str) {
+    send_raw(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"toolCall\":{{\"toolCallId\":\"call-1\",\"title\":\"Write a file\",\"kind\":\"edit\",\"status\":\"pending\"}},\"options\":[{options}]}}}}"
+    ));
+}
+
+fn send_tool_call(id: &str, title: &str, kind: &str, status: &str, raw_input: &str) {
+    send_raw(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"update\":{{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"{id}\",\"title\":\"{title}\",\"kind\":\"{kind}\",\"status\":\"{status}\",\"rawInput\":{raw_input}}}}}}}"
+    ));
+}
+
+fn send_tool_update(id: &str, status: &str, text: &str) {
+    send_raw(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"update\":{{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"{id}\",\"status\":\"{status}\",\"content\":[{{\"type\":\"content\",\"content\":{{\"type\":\"text\",\"text\":\"{text}\"}}}}]}}}}}}"
+    ));
+}
+
+fn send_plan(entries: &str) {
+    send_raw(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"update\":{{\"sessionUpdate\":\"plan\",\"entries\":{entries}}}}}}}"
+    ));
+}
+
+fn send_unknown_update() {
+    send_raw(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"update\":{{\"sessionUpdate\":\"future_update\",\"payload\":123}}}}}}"
     ));
 }
 

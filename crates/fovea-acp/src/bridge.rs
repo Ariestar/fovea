@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -11,13 +11,16 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::{Command, Event};
+use crate::{Command, Event, PermissionMode, PermissionOption, PlanEntry};
 
 /// The only ACP protocol version this client implements.
 const ACP_PROTOCOL_VERSION: u64 = 1;
 
 const DEFAULT_INIT_TIMEOUT_MS: u64 = 30_000;
 const DEFAULT_PROMPT_TIMEOUT_MS: u64 = 300_000;
+
+/// Upper bound for `Event::Tool.details`, in Unicode scalar values.
+const MAX_TOOL_DETAILS_CHARS: usize = 2048;
 
 /// How long an agent gets to exit after its stdin is closed before it is killed.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
@@ -67,6 +70,8 @@ pub(crate) async fn run(
         out_tx,
         agent_rx,
         next_rpc_id: 1,
+        next_permission_seq: 1,
+        pending_permissions: Vec::new(),
     };
 
     let mut pending_commands = VecDeque::new();
@@ -217,6 +222,8 @@ struct Session {
     out_tx: mpsc::Sender<String>,
     agent_rx: mpsc::Receiver<AgentEvent>,
     next_rpc_id: u64,
+    next_permission_seq: u64,
+    pending_permissions: Vec<PendingPermission>,
 }
 
 struct ActivePrompt {
@@ -224,12 +231,73 @@ struct ActivePrompt {
     rpc_id: u64,
     cancel_requested: bool,
     deadline: Option<Instant>,
+    permission_mode: PermissionMode,
+    tools: HashMap<String, ToolState>,
+}
+
+impl ActivePrompt {
+    fn apply_tool(&mut self, update: ToolUpdate) -> Event {
+        let state = self.tools.entry(update.call_id.clone()).or_default();
+        if update.title.is_some() {
+            state.title = update.title;
+        }
+        if update.kind.is_some() {
+            state.kind = update.kind;
+        }
+        if update.status.is_some() {
+            state.status = update.status;
+        }
+        if update.details.is_some() {
+            state.details = update.details;
+        }
+        let title = state
+            .title
+            .clone()
+            .unwrap_or_else(|| update.call_id.clone());
+        Event::Tool {
+            id: self.id.clone(),
+            call_id: update.call_id,
+            title,
+            kind: state.kind.clone(),
+            status: state.status.clone(),
+            details: state.details.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ToolState {
+    title: Option<String>,
+    kind: Option<String>,
+    status: Option<String>,
+    details: Option<String>,
+}
+
+struct PendingPermission {
+    request_id: String,
+    prompt_id: String,
+    rpc_id: Value,
+    options: Vec<PermissionOption>,
 }
 
 enum CommandOutcome {
     Continue,
     Stop,
     Fatal(anyhow::Error),
+}
+
+enum SessionUpdate {
+    Delta(String),
+    Tool(ToolUpdate),
+    Plan(Vec<PlanEntry>),
+}
+
+struct ToolUpdate {
+    call_id: String,
+    title: Option<String>,
+    kind: Option<String>,
+    status: Option<String>,
+    details: Option<String>,
 }
 
 impl Session {
@@ -347,9 +415,11 @@ impl Session {
                         AgentEvent::Message(message) => {
                             if message.get("method").is_some() {
                                 // Agent-initiated request during setup;
-                                // notifications are ignored.
+                                // notifications are ignored. No prompt is
+                                // active yet, so permission requests are
+                                // answered as cancelled.
                                 if message.get("id").is_some() {
-                                    self.handle_agent_request(&message).await?;
+                                    self.handle_setup_request(&message).await?;
                                 }
                                 continue;
                             }
@@ -383,6 +453,22 @@ impl Session {
                 _ = sleep => return Err(anyhow!("timed out during ACP {method}")),
             }
         }
+    }
+
+    async fn handle_setup_request(&self, message: &Value) -> Result<()> {
+        let Some(id) = message.get("id") else {
+            return Ok(());
+        };
+        let method = message
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let response = if method == "session/request_permission" {
+            permission_response(id, None)
+        } else {
+            unsupported_method_response(id, method)
+        };
+        self.send_value(response).await
     }
 
     async fn event_loop(
@@ -431,22 +517,36 @@ impl Session {
                         AgentEvent::Message(message) => {
                             if message.get("method").is_some() {
                                 if message.get("id").is_some() {
-                                    if let Err(error) = self.handle_agent_request(&message).await {
+                                    if let Err(error) = self
+                                        .handle_agent_request(&message, &mut active, &events)
+                                        .await
+                                    {
                                         fatal = Some(error.context("failed to answer agent request"));
                                         break;
                                     }
-                                } else if let Some(text) =
-                                    session_update_text(&message, &self.session_id)
+                                } else if let Some(update) =
+                                    parse_session_update(&message, &self.session_id)
                                 {
-                                    if text.is_empty() {
-                                        continue;
-                                    }
-                                    let Some(prompt) = active.as_ref() else {
-                                        continue;
-                                    };
-                                    let event = Event::Delta {
-                                        id: prompt.id.clone(),
-                                        text: text.to_owned(),
+                                    let event = {
+                                        let Some(prompt) = active.as_mut() else {
+                                            continue;
+                                        };
+                                        match update {
+                                            SessionUpdate::Delta(text) => {
+                                                if text.is_empty() {
+                                                    continue;
+                                                }
+                                                Event::Delta {
+                                                    id: prompt.id.clone(),
+                                                    text,
+                                                }
+                                            }
+                                            SessionUpdate::Tool(tool) => prompt.apply_tool(tool),
+                                            SessionUpdate::Plan(entries) => Event::Plan {
+                                                id: prompt.id.clone(),
+                                                entries,
+                                            },
+                                        }
                                     };
                                     if events.send(event).await.is_err() {
                                         break;
@@ -464,6 +564,8 @@ impl Session {
                                 let prompt = active
                                     .take()
                                     .expect("active prompt exists when matched");
+                                self.pending_permissions
+                                    .retain(|pending| pending.prompt_id != prompt.id);
                                 let event = prompt_terminal_event(prompt, &message);
                                 if events.send(event).await.is_err() {
                                     break;
@@ -519,15 +621,10 @@ impl Session {
                     let Some(prompt) = active.take() else {
                         continue;
                     };
-                    let message = json!({
-                        "jsonrpc": "2.0",
-                        "method": "session/cancel",
-                        "params": { "sessionId": self.session_id }
-                    });
-                    let cancel_error = self.send_value(message).await.err();
                     let timeout_ms = prompt_timeout
                         .map(|duration| duration.as_millis())
                         .unwrap_or(0);
+                    let cancel_error = self.cancel_prompt(&prompt.id).await.err();
                     if events
                         .send(Event::Error {
                             id: prompt.id,
@@ -571,7 +668,11 @@ impl Session {
                 }
                 CommandOutcome::Stop
             }
-            Some(Command::Prompt { id, text }) => {
+            Some(Command::Prompt {
+                id,
+                text,
+                permission_mode,
+            }) => {
                 if active.is_some() {
                     if events
                         .send(Event::Error {
@@ -610,23 +711,24 @@ impl Session {
                     rpc_id,
                     cancel_requested: false,
                     deadline: prompt_timeout.map(|duration| Instant::now() + duration),
+                    permission_mode,
+                    tools: HashMap::new(),
                 });
                 CommandOutcome::Continue
             }
             Some(Command::Cancel { id }) => {
-                let mut send_cancel = false;
-                let mut unknown = false;
+                let mut cancel_requested = false;
+                let mut known = false;
                 match active.as_mut() {
                     Some(prompt) if prompt.id == id => {
-                        if !prompt.cancel_requested {
-                            prompt.cancel_requested = true;
-                            send_cancel = true;
-                        }
+                        known = true;
+                        cancel_requested = prompt.cancel_requested;
+                        prompt.cancel_requested = true;
                     }
-                    _ => unknown = true,
+                    _ => {}
                 }
 
-                if unknown {
+                if !known {
                     if events
                         .send(Event::Error {
                             id,
@@ -637,30 +739,107 @@ impl Session {
                     {
                         return CommandOutcome::Stop;
                     }
-                } else if send_cancel {
-                    let message = json!({
-                        "jsonrpc": "2.0",
-                        "method": "session/cancel",
-                        "params": { "sessionId": self.session_id }
-                    });
-                    if let Err(error) = self.send_value(message).await {
-                        if let Some(prompt) = active.take() {
-                            let _ = events
-                                .send(Event::Error {
-                                    id: prompt.id,
-                                    message: "agent is not available".to_owned(),
-                                })
-                                .await;
-                        }
-                        return CommandOutcome::Fatal(error.context("failed to cancel prompt"));
+                    return CommandOutcome::Continue;
+                }
+                if cancel_requested {
+                    return CommandOutcome::Continue;
+                }
+
+                if let Err(error) = self.cancel_prompt(&id).await {
+                    if let Some(prompt) = active.take() {
+                        let _ = events
+                            .send(Event::Error {
+                                id: prompt.id,
+                                message: "agent is not available".to_owned(),
+                            })
+                            .await;
                     }
+                    return CommandOutcome::Fatal(error.context("failed to cancel prompt"));
+                }
+                CommandOutcome::Continue
+            }
+            Some(Command::PermissionDecision {
+                request_id,
+                option_id,
+            }) => {
+                let Some(index) = self
+                    .pending_permissions
+                    .iter()
+                    .position(|pending| pending.request_id == request_id)
+                else {
+                    return CommandOutcome::Continue;
+                };
+                let pending = self.pending_permissions.remove(index);
+                if active
+                    .as_ref()
+                    .is_none_or(|prompt| prompt.id != pending.prompt_id)
+                {
+                    return CommandOutcome::Continue;
+                }
+                let selected = option_id.as_deref().filter(|chosen| {
+                    pending
+                        .options
+                        .iter()
+                        .any(|option| option.option_id == *chosen)
+                });
+                if let Err(error) = self
+                    .send_value(permission_response(&pending.rpc_id, selected))
+                    .await
+                {
+                    if let Some(prompt) = active.take() {
+                        let _ = events
+                            .send(Event::Error {
+                                id: prompt.id,
+                                message: "agent is not available".to_owned(),
+                            })
+                            .await;
+                    }
+                    return CommandOutcome::Fatal(
+                        error.context("failed to answer permission request"),
+                    );
                 }
                 CommandOutcome::Continue
             }
         }
     }
 
-    async fn handle_agent_request(&self, message: &Value) -> Result<()> {
+    /// Sends `session/cancel` for the active prompt and answers every pending
+    /// permission request for it with `cancelled`. Pending requests are
+    /// removed first so a racing decision cannot answer them twice.
+    async fn cancel_prompt(&mut self, prompt_id: &str) -> Result<()> {
+        let pending = self.take_pending_permissions(prompt_id);
+        self.send_value(json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": { "sessionId": self.session_id }
+        }))
+        .await?;
+        for permission in &pending {
+            self.send_value(permission_response(&permission.rpc_id, None))
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn take_pending_permissions(&mut self, prompt_id: &str) -> Vec<PendingPermission> {
+        let mut taken = Vec::new();
+        let mut index = 0;
+        while index < self.pending_permissions.len() {
+            if self.pending_permissions[index].prompt_id == prompt_id {
+                taken.push(self.pending_permissions.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        taken
+    }
+
+    async fn handle_agent_request(
+        &mut self,
+        message: &Value,
+        active: &mut Option<ActivePrompt>,
+        events: &mpsc::Sender<Event>,
+    ) -> Result<()> {
         let Some(id) = message.get("id") else {
             return Ok(());
         };
@@ -668,27 +847,67 @@ impl Session {
             .get("method")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let response = if method == "session/request_permission" {
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": { "outcome": reject_permission_outcome(message) }
-            })
-        } else {
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {
-                    "code": -32601,
-                    "message": format!("client does not support method: {method}")
-                }
-            })
+        if method != "session/request_permission" {
+            return self
+                .send_value(unsupported_method_response(id, method))
+                .await;
+        }
+
+        let title = permission_title(message);
+        let options = permission_options(message);
+        let Some((prompt_id, permission_mode, cancel_requested)) = active.as_ref().map(|prompt| {
+            (
+                prompt.id.clone(),
+                prompt.permission_mode,
+                prompt.cancel_requested,
+            )
+        }) else {
+            return self.send_value(permission_response(id, None)).await;
         };
-        self.send_value(response).await
+        if cancel_requested {
+            return self.send_value(permission_response(id, None)).await;
+        }
+        if permission_mode == PermissionMode::FullAccess {
+            let choice = options
+                .iter()
+                .find(|option| option.kind == "allow_once")
+                .or_else(|| options.iter().find(|option| option.kind == "allow_always"))
+                .map(|option| option.option_id.as_str());
+            return self.send_value(permission_response(id, choice)).await;
+        }
+
+        let request_id = format!("{prompt_id}:perm-{}", self.next_permission_seq);
+        self.next_permission_seq += 1;
+        self.pending_permissions.push(PendingPermission {
+            request_id: request_id.clone(),
+            prompt_id: prompt_id.clone(),
+            rpc_id: id.clone(),
+            options: options.clone(),
+        });
+        events
+            .send(Event::PermissionRequest {
+                id: prompt_id,
+                request_id,
+                title,
+                options,
+            })
+            .await
+            .map_err(|_| anyhow!("event channel closed while forwarding permission request"))
     }
 }
 
-fn session_update_text<'a>(message: &'a Value, session_id: &str) -> Option<&'a str> {
+fn session_update_text_only(update: &Value) -> Option<String> {
+    let content = update.get("content")?;
+    if content.get("type").and_then(Value::as_str) != Some("text") {
+        return None;
+    }
+    content
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn parse_session_update(message: &Value, session_id: &str) -> Option<SessionUpdate> {
     if message.get("method").and_then(Value::as_str) != Some("session/update") {
         return None;
     }
@@ -697,48 +916,223 @@ fn session_update_text<'a>(message: &'a Value, session_id: &str) -> Option<&'a s
         return None;
     }
     let update = params.get("update")?;
-    if update.get("sessionUpdate").and_then(Value::as_str) != Some("agent_message_chunk") {
-        return None;
+    match update.get("sessionUpdate").and_then(Value::as_str)? {
+        "agent_message_chunk" => session_update_text_only(update).map(SessionUpdate::Delta),
+        "tool_call" | "tool_call_update" => {
+            let call_id = update
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .filter(|call_id| !call_id.is_empty())?
+                .to_owned();
+            Some(SessionUpdate::Tool(ToolUpdate {
+                call_id,
+                title: text_field(update, "title"),
+                kind: text_field(update, "kind"),
+                status: text_field(update, "status"),
+                details: tool_details(update),
+            }))
+        }
+        "plan" => {
+            let raw = update.get("entries")?.as_array()?;
+            let mut entries = Vec::with_capacity(raw.len());
+            for entry in raw {
+                let Some(content) = entry.get("content").and_then(Value::as_str) else {
+                    continue;
+                };
+                entries.push(PlanEntry {
+                    content: content.to_owned(),
+                    priority: entry
+                        .get("priority")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    status: entry
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                });
+            }
+            if !raw.is_empty() && entries.is_empty() {
+                return None;
+            }
+            Some(SessionUpdate::Plan(entries))
+        }
+        _ => None,
     }
-    let content = update.get("content")?;
-    if content.get("type").and_then(Value::as_str) != Some("text") {
-        return None;
-    }
-    content.get("text").and_then(Value::as_str)
 }
 
-fn reject_permission_outcome(message: &Value) -> Value {
-    let options = message.pointer("/params/options").and_then(Value::as_array);
-    let reject = options.and_then(|options| {
-        options
-            .iter()
-            .find(|option| option.get("kind").and_then(Value::as_str) == Some("reject_once"))
-            .or_else(|| {
-                options.iter().find(|option| {
-                    option.get("kind").and_then(Value::as_str) == Some("reject_always")
-                })
-            })
-    });
-    let option_id = reject
-        .and_then(|option| option.get("optionId"))
+fn text_field(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
         .and_then(Value::as_str)
-        .filter(|option_id| !option_id.is_empty());
-    match option_id {
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn tool_details(update: &Value) -> Option<String> {
+    if let Some(raw_input) = update.get("rawInput").filter(|value| !value.is_null()) {
+        let details = match raw_input {
+            Value::String(text) => bounded_details(text),
+            other => bounded_details(&other.to_string()),
+        };
+        if details.is_some() {
+            return details;
+        }
+    }
+    if let Some(content) = update.get("content").and_then(Value::as_array) {
+        let mut parts = Vec::new();
+        for item in content {
+            if let Some(text) = tool_content_text(item)
+                && !text.is_empty()
+            {
+                parts.push(text);
+            }
+        }
+        let details = bounded_details(&parts.join("\n"));
+        if details.is_some() {
+            return details;
+        }
+    }
+    let raw_output = update.get("rawOutput").filter(|value| !value.is_null())?;
+    match raw_output {
+        Value::String(text) => bounded_details(text),
+        other => bounded_details(&other.to_string()),
+    }
+}
+
+fn tool_content_text(item: &Value) -> Option<String> {
+    match item.get("type").and_then(Value::as_str) {
+        Some("content") => {
+            let inner = item.get("content")?;
+            if inner.get("type").and_then(Value::as_str) == Some("text") {
+                inner.get("text").and_then(Value::as_str).map(str::to_owned)
+            } else {
+                Some(inner.to_string())
+            }
+        }
+        Some("diff") => {
+            let path = item.get("path").and_then(Value::as_str).unwrap_or_default();
+            let new_text = item
+                .get("newText")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match (path.is_empty(), new_text.is_empty()) {
+                (true, true) => None,
+                (false, true) => Some(path.to_owned()),
+                (true, false) => Some(new_text.to_owned()),
+                (false, false) => Some(format!("{path}\n{new_text}")),
+            }
+        }
+        Some("terminal") => item
+            .get("terminalId")
+            .and_then(Value::as_str)
+            .map(|terminal_id| format!("terminal {terminal_id}")),
+        _ => Some(item.to_string()),
+    }
+}
+
+fn bounded_details(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return None;
+    }
+    if text.chars().count() <= MAX_TOOL_DETAILS_CHARS {
+        return Some(text.to_owned());
+    }
+    let mut details: String = text.chars().take(MAX_TOOL_DETAILS_CHARS - 1).collect();
+    details.push('…');
+    Some(details)
+}
+
+fn permission_title(message: &Value) -> String {
+    let tool_call = message.pointer("/params/toolCall");
+    tool_call
+        .and_then(|tool_call| tool_call.get("title"))
+        .and_then(Value::as_str)
+        .filter(|title| !title.is_empty())
+        .or_else(|| {
+            tool_call
+                .and_then(|tool_call| tool_call.get("toolCallId"))
+                .and_then(Value::as_str)
+                .filter(|call_id| !call_id.is_empty())
+        })
+        .unwrap_or("Permission requested")
+        .to_owned()
+}
+
+fn permission_options(message: &Value) -> Vec<PermissionOption> {
+    message
+        .pointer("/params/options")
+        .and_then(Value::as_array)
+        .map(|options| {
+            options
+                .iter()
+                .filter_map(|option| {
+                    let option_id = option
+                        .get("optionId")
+                        .and_then(Value::as_str)
+                        .filter(|option_id| !option_id.is_empty())?
+                        .to_owned();
+                    let name = option
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| option_id.clone());
+                    let kind = option
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    Some(PermissionOption {
+                        option_id,
+                        name,
+                        kind,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn permission_response(id: &Value, option_id: Option<&str>) -> Value {
+    let outcome = match option_id {
         Some(option_id) => json!({ "outcome": "selected", "optionId": option_id }),
         None => json!({ "outcome": "cancelled" }),
-    }
+    };
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "outcome": outcome }
+    })
+}
+
+fn unsupported_method_response(id: &Value, method: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32601,
+            "message": format!("client does not support method: {method}")
+        }
+    })
 }
 
 fn prompt_terminal_event(prompt: ActivePrompt, message: &Value) -> Event {
+    let ActivePrompt {
+        id,
+        cancel_requested,
+        ..
+    } = prompt;
     if let Some(error) = message.get("error") {
         return Event::Error {
-            id: prompt.id,
+            id,
             message: format!("agent error: {}", agent_error_message(error)),
         };
     }
-    if prompt.cancel_requested {
+    if cancel_requested {
         return Event::Error {
-            id: prompt.id,
+            id,
             message: "cancelled".to_owned(),
         };
     }
@@ -746,29 +1140,29 @@ fn prompt_terminal_event(prompt: ActivePrompt, message: &Value) -> Event {
         .pointer("/result/stopReason")
         .and_then(Value::as_str);
     match stop_reason {
-        Some("end_turn") => Event::Done { id: prompt.id },
+        Some("end_turn") => Event::Done { id },
         Some("cancelled") => Event::Error {
-            id: prompt.id,
+            id,
             message: "cancelled".to_owned(),
         },
         Some("refusal") => Event::Error {
-            id: prompt.id,
+            id,
             message: "agent refused the prompt".to_owned(),
         },
         Some("max_tokens") => Event::Error {
-            id: prompt.id,
+            id,
             message: "agent stopped at its token limit".to_owned(),
         },
         Some("max_turn_requests") => Event::Error {
-            id: prompt.id,
+            id,
             message: "agent stopped at its turn request limit".to_owned(),
         },
         Some(other) => Event::Error {
-            id: prompt.id,
+            id,
             message: format!("agent stopped with unsupported reason: {other}"),
         },
         None => Event::Error {
-            id: prompt.id,
+            id,
             message: "agent returned an invalid prompt response".to_owned(),
         },
     }

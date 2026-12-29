@@ -1,10 +1,41 @@
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
-use serde::Deserialize;
+use fovea_acp::PermissionMode;
+use serde::{Deserialize, Deserializer, de};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::time::timeout;
+
+const PERMISSION_MODE_ERROR: &str = "permissionMode must be \"ask\" or \"full_access\"";
+
+pub fn deserialize_permission_mode<'de, D>(deserializer: D) -> Result<PermissionMode, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    PermissionMode::parse(&raw).ok_or_else(|| de::Error::custom(PERMISSION_MODE_ERROR))
+}
+
+pub fn deserialize_optional_permission_mode<'de, D>(
+    deserializer: D,
+) -> Result<Option<PermissionMode>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    raw.map(|raw| {
+        PermissionMode::parse(&raw).ok_or_else(|| de::Error::custom(PERMISSION_MODE_ERROR))
+    })
+    .transpose()
+}
+
+fn deserialize_option_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
+}
 
 #[derive(Deserialize)]
 #[serde(
@@ -20,9 +51,17 @@ pub enum Request {
         conversation_id: String,
         agent_id: String,
         text: String,
+        #[serde(default, deserialize_with = "deserialize_optional_permission_mode")]
+        permission_mode: Option<PermissionMode>,
     },
     Cancel {
         id: String,
+    },
+    PermissionDecision {
+        id: String,
+        request_id: String,
+        #[serde(deserialize_with = "deserialize_option_id")]
+        option_id: Option<String>,
     },
     Resume {
         id: String,
@@ -40,6 +79,7 @@ impl Request {
         match self {
             Self::Prompt { id, .. }
             | Self::Cancel { id }
+            | Self::PermissionDecision { id, .. }
             | Self::Resume { id, .. }
             | Self::Rpc { id, .. } => id,
         }
@@ -105,5 +145,99 @@ mod tests {
         );
         frame["cwd"] = json!("/");
         assert!(serde_json::from_value::<Request>(frame).is_err());
+    }
+
+    #[test]
+    fn prompt_parses_optional_permission_mode_strictly() {
+        let mut frame = json!({"type":"prompt", "id":"1", "homeId":"h", "conversationId":"c", "agentId":"a", "text":"hi"});
+        assert!(matches!(
+            serde_json::from_value::<Request>(frame.clone()).unwrap(),
+            Request::Prompt {
+                permission_mode: None,
+                ..
+            }
+        ));
+        frame["permissionMode"] = json!("ask");
+        assert!(matches!(
+            serde_json::from_value::<Request>(frame.clone()).unwrap(),
+            Request::Prompt {
+                permission_mode: Some(PermissionMode::Ask),
+                ..
+            }
+        ));
+        frame["permissionMode"] = json!("full_access");
+        assert!(matches!(
+            serde_json::from_value::<Request>(frame.clone()).unwrap(),
+            Request::Prompt {
+                permission_mode: Some(PermissionMode::FullAccess),
+                ..
+            }
+        ));
+        frame["permissionMode"] = json!("fullAccess");
+        assert!(serde_json::from_value::<Request>(frame).is_err());
+    }
+
+    #[test]
+    fn permission_decision_accepts_option_or_null() {
+        let request: Request = serde_json::from_value(json!({
+            "type":"permissionDecision",
+            "id":"run-1",
+            "requestId":"run-1:perm-1",
+            "optionId":"allow"
+        }))
+        .unwrap();
+        assert_eq!(request.id(), "run-1");
+        match request {
+            Request::PermissionDecision {
+                request_id,
+                option_id,
+                ..
+            } => {
+                assert_eq!(request_id, "run-1:perm-1");
+                assert_eq!(option_id.as_deref(), Some("allow"));
+            }
+            _ => panic!("expected permissionDecision"),
+        }
+        let request: Request = serde_json::from_value(json!({
+            "type":"permissionDecision",
+            "id":"run-1",
+            "requestId":"run-1:perm-1",
+            "optionId":null
+        }))
+        .unwrap();
+        assert!(matches!(
+            request,
+            Request::PermissionDecision {
+                option_id: None,
+                ..
+            }
+        ));
+        // optionId must be present (string or null); requestId cannot be omitted.
+        assert!(
+            serde_json::from_value::<Request>(json!({
+                "type":"permissionDecision",
+                "id":"run-1",
+                "requestId":"run-1:perm-1"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<Request>(json!({
+                "type":"permissionDecision",
+                "id":"run-1",
+                "optionId":null
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<Request>(json!({
+                "type":"permissionDecision",
+                "id":"run-1",
+                "requestId":"run-1:perm-1",
+                "optionId":"allow",
+                "cwd":"/"
+            }))
+            .is_err()
+        );
     }
 }
