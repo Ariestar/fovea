@@ -1,0 +1,11 @@
+/target/
+.nsh/
+.codegraph/
+node_modules/
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+/fovead.json
