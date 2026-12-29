@@ -11,10 +11,10 @@
 - Bun（协议与后台集成测试）
 - 可选：pnpm（根目录任务脚本）
 
-仓库根目录提供统一任务脚本，同时保留直接命令：
+仓库根目录提供统一任务脚本（无依赖）：`bun run dev` 即 `nsh run apps/fovea`，另有 `check`、`test`、`build`；也可用 `pnpm` 运行同名脚本。同时保留直接命令：
 
 ```sh
-nsh run apps/fovea          # 唯一的开发启动方式，原生 Windows 窗口
+nsh run apps/fovea          # 唯一的正式启动方式，原生宿主窗口（Windows: Win32）
 nsh check apps/fovea        # 类型检查
 nsh build apps/fovea        # QuickJS 字节码构建
 nsh test apps/fovea         # 无头原生 UI / 模型 / 客户端测试
@@ -36,6 +36,15 @@ cargo run --locked -p fovead -- path/to/fovead.json
 
 `fovead.json` 使用绝对路径数据目录和至少 32 字节随机令牌；Agent 配置见 [fovea-acp](../crates/fovea-acp/README.md)。Agent 使用 daemon 用户的系统权限运行，不是沙箱。
 
+## 能力与网络边界
+
+`nsh.json` 只保留必要能力：`clipboard`（复制消息/证据）与受限的 `network.http` 规则；`process` 环境变量能力已移除。客户端不读取 `FOVEA_LOCAL_*` 或任何隐藏注入的令牌，连接入口只有连接面板，令牌只保存在当前进程内存。
+
+WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
+
+- 回环地址 `127.0.0.1`、`localhost`、`::1` 的 `http`（即 `ws`），用于本机 `fovead` 或 `fovea-connect ssh --local-port` 的本地转发端口（端口可变，故不固定端口）。
+- 任意主机的 `https`（即 `wss`），用于用户显式输入的远程 daemon（Tailscale Serve 或 TLS 反向代理）。这条宽主机规则是有意保留的远程连接面；`src/bridge.ts` 在创建 socket 前拒绝远程明文 `ws`、URL 中的凭据、查询串与片段，并限定路径为 `/ws`，其余方法/协议均未放行。
+
 ## 已接通的真实能力
 
 - Home、分支、选中上下文分叉、手动合流记录与离线 Home 迁移。
@@ -43,24 +52,26 @@ cargo run --locked -p fovead -- path/to/fovead.json
 - 对话拓扑、Markdown 阅读、快速分叉、右键分叉菜单、证据查看与复制。
 - Attention 指令队列、条件指令创建/取消、注意力数据刷新。
 - Park / Parked、Contemplate、原生设置面板（跟随系统/浅色/深色与按模式风格）、原生系统菜单。
-- 全局快捷键：`P` Park、`T` Contemplate、`Mod+K` 命令面板（如当前版本提供）。
+- 全局快捷键：`Mod+K` 命令面板、`P` Park、`T` Contemplate、`?` / `Ctrl+/` 快捷键说明、`Esc` 关闭（输入时不抢焦点）。
+- 断线自动重连：非预期断线按有界退避重连，重连后只对活动 run 发送 `resume { id, after }` 续传，不重发 prompt；凭据只保留内存。
 
 ## 代码结构
 
 - `App.tsx` — 加载本机偏好并挂载客户端；没有隐藏连接通道。
 - `src/ui/` — 原生界面；`Shell` 负责外壳与浮层，`Conversation`、`Composer`、`Attention`、`RightPanel` 等按职责组织。
-- `src/store.ts` — 应用状态与动作（信号），不直接触碰 WebSocket。
+- `src/connection.ts` — 连接生命周期、内存凭据、有界重连与 run 游标/续传。
+- `src/store.ts` — 应用状态与动作（信号），通过连接运行时访问后台。
 - `src/client.ts` — RPC 关联、run 事件路由、权限决策、超时与关闭。
 - `src/model.ts` — 纯数据映射与派生。
 - `src/protocol.ts` / `src/transport.ts` — 线协议类型与传输抽象。
 - `src/bridge.ts` — NSH WebSocket 传输实现；严格校验、认证、`seq`/缺口/显式 `resume`。
 - `src/theme.ts` / `src/ui/motion.ts` — 语义设计令牌与统一动效封装。
-- `src/persistence.ts` — NSH Storage 本机偏好（地址、草稿、Parked、阅读位置、外观；不含 token）。
+- `src/persistence.ts` — NSH Storage 本机偏好（草稿、Parked、阅读位置、外观；不含 token，连接地址也不会持久化）。
 - `src/testing/` — 仅测试使用的 transport 与测试入口。
 
 ## 测试边界
 
-无头 UI 测试使用进程内 `fake-transport` 验证真实 NSH 视图、状态与交互；通信层使用假服务端验证握手与校验；后台集成测试会启动真实 `fovead` 二进制并通过 WebSocket 通信；ACP 行为由 Rust 侧 mock ACP 进程验证。真实外部 Agent（OpenCode/Codex/Claude 等）与真机移动端仍需单独集成验收。
+无头 UI 测试使用进程内 `fake-transport` 验证真实 NSH 视图、状态与交互（`App.test.tsx` 经 `src/testing/app-entry.tsx` 挂载真实界面，不创建 socket）；`src/bridge.test.ts` 使用进程内假 WebSocket 服务端验证握手与校验；`tests/daemon.test.ts` 启动真实 `fovead` 二进制并通过 Bun WebSocket 客户端通信；ACP 行为由 Rust 侧 mock ACP 进程验证，不是真实外部 Agent。真实外部 Agent（OpenCode/Codex/Claude 等）与真机移动端仍需单独集成验收。CI 目前只运行 Rust 检查，客户端检查需在本机用 NSH 与 Bun 执行（见 [AGENTS.md](../../AGENTS.md)）。
 
 ## 当前已知边界
 

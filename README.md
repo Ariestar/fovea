@@ -23,6 +23,8 @@ Use stable Rust, [NSH](https://nsh.dev/) and [Bun](https://bun.sh/). From the re
 cargo build --workspace --locked
 ```
 
+Root `package.json` exposes the same tasks without dependencies: `bun run dev`, `bun run check`, `bun run test` and `bun run build`.
+
 Create a private `fovead.json` outside version control. Use an absolute data directory and a unique random token of at least 32 characters. For example, this generates a local config without printing the token or overwriting an existing file:
 
 ```sh
@@ -30,9 +32,13 @@ bun -e 'const fs = require("node:fs"); const path = require("node:path"); fs.wri
 cargo run --locked -p fovead -- fovead.json
 ```
 
-In another terminal, run `nsh run apps/fovea` (or `pnpm dev`). Connect to `ws://127.0.0.1:47831/ws` through the in-app Connect panel using the token from your local config. The app starts offline on purpose; no launcher wrapper or hidden token environment is required. This starts with no agents configured. The token grants access to the daemon's Homes; keep it private.
+In another terminal, run `nsh run apps/fovea` (or `bun run dev`, which runs the same command). This is the only supported way to start the client: it opens offline, and the client never reads `FOVEA_LOCAL_*` or any other injected token from the environment. Connect to `ws://127.0.0.1:47831/ws` through the in-app Connect panel using the token from your local config. The token grants access to the daemon's Homes; keep it private. This starts with no agents configured.
 
 To enable execution, configure a trusted [ACP agent](crates/fovea-acp/README.md) in `agents`, keyed by an ID you choose. Each entry needs `name`, `homeId`, an absolute `executable`, optional `args`, and an absolute `cwd`. Restart the daemon after changing the configuration. The working directory is **not a sandbox**. Agents run with the daemon user's operating-system privileges.
+
+## Checks
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs Rust formatting, Clippy and tests on Ubuntu. It does not install NSH or Bun. Client checks (`nsh check`, `nsh test`, `nsh build`, Bun protocol tests) run locally as described in [AGENTS.md](AGENTS.md). Rust and client tests currently use a mock ACP agent and in-process fake transports; they do not cover a live external agent or physical mobile devices.
 
 ## Explore
 
