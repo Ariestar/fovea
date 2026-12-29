@@ -50,6 +50,7 @@ async fn main() -> Result<()> {
     let scheduler = fovea_scheduler::Scheduler::open(config.data_dir.join("scheduler.db"))?;
     let db = Arc::new(Mutex::new(State { store, scheduler }));
     let sessions = Sessions::default();
+    let agents = Arc::new(config.agents);
     let listener =
         TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, config.port.unwrap_or(47831))).await?;
     let address = listener.local_addr()?;
@@ -58,13 +59,18 @@ async fn main() -> Result<()> {
     eprintln!("Fovea listening on ws://{address}/ws");
     let work = async {
         while let Some(Incoming { request, reply }) = rx.recv().await {
-            let id = request.id().to_owned();
-            if let Err(e) =
-                dispatch::dispatch(&db, &sessions, &config.agents, request, &reply).await
-            {
-                eprintln!("Request failed: {e:#}");
-                dispatch::deliver(&reply, error(&id, &e.to_string()));
-            }
+            // A slow or wedged session must not block unrelated requests (for
+            // example Cancel or a second conversation's prompt).
+            let (db, sessions, agents) = (db.clone(), sessions.clone(), agents.clone());
+            tokio::spawn(async move {
+                let id = request.id().to_owned();
+                if let Err(e) =
+                    dispatch::dispatch(&db, &sessions, agents.as_ref(), request, &reply).await
+                {
+                    eprintln!("Request failed: {e:#}");
+                    dispatch::deliver(&reply, error(&id, &e.to_string()));
+                }
+            });
         }
         Ok(())
     };

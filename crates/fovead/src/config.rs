@@ -11,7 +11,7 @@ use serde::Deserialize;
 use fovead::wire::deserialize_permission_mode;
 
 /// One configured ACP agent that clients may address by map key.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Profile {
     pub(crate) name: String,
