@@ -1,4 +1,4 @@
-import { effect, Image, Scroll, signal, Text, untracked, View } from "nsh";
+import { effect, Image, keymap, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button, Collapsible, Popover } from "nsh/base";
 import { Appearance } from "./Appearance";
 import { AttentionQueue } from "./Attention";
@@ -16,6 +16,8 @@ export interface SidebarProps {
   onOpenThink: () => void;
   onOpenStash: () => void;
   onOpenDirective: () => void;
+  onOpenPalette: () => void;
+  onOpenShortcuts: () => void;
   onOpenInstruction: (instructionId: string) => void;
   onNavigate?: () => void;
 }
@@ -73,25 +75,42 @@ export function Sidebar(props: SidebarProps) {
         <View class="flex-1" />
       </View>
 
-      <View class="gap-1 py-2">
+      <Press
+        onPress={props.onOpenPalette}
+        testID="sidebar-search"
+        label="Search commands"
+        class="h-[34px] px-[9px] gap-[8px] justify-start rounded-(--radius-control) border border-rule-soft bg-card"
+      >
+        <Glyph mark="⌕" /><Text class="flex-1 text-(--size-label) text-muted-foreground">Search</Text>
+        <View class="h-[20px] px-[5px] rounded-[5px] border border-rule-soft bg-surface items-center justify-center">
+          <Text class="text-(--size-caption) font-mono text-subtle">{keymap.label("mod+k")}</Text>
+        </View>
+      </Press>
+
+      <View class="gap-[2px]">
         <If when={store.connection() === "online"}>
-          <Press onPress={props.onOpenBranch} testID="new-branch-top" label="新建分支" class="h-[36px] px-2 gap-3 justify-start">
-            <Glyph mark="＋" /><Text class="text-(--size-label) text-ink">新分支</Text>
+          <Press onPress={props.onOpenBranch} testID="new-branch-top" label="New blank branch" class="h-[36px] px-[10px] gap-[9px] justify-start bg-ink">
+            <Glyph mark="＋" class="text-background" /><Text class="text-(--size-label) font-medium text-background flex-1">New branch</Text>
           </Press>
         </If>
-        <Press onPress={props.onOpenThink} testID="open-think" label="Contemplate" class="h-[36px] px-2 gap-3 justify-start">
-          <Glyph mark="✳" /><Text class="text-(--size-label) text-ink">Contemplate</Text>
+        <Press onPress={props.onOpenThink} testID="open-think" label="Contemplate" class="h-[34px] px-[9px] gap-[9px] justify-start">
+          <Glyph mark="✳" /><Text class="text-(--size-label) text-ink flex-1">Contemplate</Text>
         </Press>
-        <Press onPress={props.onOpenStash} testID="top-stash" label="Park a thought" class="h-[36px] px-2 gap-3 justify-start">
+        <Press onPress={props.onOpenStash} testID="top-stash" label="Park a thought" class="h-[34px] px-[9px] gap-[9px] justify-start">
           <Glyph mark="◫" /><Text class="text-(--size-label) text-ink flex-1">Park a thought</Text>
-          <If when={store.stash().length > 0}><Text class="text-(--size-caption) text-subtle">{store.stash().length}</Text></If>
+          <If when={store.stash().length > 0}><Text class="text-(--size-caption) font-mono text-subtle">{store.stash().length}</Text></If>
         </Press>
-        <Press onPress={props.onOpenDirective} testID="new-directive" label="New directive" class="h-[36px] px-2 gap-3 justify-start">
+        <Press onPress={props.onOpenDirective} testID="new-directive" label="New directive" class="h-[34px] px-[9px] gap-[9px] justify-start">
           <Glyph mark="◇" /><Text class="text-(--size-label) text-ink flex-1">Directive</Text>
         </Press>
       </View>
 
       <AttentionQueue store={store} onOpenInstruction={props.onOpenInstruction} />
+
+      <View class="flex-row items-center justify-between px-[6px] pt-[2px]">
+        <Text class="text-(--size-caption) font-semibold tracking-[0.08em] text-subtle">WORK</Text>
+        <Text class="text-(--size-caption) font-mono text-subtle">{String(store.conversations().length)}</Text>
+      </View>
 
       <If when={store.conversations().length > 1}>
         <BranchSearch query={query} onChange={(value) => query.set(value)} />
@@ -223,6 +242,17 @@ export function Sidebar(props: SidebarProps) {
           </Collapsible>
         </View>
       </If>
+
+      <Press
+        onPress={props.onOpenShortcuts}
+        testID="open-shortcuts"
+        label="Keyboard shortcuts"
+        class="h-[34px] px-2 gap-[7px] justify-start"
+      >
+        <Glyph mark="⌨" />
+        <Text class="text-(--size-caption) text-muted-foreground flex-1">Shortcuts</Text>
+        <Text class="text-(--size-caption) font-mono text-subtle">?</Text>
+      </Press>
 
       <Popover
         open={settingsOpen()}

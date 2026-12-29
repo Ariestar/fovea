@@ -5,12 +5,58 @@
   "build": 1,
   "capabilities": {
     "clipboard": true,
-    "network": { "http": [
-      { "host": "127.0.0.1", "methods": ["GET"], "schemes": ["http"], "paths": ["/ws"] },
-      { "host": "localhost", "methods": ["GET"], "schemes": ["http"], "paths": ["/ws"] },
-      { "host": "::1", "methods": ["GET"], "schemes": ["http"], "paths": ["/ws"] },
-      { "host": "*", "methods": ["GET"], "schemes": ["https"], "paths": ["/ws"] }
-    ] }
+    "network": {
+      "http": [
+        {
+          "host": "127.0.0.1",
+          "methods": [
+            "GET"
+          ],
+          "schemes": [
+            "http"
+          ],
+          "paths": [
+            "/ws"
+          ]
+        },
+        {
+          "host": "localhost",
+          "methods": [
+            "GET"
+          ],
+          "schemes": [
+            "http"
+          ],
+          "paths": [
+            "/ws"
+          ]
+        },
+        {
+          "host": "::1",
+          "methods": [
+            "GET"
+          ],
+          "schemes": [
+            "http"
+          ],
+          "paths": [
+            "/ws"
+          ]
+        },
+        {
+          "host": "*",
+          "methods": [
+            "GET"
+          ],
+          "schemes": [
+            "https"
+          ],
+          "paths": [
+            "/ws"
+          ]
+        }
+      ]
+    }
   },
   "window": {
     "title": "Fovea",
@@ -41,90 +87,90 @@
         "space-panel": "12px"
       },
       "light": {
-        "background": "#FFFFFF",
-        "foreground": "#20242B",
+        "background": "#FFFEFC",
+        "foreground": "#1F1D19",
         "card": "#FFFFFF",
         "card-foreground": "var(--foreground)",
         "popover": "#FFFFFF",
         "popover-foreground": "var(--foreground)",
         "primary": "var(--foreground)",
-        "primary-foreground": "var(--background)",
+        "primary-foreground": "#FFFFFF",
         "secondary": "var(--muted)",
         "secondary-foreground": "var(--foreground)",
-        "muted": "#F2F4F6",
-        "muted-foreground": "#4A515B",
+        "muted": "#F5F3EF",
+        "muted-foreground": "#585349",
         "accent": "var(--hover)",
         "accent-foreground": "var(--foreground)",
         "destructive": "#B42318",
-        "border": "#D9DEE5",
+        "border": "#DDD9D1",
         "input": "var(--border)",
-        "ring": "#3364A4",
-        "sidebar": "#F4F5F7",
+        "ring": "#3F6DB5",
+        "sidebar": "#F4F2ED",
         "sidebar-foreground": "var(--foreground)",
-        "sidebar-accent": "var(--hover)",
+        "sidebar-accent": "#EAE6DD",
         "sidebar-accent-foreground": "var(--foreground)",
         "sidebar-border": "var(--border)",
-        "canvas": "#FAFBFC",
+        "canvas": "#F9F7F2",
         "surface": "var(--muted)",
-        "surface-2": "#EBEDF0",
-        "hover": "#E9EDF3",
-        "bubble": "#EDF2F8",
+        "surface-2": "#EDEAE4",
+        "hover": "#ECE8E1",
+        "bubble": "#F0EEE8",
         "rule": "var(--border)",
-        "rule-soft": "#E6E9EE",
+        "rule-soft": "#E9E5DD",
         "ink": "var(--foreground)",
         "verified": "#2F6B4F",
-        "verified-bg": "#EEF4F0",
-        "warn": "#805509",
-        "warn-bg": "#FBF3E2",
+        "verified-bg": "#EAF3EE",
+        "warn": "#8A5A12",
+        "warn-bg": "#FBF1DF",
         "danger": "var(--destructive)",
         "danger-bg": "#FBEDEA",
         "terminal-bg": "#171716",
         "terminal-ink": "#ECECE8",
         "terminal-dim": "#9D9D96",
-        "subtle": "#59616B"
+        "subtle": "#6B645A"
       },
       "dark": {
-        "background": "#15171B",
-        "foreground": "#F0F2F5",
-        "card": "#202328",
+        "background": "#171615",
+        "foreground": "#F2EFE9",
+        "card": "#1F1D1B",
         "card-foreground": "var(--foreground)",
-        "popover": "#24272D",
+        "popover": "#23211E",
         "popover-foreground": "var(--foreground)",
         "primary": "var(--foreground)",
-        "primary-foreground": "var(--background)",
+        "primary-foreground": "#171615",
         "secondary": "var(--muted)",
         "secondary-foreground": "var(--foreground)",
-        "muted": "#25282F",
-        "muted-foreground": "#C0C6CF",
+        "muted": "#252320",
+        "muted-foreground": "#CFC8BB",
         "accent": "var(--hover)",
         "accent-foreground": "var(--foreground)",
         "destructive": "#F28B82",
-        "border": "#383D45",
+        "border": "#36332E",
         "input": "var(--border)",
-        "ring": "#99BFFF",
-        "sidebar": "#1B1D21",
+        "ring": "#93B4F2",
+        "sidebar": "#1B1917",
         "sidebar-foreground": "var(--foreground)",
-        "sidebar-accent": "var(--hover)",
+        "sidebar-accent": "#282521",
         "sidebar-accent-foreground": "var(--foreground)",
         "sidebar-border": "var(--border)",
-        "canvas": "#131519",
+        "canvas": "#121110",
         "surface": "var(--muted)",
-        "surface-2": "#2B2F36",
-        "hover": "#30343B",
-        "bubble": "#282F39",
+        "surface-2": "#2D2A26",
+        "hover": "#2A2723",
+        "bubble": "#282522",
         "rule": "var(--border)",
-        "rule-soft": "#2B2F36",
+        "rule-soft": "#2A2723",
         "ink": "var(--foreground)",
         "verified": "#7BB89B",
         "verified-bg": "#1D2B25",
-        "warn": "#F0BF6B",
+        "warn": "#E0A84A",
         "warn-bg": "#2D2415",
         "danger": "var(--destructive)",
         "danger-bg": "#2D1B18",
         "terminal-bg": "#171716",
         "terminal-ink": "#ECECE8",
         "terminal-dim": "#9D9D96",
-        "subtle": "#A3ABB6"
+        "subtle": "#A69E91"
       }
     }
   }

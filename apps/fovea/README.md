@@ -52,7 +52,9 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - 对话拓扑、Markdown 阅读、快速分叉、右键分叉菜单、证据查看与复制。
 - Attention 指令队列、条件指令创建/取消、注意力数据刷新。
 - Park / Parked、Contemplate、原生设置面板（跟随系统/浅色/深色与按模式风格）、原生系统菜单。
-- 全局快捷键：`Mod+K` 命令面板、`P` Park、`T` Contemplate、`?` / `Ctrl+/` 快捷键说明、`Esc` 关闭（输入时不抢焦点）。
+- 全局快捷键：`Mod+K` 命令面板、`P` Park、`T` Contemplate、`F` Spotlight、`?` / `Ctrl+/` 快捷键说明、`Esc` 关闭（输入时不抢焦点）。
+- Worktree 总览：从顶栏或命令面板查看当前 Home 的分支来源、运行中会话、本机错误、Needs you / Parked 统计和已配置 Agent 权限。
+- Spotlight：聚焦当前对话，隐藏侧栏与右栏；可随时恢复，输入框内按 `F` 不触发。
 - 断线自动重连：非预期断线按有界退避重连，重连后只对活动 run 发送 `resume { id, after }` 续传，不重发 prompt；凭据只保留内存。
 
 ## 代码结构

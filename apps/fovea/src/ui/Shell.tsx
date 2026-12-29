@@ -13,6 +13,7 @@ import { createPresence, transitionStyle } from "./motion";
 import { RightPanel } from "./RightPanel";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
+import { Worktree } from "./Worktree";
 import type { PaletteCommand } from "./commands";
 import type { FoveaStore } from "../store";
 import { rightWidth, sidebarWidth } from "../theme";
@@ -31,6 +32,8 @@ export function Shell(props: { store: FoveaStore }) {
   const directiveOpen = signal(false);
   const paletteOpen = signal(false);
   const shortcutsOpen = signal(false);
+  const worktreeOpen = signal(false);
+  const spotlight = signal(false);
   const composerFocus = signal(0);
   const instructionId = signal<string | null>(null);
   const branchSeed = signal<BranchSeed | null>(null);
@@ -44,8 +47,10 @@ export function Shell(props: { store: FoveaStore }) {
     homeOpen() ||
     connectOpen() ||
     thinkOpen() ||
-    stashOpen();
+    stashOpen() ||
+    worktreeOpen();
   const overlayOpen = () => dialogOpen() || paletteOpen() || shortcutsOpen();
+  const toggleSpotlight = () => spotlight.set(!spotlight());
   const focusComposer = () => composerFocus.set(composerFocus() + 1);
   const toggleShortcuts = () => {
     if (shortcutsOpen()) {
@@ -88,6 +93,9 @@ export function Shell(props: { store: FoveaStore }) {
       t: () => {
         if (!overlayOpen()) thinkOpen.set(true);
       },
+      f: () => {
+        if (!overlayOpen()) toggleSpotlight();
+      },
       "shift+/": toggleShortcuts,
       "mod+/": toggleShortcuts,
       "ctrl+/": toggleShortcuts,
@@ -96,13 +104,13 @@ export function Shell(props: { store: FoveaStore }) {
   );
   keymap.bind("mod+k", togglePalette);
 
-  const desktopSidebar = createPresence(() => !compact() && !sidebarHidden(), {
+  const desktopSidebar = createPresence(() => !compact() && !sidebarHidden() && !spotlight(), {
     enter: "fromLeft",
     exit: "fromLeft",
     enterSpeed: "fast",
     exitSpeed: "instant",
   });
-  const desktopRight = createPresence(() => !compact() && rightOpen(), {
+  const desktopRight = createPresence(() => !compact() && rightOpen() && !spotlight(), {
     enter: "fromRight",
     exit: "fromRight",
     enterSpeed: "fast",
@@ -112,10 +120,18 @@ export function Shell(props: { store: FoveaStore }) {
   let drag: { x: number; y: number } | null = null;
   const toggleSidebar = () => {
     if (compact()) mobileNav.set(!mobileNav());
+    else if (spotlight()) spotlight.set(false);
     else sidebarHidden.set(!sidebarHidden());
   };
 
-  const toggleRight = () => rightOpen.set(!rightOpen());
+  const toggleRight = () => {
+    if (spotlight()) {
+      spotlight.set(false);
+      rightOpen.set(true);
+      return;
+    }
+    rightOpen.set(!rightOpen());
+  };
 
   const commands = (): PaletteCommand[] => [
     {
@@ -181,6 +197,23 @@ export function Shell(props: { store: FoveaStore }) {
       run: focusComposer,
     },
     {
+      id: "worktree",
+      label: "Open worktree",
+      hint: "graph",
+      icon: "⑃",
+      keywords: ["worktree", "branches", "overview", "graph", "分支", "总览"],
+      disabled: !online(),
+      run: () => worktreeOpen.set(true),
+    },
+    {
+      id: "spotlight",
+      label: "Toggle spotlight",
+      hint: "F",
+      icon: "✧",
+      keywords: ["spotlight", "focus", "专注", "聚焦"],
+      run: toggleSpotlight,
+    },
+    {
       id: "shortcuts",
       label: "Keyboard shortcuts",
       hint: "?",
@@ -202,6 +235,8 @@ export function Shell(props: { store: FoveaStore }) {
       onOpenThink={() => { onNavigate?.(); thinkOpen.set(true); }}
       onOpenStash={() => { onNavigate?.(); stashOpen.set(true); }}
       onOpenDirective={() => { onNavigate?.(); directiveOpen.set(true); }}
+      onOpenPalette={() => { onNavigate?.(); paletteOpen.set(true); }}
+      onOpenShortcuts={() => { onNavigate?.(); shortcutsOpen.set(true); }}
       onOpenInstruction={(id) => { onNavigate?.(); instructionId.set(id); }}
       onNavigate={onNavigate}
     />
@@ -233,8 +268,12 @@ export function Shell(props: { store: FoveaStore }) {
         <Topbar
           store={store}
           compact={compact()}
-          sidebarVisible={!sidebarHidden()}
+          sidebarVisible={!sidebarHidden() && !spotlight()}
           rightOpen={rightOpen()}
+          spotlight={spotlight()}
+          onToggleSpotlight={toggleSpotlight}
+          onOpenPalette={() => paletteOpen.set(true)}
+          onOpenWorktree={() => worktreeOpen.set(true)}
           onToggleSidebar={toggleSidebar}
           onToggleRight={toggleRight}
           onOpenHome={() => homeOpen.set(true)}
@@ -338,6 +377,13 @@ export function Shell(props: { store: FoveaStore }) {
           store={store}
           instructionId={instructionId() ?? ""}
           onClose={() => instructionId.set(null)}
+        />
+      </If>
+      <If when={worktreeOpen()}>
+        <Worktree
+          store={store}
+          onClose={() => worktreeOpen.set(false)}
+          onSelect={(id) => void store.selectConversation(id)}
         />
       </If>
       <If when={mergeSeed()}>

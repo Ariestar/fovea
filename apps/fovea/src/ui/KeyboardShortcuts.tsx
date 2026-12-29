@@ -10,6 +10,7 @@ export function KeyboardShortcuts(props: { onClose: () => void }) {
     { id: "command-palette", keys: [keymap.label("mod+k")], label: "Open command palette" },
     { id: "park", keys: ["P"], label: "Park a thought" },
     { id: "contemplate", keys: ["T"], label: "Contemplate" },
+    { id: "spotlight", keys: ["F"], label: "Toggle spotlight" },
     { id: "shortcuts", keys: ["?", keymap.label("ctrl+/")], label: "Keyboard shortcuts" },
     { id: "close", keys: ["Esc"], label: "Close dialog or overlay" },
   ];
@@ -64,7 +65,7 @@ export function KeyboardShortcuts(props: { onClose: () => void }) {
           )}
         </Each>
       </View>
-      <Text class="text-(--size-caption) text-subtle">P 和 T 不会在输入框里触发。</Text>
+      <Text class="text-(--size-caption) text-subtle">P、T、F 不会在输入框里触发；Mod+K 在编辑时仍可打开命令面板。</Text>
     </Dialog>
   );
 }

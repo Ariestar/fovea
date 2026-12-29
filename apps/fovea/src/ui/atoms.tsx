@@ -17,6 +17,7 @@ import plusIcon from "./icons/plus.svg";
 import searchIcon from "./icons/search.svg";
 import settingsIcon from "./icons/settings.svg";
 import sparkleIcon from "./icons/sparkle.svg";
+import worktreeIcon from "./icons/worktree.svg";
 
 /** The prototype's marks, drawn as monochrome vector icons that follow the text color. */
 const marks: Record<string, ImageAsset> = {
@@ -24,6 +25,7 @@ const marks: Record<string, ImageAsset> = {
   "▾": chevronIcon,
   "›": chevronIcon,
   "◫": panelIcon,
+  "⑃": worktreeIcon,
   "×": closeIcon,
   "⑂": branchIcon,
   "◷": clockIcon,
@@ -47,6 +49,7 @@ export function Press(props: {
   label?: string;
   class?: string;
   style?: ViewStyle;
+  tooltip?: JSX.Element;
   children?: JSX.Element;
 }) {
   // Variants win over plain classes, so a caller's own background (bg-ink,
@@ -60,6 +63,7 @@ export function Press(props: {
       accessibilityLabel={props.label}
       disabled={props.disabled}
       expanded={props.expanded}
+      tooltip={props.tooltip}
       onPress={props.onPress}
       style={{
         ...transitionStyle("background-color, border-color, color, opacity", "fast"),

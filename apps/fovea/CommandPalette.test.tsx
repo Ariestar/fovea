@@ -183,7 +183,7 @@ test("shortcuts overlay opens from ? or Ctrl+/ outside inputs and lists only rea
   expect(text).toContain("Ctrl+K");
   expect(text).toContain("Ctrl+/");
   expect(text).not.toContain("Snooze");
-  expect(text).not.toContain("spotlight");
+  expect(text).toContain("Toggle spotlight");
   expect(text).not.toContain("Tier 2");
   expect(text).not.toContain("Choose an answer");
   await app.keyboard.press("escape");
