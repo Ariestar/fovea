@@ -4,7 +4,6 @@ import manifest from "../nsh.json";
 export const sidebarWidth = 236;
 export const rightWidth = 296;
 export const contentMax = 800;
-export const gutterWidth = 44;
 
 export const modes = [
   { value: "system", title: "跟随系统" },

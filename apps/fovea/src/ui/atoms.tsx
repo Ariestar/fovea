@@ -9,10 +9,12 @@ import clockIcon from "./icons/clock.svg";
 import closeIcon from "./icons/close.svg";
 import diamondIcon from "./icons/diamond.svg";
 import homeIcon from "./icons/home.svg";
+import keyboardIcon from "./icons/keyboard.svg";
 import menuIcon from "./icons/menu.svg";
 import panelIcon from "./icons/panel.svg";
 import panelLeftIcon from "./icons/panel-left.svg";
 import plusIcon from "./icons/plus.svg";
+import searchIcon from "./icons/search.svg";
 import settingsIcon from "./icons/settings.svg";
 import sparkleIcon from "./icons/sparkle.svg";
 
@@ -32,6 +34,8 @@ const marks: Record<string, ImageAsset> = {
   "◧": panelLeftIcon,
   "☰": menuIcon,
   "⚙": settingsIcon,
+  "⌕": searchIcon,
+  "⌨": keyboardIcon,
 };
 
 /** A pressable button with the app's hover, pressed, focus and disabled look. */

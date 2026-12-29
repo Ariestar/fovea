@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import { Dot, Glyph, Hairline, Press } from "./atoms";
 import { EvidenceBrowser } from "./EvidenceBrowser";
 import { enterMotion, transitionStyle } from "./motion";
@@ -12,6 +12,10 @@ export interface RightPanelProps {
 export function RightPanel(props: RightPanelProps) {
   const store = props.store;
   const expanded = signal(false);
+  effect(() => {
+    store.key();
+    expanded.set(false);
+  });
   const messages = () => {
     const home = store.homeId();
     const conversation = store.conversationId();
@@ -70,7 +74,11 @@ export function RightPanel(props: RightPanelProps) {
                 {(message) => <ContextCard message={message} />}
               </Each>
               <If when={picked().length > 4}>
-                <Press onPress={() => expanded.set(!expanded())} class="h-[22px] px-[4px] self-start">
+                <Press
+                  onPress={() => expanded.set(!expanded())}
+                  label={expanded() ? "收起来源上下文" : "展开全部来源上下文"}
+                  class="h-[22px] px-[4px] self-start"
+                >
                   <Text class="text-(--size-caption) font-mono text-subtle">
                     {expanded() ? "收起" : `展开全部 ${picked().length} 条`}
                   </Text>
@@ -101,6 +109,7 @@ export function RightPanel(props: RightPanelProps) {
               </View>
               <Press
                 onPress={() => store.cancelRun()}
+                label="取消这次回复"
                 class="h-[24px] px-[8px] self-start border border-rule-soft"
               >
                 <Text class="text-(--size-label) text-ink">取消这次回复</Text>
@@ -126,7 +135,11 @@ export function RightPanel(props: RightPanelProps) {
                   </View>
                 )}
               </Each>
-              <Press onPress={() => store.dismissNotes()} class="h-[22px] px-[4px] self-start">
+              <Press
+                onPress={() => store.dismissNotes()}
+                label="清除本机记录"
+                class="h-[22px] px-[4px] self-start"
+              >
                 <Text class="text-(--size-caption) font-mono text-subtle">清除本机记录</Text>
               </Press>
             </View>

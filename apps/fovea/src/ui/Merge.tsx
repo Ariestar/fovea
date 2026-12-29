@@ -2,6 +2,7 @@ import { signal, Text, View } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { Glyph, Press } from "./atoms";
 import { transitionStyle } from "./motion";
+import { areaClass, dialogActionClass, dialogClass } from "./dialogParts";
 import type { FoveaStore } from "../store";
 
 export interface MergeSeed {
@@ -54,7 +55,7 @@ export function MergeDialog(props: { store: FoveaStore; seed: MergeSeed; onClose
       }}
       accessibilityLabel="Merge into parent"
       accessibilityDescription="把当前分支的结论合入父分支；不会改写源分支。"
-      class="w-[92%] max-w-[520px] rounded-(--radius-panel) border border-rule bg-card p-[14px] gap-[10px]"
+      class={`${dialogClass} max-w-[520px]`}
       backdropClass="bg-scrim/30"
     >
       <View class="flex-row items-center gap-[7px]">
@@ -86,13 +87,14 @@ export function MergeDialog(props: { store: FoveaStore; seed: MergeSeed; onClose
         <Text class="text-(--size-caption) font-mono text-subtle">SUMMARY</Text>
         <Input
           testID="merge-summary"
+          accessibilityLabel="合入摘要"
           value={summary()}
           onChange={(event) => summary.set(event.value)}
           placeholder="写一句要合入父分支的结论"
           multiline
           submitBehavior="newline"
           autoFocus
-          class="w-full min-h-[88px] max-h-[180px] px-[9px] py-[7px] rounded-(--radius-control) border border-rule-soft bg-background text-(--size-label) leading-[1.6] text-ink"
+          class={`${areaClass} min-h-[88px] max-h-[180px]`}
           scrollbar={false}
         />
       </View>
@@ -105,7 +107,7 @@ export function MergeDialog(props: { store: FoveaStore; seed: MergeSeed; onClose
 
       <View class="flex-row items-center gap-[6px] pt-[2px]">
         <View class="flex-1" />
-        <Press onPress={props.onClose} label="取消" class="h-[30px] px-[10px]">
+        <Press onPress={props.onClose} label="取消" class={dialogActionClass}>
           <Text class="text-(--size-label) text-muted-foreground">取消</Text>
         </Press>
         <Press

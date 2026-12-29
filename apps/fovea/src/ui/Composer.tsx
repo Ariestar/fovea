@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import type { InputRef } from "nsh";
 import { Input, Popover } from "nsh/base";
 import { Badge, Dot, Glyph, Press } from "./atoms";
@@ -7,9 +7,10 @@ import type { AgentInfo, PermissionPrompt } from "../model";
 import type { FoveaStore } from "../store";
 export interface ComposerProps {
   store: FoveaStore;
-  compact: boolean;
   /** Opens the Park panel when the composer is empty (supplied by Shell). */
-  onOpenPark?: () => void;
+  onOpenPark: () => void;
+  /** Incremented by Shell when a command asks to focus the composer. */
+  focusRequest: () => number;
 }
 interface PermissionBadgeInfo {
   text: string;
@@ -131,7 +132,14 @@ function permissionOptionKindClass(kind: string): string {
 export function Composer(props: ComposerProps) {
   const store = props.store;
   let inputRef: InputRef | null = null;
+  let handledFocus = props.focusRequest();
   const agentOpen = signal(false);
+  effect(() => {
+    const request = props.focusRequest();
+    if (request === handledFocus) return;
+    handledFocus = request;
+    inputRef?.focus();
+  });
   const online = () => store.connection() === "online";
   const activeRun = () => store.currentRun();
   const cancelling = () => activeRun()?.status === "cancelling";
@@ -147,7 +155,7 @@ export function Composer(props: ComposerProps) {
   };
   const park = () => {
     if (store.parkDraft("输入框")) return;
-    props.onOpenPark?.();
+    props.onOpenPark();
   };
   return (
     <View class="w-full flex-col gap-[8px]">
@@ -180,6 +188,7 @@ export function Composer(props: ComposerProps) {
       <View class="rounded-(--radius-panel) border border-rule bg-card px-[14px] pt-[12px] pb-[9px] gap-[8px] focus-within:border-ring">
         <Input
           testID="composer"
+          accessibilityLabel="消息输入"
           ref={(node) => {
             inputRef = node;
           }}

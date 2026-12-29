@@ -65,9 +65,9 @@ export function Topbar(props: TopbarProps) {
         onPress={props.onOpenHome}
         testID="home-chip"
         label="切换 Home"
-        class="h-[32px] px-2"
+        class="h-[32px] px-2 min-w-0 max-w-[40%]"
       >
-        <Text class="text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
+        <Text class="shrink min-w-0 text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
           {store.home()?.name ?? "未连接"}
         </Text>
         <Text class="ml-[4px] text-(--size-caption) text-subtle">▾</Text>

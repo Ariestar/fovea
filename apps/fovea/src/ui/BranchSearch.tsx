@@ -116,6 +116,7 @@ export function BranchSearch(props: { query: () => string; onChange: (value: str
     >
       <Input
         testID="branch-search"
+        accessibilityLabel="搜索分支"
         value={props.query()}
         onChange={(event) => props.onChange(event.value)}
         placeholder="搜索分支"

@@ -6,6 +6,7 @@ import { BranchSearch, branchPath, visibleBranches } from "./BranchSearch";
 import foveaIcon from "./icons/fovea.svg";
 import { Dot, Glyph, Press } from "./atoms";
 import { animateLayout, enterMotion, motionSpring, transitionStyle } from "./motion";
+import { restoreParkedThought } from "./stash";
 import type { StashItem } from "../model";
 import type { FoveaStore } from "../store";
 
@@ -147,6 +148,7 @@ export function Sidebar(props: SidebarProps) {
                   )}
                   <Press
                     onPress={() => jump(conversation().id)}
+                    label={`打开分支：${conversation().title}`}
                     testID={`branch-open-${conversation().id}`}
                     class="flex-1 min-w-0 h-[34px] px-[6px] justify-start"
                   >
@@ -192,15 +194,7 @@ export function Sidebar(props: SidebarProps) {
                       <ParkedRow
                         item={item}
                         onUse={() => {
-                          const parked = item();
-                          const key = store.draftKey();
-                          const current = store.draft();
-                          store.useStash(parked.id);
-                          // Offline or on a blank draft there is no conversation key;
-                          // put the thought into that local draft slot as well.
-                          if (!store.key() && key) {
-                            store.setDraft(key, current ? `${current}\n${parked.text}` : parked.text);
-                          }
+                          restoreParkedThought(store, item());
                           props.onNavigate?.();
                         }}
                         onRemove={() => {

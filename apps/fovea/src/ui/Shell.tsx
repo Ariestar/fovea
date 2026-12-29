@@ -2,6 +2,8 @@ import { keymap, signal, Text, View, windowSize } from "nsh";
 import { Sheet } from "nsh/base";
 import type { JSX } from "nsh";
 import { DirectiveDialog, InstructionDetailDialog } from "./Attention";
+import { CommandPalette } from "./CommandPalette";
+import { KeyboardShortcuts } from "./KeyboardShortcuts";
 import { BranchDialog, ConnectDialog, HomeDialog, StashDialog, ThinkDialog } from "./dialogs";
 import type { BranchSeed } from "./dialogs";
 import { Conversation } from "./Conversation";
@@ -11,6 +13,7 @@ import { createPresence, transitionStyle } from "./motion";
 import { RightPanel } from "./RightPanel";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
+import type { PaletteCommand } from "./commands";
 import type { FoveaStore } from "../store";
 import { rightWidth, sidebarWidth } from "../theme";
 
@@ -26,9 +29,41 @@ export function Shell(props: { store: FoveaStore }) {
   const stashOpen = signal(false);
   const branchOpen = signal(false);
   const directiveOpen = signal(false);
+  const paletteOpen = signal(false);
+  const shortcutsOpen = signal(false);
+  const composerFocus = signal(0);
   const instructionId = signal<string | null>(null);
   const branchSeed = signal<BranchSeed | null>(null);
   const mergeSeed = signal<MergeSeed | null>(null);
+  const online = () => store.connection() === "online";
+  const dialogOpen = () =>
+    directiveOpen() ||
+    instructionId() !== null ||
+    mergeSeed() !== null ||
+    branchOpen() ||
+    homeOpen() ||
+    connectOpen() ||
+    thinkOpen() ||
+    stashOpen();
+  const overlayOpen = () => dialogOpen() || paletteOpen() || shortcutsOpen();
+  const focusComposer = () => composerFocus.set(composerFocus() + 1);
+  const toggleShortcuts = () => {
+    if (shortcutsOpen()) {
+      shortcutsOpen.set(false);
+      return;
+    }
+    if (dialogOpen()) return;
+    paletteOpen.set(false);
+    shortcutsOpen.set(true);
+  };
+  const togglePalette = () => {
+    if (paletteOpen()) {
+      paletteOpen.set(false);
+      return;
+    }
+    if (overlayOpen()) return;
+    paletteOpen.set(true);
+  };
 
   const openMerge = () => {
     const source = store.conversation();
@@ -43,27 +78,23 @@ export function Shell(props: { store: FoveaStore }) {
     });
   };
 
-  // Global shortcuts never fire while an input is being edited.
+  // Global shortcuts never fire while an input is being edited, except Mod+K,
+  // which opens the command palette without stealing text from the input.
   keymap.bind(
     {
       p: () => {
-        if (!directiveOpen() && !instructionId() && !mergeSeed() && !branchOpen() && !homeOpen() && !connectOpen()) {
-          stashOpen.set(true);
-        }
+        if (!overlayOpen()) stashOpen.set(true);
       },
       t: () => {
-        if (!directiveOpen() && !instructionId() && !mergeSeed() && !branchOpen() && !homeOpen() && !connectOpen()) {
-          thinkOpen.set(true);
-        }
+        if (!overlayOpen()) thinkOpen.set(true);
       },
-      "mod+k": () => {
-        if (!instructionId() && !mergeSeed() && !branchOpen() && !homeOpen() && !connectOpen()) {
-          directiveOpen.set(true);
-        }
-      },
+      "shift+/": toggleShortcuts,
+      "mod+/": toggleShortcuts,
+      "ctrl+/": toggleShortcuts,
     },
     { when: "notEditing" },
   );
+  keymap.bind("mod+k", togglePalette);
 
   const desktopSidebar = createPresence(() => !compact() && !sidebarHidden(), {
     enter: "fromLeft",
@@ -85,6 +116,79 @@ export function Shell(props: { store: FoveaStore }) {
   };
 
   const toggleRight = () => rightOpen.set(!rightOpen());
+
+  const commands = (): PaletteCommand[] => [
+    {
+      id: "new-branch",
+      label: "New blank branch",
+      hint: online() ? "branch" : "offline",
+      icon: "⑂",
+      keywords: ["blank", "child", "branch", "新分支", "子分支"],
+      disabled: !online() || !store.conversation(),
+      run: () => {
+        store.beginBranch();
+        if (store.draftParentId() && store.conversationId() === null) {
+          store.showNotice("已开出空白子分支草稿");
+        }
+      },
+    },
+    {
+      id: "park",
+      label: "Park a thought",
+      hint: "P",
+      icon: "◫",
+      keywords: ["park", "stash", "暂存", "想法"],
+      run: () => stashOpen.set(true),
+    },
+    {
+      id: "contemplate",
+      label: "Contemplate",
+      hint: "T",
+      icon: "✳",
+      keywords: ["think", "contemplate", "沉思"],
+      run: () => thinkOpen.set(true),
+    },
+    {
+      id: "directive",
+      label: "New directive",
+      hint: "attention",
+      icon: "◇",
+      keywords: ["directive", "instruction", "指令"],
+      run: () => directiveOpen.set(true),
+    },
+    {
+      id: "toggle-sidebar",
+      label: "Toggle sidebar",
+      hint: "view",
+      icon: "◧",
+      keywords: ["sidebar", "nav", "侧栏", "侧边栏"],
+      run: toggleSidebar,
+    },
+    {
+      id: "toggle-evidence",
+      label: "Toggle evidence",
+      hint: "view",
+      icon: "◫",
+      keywords: ["evidence", "right", "panel", "证据", "上下文"],
+      run: toggleRight,
+    },
+    {
+      id: "focus-composer",
+      label: "Focus composer",
+      hint: "focus",
+      icon: "✧",
+      keywords: ["composer", "input", "focus", "输入", "聚焦"],
+      run: focusComposer,
+    },
+    {
+      id: "shortcuts",
+      label: "Keyboard shortcuts",
+      hint: "?",
+      icon: "⌨",
+      keywords: ["keyboard", "shortcuts", "help", "快捷键", "帮助"],
+      run: () => shortcutsOpen.set(true),
+    },
+  ];
 
   const openBranch = (seed: BranchSeed | null) => {
     branchSeed.set(seed);
@@ -162,6 +266,7 @@ export function Shell(props: { store: FoveaStore }) {
             onShowEvidence={() => rightOpen.set(true)}
             onOpenPark={() => stashOpen.set(true)}
             onMergeParent={openMerge}
+            focusRequest={composerFocus}
           />
           <If when={desktopRight.mounted()}>
             <View
@@ -241,6 +346,12 @@ export function Shell(props: { store: FoveaStore }) {
           seed={mergeSeed() as MergeSeed}
           onClose={() => mergeSeed.set(null)}
         />
+      </If>
+      <If when={paletteOpen()}>
+        <CommandPalette commands={commands} onClose={() => paletteOpen.set(false)} />
+      </If>
+      <If when={shortcutsOpen()}>
+        <KeyboardShortcuts onClose={() => shortcutsOpen.set(false)} />
       </If>
     </View>
   );

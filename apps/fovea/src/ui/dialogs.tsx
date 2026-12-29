@@ -3,23 +3,15 @@ import type { JSX } from "nsh";
 import { Checkbox, Dialog, Input, Tab, Tabs } from "nsh/base";
 import { Badge, Dot, Glyph, Press } from "./atoms";
 import { enterMotion, transitionStyle } from "./motion";
+import {
+  dialogActionClass,
+  dialogClass,
+  fieldClass,
+  Labeled,
+} from "./dialogParts";
+import { restoreParkedThought } from "./stash";
 import type { StashItem } from "../model";
 import type { FoveaStore } from "../store";
-
-const DIALOG =
-  "w-[92%] m-auto shrink rounded-(--radius-panel) border border-rule bg-card p-[14px] gap-[10px]";
-const FIELD =
-  "h-[34px] px-[9px] rounded-(--radius-control) border border-rule-soft bg-background text-(--size-label) text-ink";
-const ACTION = "h-[30px] px-[10px]";
-
-function Labeled(props: { label: string; children: JSX.Element }) {
-  return (
-    <View class="flex-col gap-[4px]">
-      <Text class="text-(--size-caption) font-mono text-subtle">{props.label}</Text>
-      {props.children}
-    </View>
-  );
-}
 
 function DialogHeader(props: {
   leading: JSX.Element;
@@ -80,7 +72,7 @@ export function ConnectDialog(props: {
       onOpenChange={(event) => close(event.open)}
       accessibilityLabel="连接工作环境"
       accessibilityDescription="令牌只保存在本次会话内存，不写入磁盘。"
-      class={`${DIALOG} max-w-[460px]`}
+      class={`${dialogClass} max-w-[460px]`}
       backdropClass="bg-scrim/30"
     >
       <DialogHeader
@@ -96,18 +88,20 @@ export function ConnectDialog(props: {
       <Labeled label="地址">
         <Input
           testID="connect-url"
+          accessibilityLabel="工作环境地址"
           value={url()}
           onChange={(event) => url.set(event.value)}
           placeholder="ws://127.0.0.1:47831/ws"
           autoCapitalize="none"
           autoCorrect={false}
-          class={FIELD}
+          class={fieldClass}
         />
       </Labeled>
 
       <Labeled label="访问令牌">
         <Input
           testID="connect-token"
+          accessibilityLabel="访问令牌"
           value={token()}
           onChange={(event) => token.set(event.value)}
           placeholder="仅本次会话"
@@ -117,7 +111,7 @@ export function ConnectDialog(props: {
           onSubmit={() => {
             void connect();
           }}
-          class={FIELD}
+          class={fieldClass}
         />
       </Labeled>
 
@@ -137,13 +131,13 @@ export function ConnectDialog(props: {
               props.onOpenChange(false);
             }}
             label="断开连接"
-            class={`${ACTION} border border-rule-soft`}
+            class={`${dialogActionClass} border border-rule-soft`}
           >
             <Text class="text-(--size-label) text-muted-foreground">断开</Text>
           </Press>
         </If>
         <View class="flex-1" />
-        <Press onPress={() => close(false)} label="取消" class={ACTION}>
+        <Press onPress={() => close(false)} label="取消" class={dialogActionClass}>
           <Text class="text-(--size-label) text-muted-foreground">取消</Text>
         </Press>
         <Press
@@ -194,7 +188,7 @@ export function HomeDialog(props: {
       }}
       accessibilityLabel="Home"
       accessibilityDescription="Home 相互隔离，切换不会删除内容。"
-      class={`${DIALOG} max-w-[440px]`}
+      class={`${dialogClass} max-w-[440px]`}
       backdropClass="bg-scrim/30"
     >
       <DialogHeader
@@ -214,6 +208,7 @@ export function HomeDialog(props: {
               void store.selectHome(home().id);
               props.onOpenChange(false);
             }}
+            label={`切换到 Home：${home().name}`}
             class={`min-h-[38px] px-[9px] justify-start ${store.homeId() === home().id ? "bg-surface" : ""}`}
           >
             <Dot tone={store.homeId() === home().id ? "ok" : "idle"} />
@@ -239,6 +234,7 @@ export function HomeDialog(props: {
           <Press
             onPress={() => creating.set(true)}
             disabled={!online()}
+            label="新建 Home"
             class="h-[30px] px-[8px] justify-start border border-rule-soft"
           >
             <Text class="text-(--size-label) text-muted-foreground">＋ 新建 Home</Text>
@@ -248,6 +244,7 @@ export function HomeDialog(props: {
         <View class="flex-row items-center gap-[6px]">
           <Input
             testID="home-name"
+            accessibilityLabel="Home 名称"
             value={name()}
             onChange={(event) => name.set(event.value)}
             placeholder="Home 名称"
@@ -255,7 +252,7 @@ export function HomeDialog(props: {
             onSubmit={() => {
               void create();
             }}
-            class={`${FIELD} flex-1`}
+            class={`${fieldClass} flex-1`}
           />
           <Press
             onPress={() => {
@@ -318,7 +315,7 @@ export function BranchDialog(props: {
       open={props.open}
       onOpenChange={(event) => props.onOpenChange(event.open)}
       accessibilityLabel="新建分支"
-      class={`${DIALOG} max-w-[520px] max-h-[78%]`}
+      class={`${dialogClass} max-w-[520px] max-h-[78%]`}
       backdropClass="bg-scrim/30"
     >
       <DialogHeader
@@ -330,6 +327,7 @@ export function BranchDialog(props: {
       <Labeled label="名字">
         <Input
           testID="branch-title"
+          accessibilityLabel="分支名字"
           value={title()}
           onChange={(event) => title.set(event.value)}
           placeholder="给这条思路一个名字"
@@ -337,7 +335,7 @@ export function BranchDialog(props: {
           onSubmit={() => {
             void create();
           }}
-          class={FIELD}
+          class={fieldClass}
         />
       </Labeled>
 
@@ -416,7 +414,7 @@ export function BranchDialog(props: {
 
       <View class="flex-row items-center gap-[6px] pt-[2px]">
         <View class="flex-1" />
-        <Press onPress={() => props.onOpenChange(false)} class={ACTION}>
+        <Press onPress={() => props.onOpenChange(false)} label="取消" class={dialogActionClass}>
           <Text class="text-(--size-label) text-muted-foreground">取消</Text>
         </Press>
         <Press
@@ -425,6 +423,7 @@ export function BranchDialog(props: {
           }}
           disabled={!online() || !title().trim()}
           testID="branch-create"
+          label="创建分支"
           class="h-[30px] px-[13px] bg-ink"
         >
           <Text class="text-(--size-label) text-background font-medium">创建</Text>
@@ -467,7 +466,7 @@ export function ThinkDialog(props: {
       onOpenChange={(event) => props.onOpenChange(event.open)}
       accessibilityLabel="Contemplate"
       accessibilityDescription="只在本机书写，不发送、不执行。"
-      class={`${DIALOG} max-w-[760px] h-[72%]`}
+      class={`${dialogClass} max-w-[760px] h-[72%]`}
       backdropClass="bg-scrim/40"
     >
       <DialogHeader
@@ -514,6 +513,7 @@ export function ThinkDialog(props: {
       <View class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[6px]">
         <Input
           testID="think-input"
+          accessibilityLabel="沉思内容"
           value={draft()}
           onChange={(event) => draft.set(event.value)}
           onSubmit={(event) => add(event.text)}
@@ -589,7 +589,7 @@ export function StashDialog(props: {
       onOpenChange={(event) => close(event.open)}
       accessibilityLabel="Park a thought"
       accessibilityDescription="Parked thoughts stay on this device."
-      class={`${DIALOG} max-w-[560px] max-h-[78%]`}
+      class={`${dialogClass} max-w-[560px] max-h-[78%]`}
       backdropClass="bg-scrim/30"
     >
       <DialogHeader
@@ -600,6 +600,7 @@ export function StashDialog(props: {
       <View class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[6px]">
         <Input
           testID="park-input"
+          accessibilityLabel="Park 内容"
           value={draft()}
           onChange={(event) => draft.set(event.value)}
           onSubmit={(event) => park(event.text)}
@@ -633,13 +634,7 @@ export function StashDialog(props: {
               <ParkedDialogItem
                 item={item}
                 onUse={() => {
-                  const parked = item();
-                  const key = store.draftKey();
-                  const current = store.draft();
-                  store.useStash(parked.id);
-                  if (!store.key() && key) {
-                    store.setDraft(key, current ? `${current}\n${parked.text}` : parked.text);
-                  }
+                  restoreParkedThought(store, item());
                   close(false);
                 }}
                 onRemove={() => store.removeStash(item().id)}

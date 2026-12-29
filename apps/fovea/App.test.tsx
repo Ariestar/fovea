@@ -355,7 +355,7 @@ test("attention queue stays hidden in a Home without directives", async () => {
   expect(joined(app)).not.toContain("Needs you");
   expect(joined(app)).not.toContain("Quietly running");
 });
-test("global shortcuts open Park, Contemplate and Directive without stealing typing", async () => {
+test("global shortcuts open Park, Contemplate and the command palette without stealing typing", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
@@ -368,9 +368,10 @@ test("global shortcuts open Park, Contemplate and Directive without stealing typ
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:think-input"));
   await app.keyboard.press("mod+k");
-  await app.waitFor("id:directive-title");
+  await app.waitFor("id:command-input");
+  expect(app.shows("id:directive-title")).toBe(false);
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("id:directive-title"));
+  await app.waitUntil(() => !app.shows("id:command-input"));
   // While editing the composer, P and T are plain text and open nothing.
   await app.type("id:composer", "pt");
   await app.keyboard.press("p");

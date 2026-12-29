@@ -1,0 +1,175 @@
+import { Scroll, Text, View } from "nsh";
+import { Dot, Press } from "../atoms";
+import { MessageBody } from "../MessageBody";
+import type { PlanEntry, Run, ToolCall } from "../../model";
+import type { FoveaStore } from "../../store";
+
+function planStatus(status?: string): { mark: string; className: string } {
+  const value = (status ?? "").toLowerCase();
+  if (value === "completed" || value === "done") return { mark: "✓", className: "text-verified" };
+  if (value === "in_progress" || value === "running" || value === "active") {
+    return { mark: "●", className: "text-warn" };
+  }
+  if (value === "failed" || value === "error") return { mark: "✕", className: "text-danger" };
+  return { mark: "○", className: "text-subtle" };
+}
+
+function PlanCard(props: { plan: () => PlanEntry[] }) {
+  return (
+    <View
+      testID="plan"
+      class="mb-[8px] flex-col gap-[5px] rounded-(--radius-control) border border-rule-soft bg-surface px-[10px] py-[8px]"
+    >
+      <Text class="text-(--size-caption) font-mono text-subtle">Plan</Text>
+      <Each of={props.plan()} key="index">
+        {(entry) => {
+          const status = () => planStatus(entry().status);
+          return (
+            <View class="flex-row items-start gap-[6px]">
+              <Text class={`w-[12px] text-(--size-label) ${status().className}`}>
+                {status().mark}
+              </Text>
+              <Text class="flex-1 text-(--size-label) leading-[1.5] text-ink">
+                {entry().content}
+              </Text>
+              <If when={entry().priority}>
+                <Text class="text-(--size-caption) font-mono text-subtle">
+                  {entry().priority ?? ""}
+                </Text>
+              </If>
+            </View>
+          );
+        }}
+      </Each>
+    </View>
+  );
+}
+
+function toolStatus(status?: string): { tone: "idle" | "run" | "error" | "ok"; label: string } {
+  const value = (status ?? "").toLowerCase();
+  if (!value) return { tone: "idle", label: "" };
+  if (value === "completed" || value === "done" || value === "success") {
+    return { tone: "ok", label: "完成" };
+  }
+  if (value === "failed" || value === "error") return { tone: "error", label: "失败" };
+  if (value === "cancelled" || value === "canceled") return { tone: "idle", label: "已取消" };
+  if (value === "pending") return { tone: "run", label: "等待中" };
+  if (value === "in_progress" || value === "running" || value === "active") {
+    return { tone: "run", label: "进行中" };
+  }
+  return { tone: "idle", label: status ?? "" };
+}
+
+function ToolRow(props: {
+  tool: () => ToolCall;
+  expanded: () => boolean;
+  onToggle: () => void;
+}) {
+  const details = () => props.tool().details ?? "";
+  const hasDetails = () => details().trim().length > 0;
+  const status = () => toolStatus(props.tool().status);
+  return (
+    <View class="flex-col">
+      <Press
+        testID={`tool-${props.tool().callId}`}
+        label={`工具调用：${props.tool().title}`}
+        onPress={() => {
+          if (hasDetails()) props.onToggle();
+        }}
+        class="min-h-[30px] px-[6px] py-[4px] justify-start gap-[7px]"
+      >
+        <Dot tone={status().tone} />
+        <Text
+          class="shrink min-w-0 text-(--size-label) text-ink"
+          style={{ numberOfLines: 1 }}
+        >
+          {props.tool().title}
+        </Text>
+        <If when={props.tool().kind}>
+          <Text
+            class="shrink text-(--size-caption) font-mono text-subtle"
+            style={{ numberOfLines: 1 }}
+          >
+            {props.tool().kind ?? ""}
+          </Text>
+        </If>
+        <If when={status().label}>
+          <Text
+            class="shrink text-(--size-caption) text-muted-foreground"
+            style={{ numberOfLines: 1 }}
+          >
+            {status().label}
+          </Text>
+        </If>
+        <View class="flex-1" />
+        <If when={hasDetails()}>
+          <Text class="text-(--size-caption) text-subtle">
+            {props.expanded() ? "▾" : "▸"}
+          </Text>
+        </If>
+      </Press>
+      <If when={props.expanded() && hasDetails()}>
+        <View class="mx-[6px] mb-[6px] rounded-(--radius-control) border border-rule-soft bg-surface px-[9px] py-[7px]">
+          <Scroll class="max-h-[220px]" contentClass="gap-[2px]">
+            <View selectable>
+              <Text class="font-mono text-(--size-caption) leading-[1.55] text-muted-foreground">
+                {details()}
+              </Text>
+            </View>
+          </Scroll>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/** Live run: agent state, plan, folded tools and streamed reply. */
+export function RunBlock(props: {
+  store: FoveaStore;
+  run: () => Run;
+  expandedTools: () => Record<string, boolean>;
+  onToggleTool: (callId: string) => void;
+}) {
+  const run = () => props.run();
+  return (
+    <View class="flex-col py-[8px]">
+      <View class="flex-row items-center gap-[8px] mb-[4px]">
+        <Dot tone="run" />
+        <Text class="text-(--size-caption) font-medium text-muted-foreground">{run().agentName}</Text>
+        <Text class="text-(--size-caption) text-subtle">
+          {run().status === "cancelling" ? "正在取消…" : "正在写"}
+        </Text>
+        <View class="flex-1" />
+        <Press
+          onPress={() => props.store.cancelRun()}
+          label="取消回复"
+          class="h-[24px] px-[8px] border border-rule-soft"
+        >
+          <Text class="text-(--size-caption) text-muted-foreground">取消</Text>
+        </Press>
+      </View>
+      <If when={(run().plan?.length ?? 0) > 0}>
+        <PlanCard plan={() => run().plan ?? []} />
+      </If>
+      <If when={run().tools.length > 0}>
+        <View testID="tool-calls" class="mb-[8px] flex-col gap-[3px]">
+          <Each of={run().tools} key={(tool) => tool.callId}>
+            {(tool) => (
+              <ToolRow
+                tool={tool}
+                expanded={() => Boolean(props.expandedTools()[tool().callId])}
+                onToggle={() => props.onToggleTool(tool().callId)}
+              />
+            )}
+          </Each>
+        </View>
+      </If>
+      <If
+        when={run().text.length > 0}
+        else={<Text class="text-(--size-body) leading-[1.7] text-ink">…</Text>}
+      >
+        <MessageBody text={() => run().text} streaming />
+      </If>
+    </View>
+  );
+}
