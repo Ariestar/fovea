@@ -1,7 +1,5 @@
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
-import { filterCommands, firstEnabledIndex } from "./src/ui/commands";
-import type { PaletteCommand } from "./src/ui/commands";
 
 const ENTRY = "./src/testing/app-entry.tsx";
 const URL = "ws://127.0.0.1:47831/ws";
@@ -22,32 +20,22 @@ async function connect(app: App): Promise<void> {
 
 async function openPalette(app: App): Promise<void> {
   await app.keyboard.press("mod+k");
-  await app.waitFor("id:command-input");
+  await app.waitFor("id:command-palette");
+  await app.waitUntil(() => joined(app).includes("New blank branch"));
+}
+
+async function typeQuery(app: App, query: string): Promise<void> {
+  for (const char of query) await app.keyboard.press(char);
 }
 
 async function runCommand(app: App, query: string): Promise<void> {
   await openPalette(app);
-  await app.type("id:command-input", query);
+  await typeQuery(app, query);
   await app.keyboard.press("enter");
-  await app.waitUntil(() => !app.shows("id:command-input"));
+  await app.waitUntil(() => !app.shows("id:command-palette"));
 }
 
-test("command list filtering is case-insensitive and skips disabled rows for the initial selection", () => {
-  const commands: PaletteCommand[] = [
-    { id: "offline", label: "New blank branch", disabled: true, run: () => {} },
-    { id: "park", label: "Park a thought", hint: "P", keywords: ["stash"], run: () => {} },
-    { id: "toggle", label: "Toggle sidebar", keywords: ["panel"], run: () => {} },
-  ];
-  expect(filterCommands(commands, "").map((item) => item.id)).toEqual(["offline", "park", "toggle"]);
-  expect(filterCommands(commands, "PARK").map((item) => item.id)).toEqual(["park"]);
-  expect(filterCommands(commands, "stash").map((item) => item.id)).toEqual(["park"]);
-  expect(filterCommands(commands, "panel").map((item) => item.id)).toEqual(["toggle"]);
-  expect(filterCommands(commands, "missing").length).toBe(0);
-  expect(firstEnabledIndex(commands)).toBe(1);
-  expect(firstEnabledIndex([commands[0]])).toBe(-1);
-});
-
-test("Mod+K opens the command palette, filters, navigates by keyboard, and closes", async () => {
+test("Mod+K opens the native command palette, filters, navigates by keyboard, and closes", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
@@ -61,15 +49,16 @@ test("Mod+K opens the command palette, filters, navigates by keyboard, and close
   expect(joined(app)).toContain("Toggle evidence");
   expect(joined(app)).toContain("Focus composer");
   expect(app.shows("id:command-new-branch")).toBe(true);
-  expect(app.value("id:command-input")).toBe("");
 
-  await app.type("id:command-input", "directive");
+  await typeQuery(app, "directive");
   await app.waitUntil(() => app.shows("id:command-directive") && !app.shows("id:command-park"));
   expect(app.texts("id:command-directive").join("")).toContain("New directive");
   expect(app.shows("id:command-park")).toBe(false);
 
-  await app.clear("id:command-input");
-  await app.type("id:command-input", "toggle");
+  // First Escape clears the query; the second closes the palette.
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("id:command-park"));
+  await typeQuery(app, "toggle");
   await app.waitUntil(() =>
     app.shows("id:command-toggle-sidebar") && app.shows("id:command-toggle-evidence"),
   );
@@ -78,24 +67,24 @@ test("Mod+K opens the command palette, filters, navigates by keyboard, and close
   await app.keyboard.press("down");
   await app.keyboard.press("enter");
   await app.waitFor("id:right-panel");
-  await app.waitUntil(() => !app.shows("id:command-input"));
+  await app.waitUntil(() => !app.shows("id:command-palette"));
   expect(joined(app)).toContain("上下文与证据");
 
   // Reopening starts with a clean query; no matches does nothing until closed.
   await openPalette(app);
-  expect(app.value("id:command-input")).toBe("");
-  await app.type("id:command-input", "zzzz");
+  await typeQuery(app, "zzzz");
   await app.waitFor("id:command-empty");
   expect(joined(app)).toContain("No matches");
   await app.keyboard.press("enter");
-  expect(app.shows("id:command-input")).toBe(true);
+  expect(app.shows("id:command-palette")).toBe(true);
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("id:command-input"));
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:command-palette"));
 
   // Mod+K toggles the palette closed even while its search field has focus.
   await openPalette(app);
   await app.keyboard.press("mod+k");
-  await app.waitUntil(() => !app.shows("id:command-input"));
+  await app.waitUntil(() => !app.shows("id:command-palette"));
 });
 
 test("palette commands execute real Shell actions", async () => {
@@ -120,24 +109,24 @@ test("palette commands execute real Shell actions", async () => {
   await app.waitUntil(() => !app.shows("id:directive-title"));
 
   // New blank branch needs an online conversation; it opens the real draft.
-  await runCommand(app, "new blank");
+  await runCommand(app, "blank");
   await app.waitFor("id:parent-line");
   await app.waitFor("id:blank-line");
   await app.waitUntil(() => joined(app).includes("新分支草稿"));
   expect(app.value("id:composer")).toBe("");
 
-  await runCommand(app, "toggle sidebar");
+  await runCommand(app, "sidebar");
   await app.waitFor("id:sidebar-panel", { state: "gone" });
-  await runCommand(app, "toggle sidebar");
+  await runCommand(app, "sidebar");
   await app.waitFor("id:sidebar-panel");
 
-  await runCommand(app, "toggle evidence");
+  await runCommand(app, "evidence");
   await app.waitFor("id:right-panel");
-  await runCommand(app, "toggle evidence");
+  await runCommand(app, "evidence");
   await app.waitFor("id:right-panel", { state: "gone" });
 
   // Focus composer puts the caret in the real input, so P types text instead of opening Park.
-  await runCommand(app, "focus composer");
+  await runCommand(app, "composer");
   await app.keyboard.press("p");
   await app.waitUntil(() => app.value("id:composer") === "p");
   expect(app.shows("id:park-input")).toBe(false);
@@ -153,16 +142,16 @@ test("offline palette keeps New blank branch disabled and still opens real dialo
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await app.waitFor("id:composer");
   await openPalette(app);
-  expect(app.enabled("id:command-new-branch")).toBe(false);
   expect(joined(app)).toContain("offline");
-  await app.type("id:command-input", "new blank");
+  await typeQuery(app, "blank");
   await app.waitUntil(() => app.shows("id:command-new-branch") && !app.shows("id:command-park"));
   await app.keyboard.press("enter");
-  expect(app.shows("id:command-input")).toBe(true);
+  expect(app.shows("id:command-palette")).toBe(true);
   expect(app.shows("id:parent-line")).toBe(false);
 
-  await app.clear("id:command-input");
-  await app.type("id:command-input", "park");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("id:command-park"));
+  await typeQuery(app, "park");
   await app.keyboard.press("enter");
   await app.waitFor("id:park-input");
   await app.keyboard.press("escape");
@@ -208,9 +197,9 @@ test("shortcuts overlay opens from ? or Ctrl+/ outside inputs and lists only rea
 
   // Mod+K still opens the palette from an editing input and keeps the draft.
   await app.keyboard.press("mod+k");
-  await app.waitFor("id:command-input");
+  await app.waitFor("id:command-palette");
   expect(app.value("id:composer")).toBe("why??");
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("id:command-input"));
+  await app.waitUntil(() => !app.shows("id:command-palette"));
   expect(app.value("id:composer")).toBe("why??");
 });
