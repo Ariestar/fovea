@@ -132,7 +132,8 @@ export function parsePrefs(text: string | null | undefined): UiPrefs {
 }
 
 export function serializePrefs(prefs: UiPrefs): string {
-  return JSON.stringify({ ...prefs, stash: prefs.stash.slice(0, MAX_STASH) });
+  // Connection credentials (url/token) live in memory only, never on disk.
+  return JSON.stringify({ ...prefs, url: "", stash: prefs.stash.slice(0, MAX_STASH) });
 }
 
 export async function loadPrefs(): Promise<UiPrefs> {

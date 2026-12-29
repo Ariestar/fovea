@@ -21,6 +21,12 @@ export interface CancelRequest {
   type: "cancel";
   id: string;
 }
+/** Replay retained run events with `seq > after`; never re-sends a prompt. */
+export interface ResumeRequest {
+  type: "resume";
+  id: string;
+  after: number;
+}
 export interface PermissionDecisionRequest {
   type: "permissionDecision";
   id: string;
@@ -39,19 +45,26 @@ export type OutboundRequest =
   | CancelRequest
   | PermissionDecisionRequest
   | RpcRequest;
+/** Requests the client can put on a transport, including explicit resume. */
+export type TransportRequest = OutboundRequest | ResumeRequest;
 export interface DeltaEvent {
   type: "delta";
   id: string;
   text: string;
+  seq?: number;
 }
 export interface DoneEvent {
   type: "done";
   id: string;
+  seq?: number;
 }
 export interface ErrorEvent {
   type: "error";
   id: string;
   message: string;
+  seq?: number;
+  /** Present on the bridge's local sequence-gap report. */
+  reason?: "sequence-gap";
 }
 export interface ResultEvent {
   type: "result";
@@ -109,8 +122,10 @@ export type RunEvent =
   | PermissionEvent;
 /** What `createTransport()` returns; `Transport` in `src/transport.ts`. */
 export interface TransportLike {
-  send(request: OutboundRequest): void;
+  send(request: TransportRequest): void;
   subscribe(listener: (event: AgentEvent) => void): () => void;
+  /** Optional: transports that can lose their socket notify once on close. */
+  subscribeClose?(listener: () => void): () => void;
   close(): void;
 }
 export interface TransportConfig {

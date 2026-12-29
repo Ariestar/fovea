@@ -103,6 +103,8 @@ export type AgentEvent =
        * a subscriber that fell behind. Those do not consume a run sequence.
        */
       seq?: number;
+      /** Present on the bridge's local sequence-gap report. */
+      reason?: "sequence-gap";
     }
   | { type: "result"; id: string; value: unknown };
 
@@ -116,13 +118,17 @@ export type AgentEvent =
  *
  * There is no reconnect and no automatic resend: after a socket closes, each
  * in-flight request receives one `error` event and later `send()` calls report
- * the offline reason instead of writing to the network. A sequence gap is
- * reported once; the caller decides whether to `send({ type: "resume", id,
- * after })` to replay the missing run events. Prompts are never re-sent
+ * the offline reason instead of writing to the network. `subscribeClose`
+ * notifies listeners once when the socket closes or the transport terminates,
+ * so the app can create a fresh transport and resume active runs. A sequence
+ * gap is reported once; the caller decides whether to `send({ type: "resume",
+ * id, after })` to replay the missing run events. Prompts are never re-sent
  * automatically.
  */
 export interface Transport {
   send(request: Request): void;
   subscribe(listener: (event: AgentEvent) => void): () => void;
+  /** Notifies once when this transport closes or terminates. */
+  subscribeClose(listener: () => void): () => void;
   close(): void;
 }

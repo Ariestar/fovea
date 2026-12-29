@@ -78,6 +78,9 @@ import type {
  * - There is no reconnect and no automatic resend. After a disconnect every
  *   in-flight request receives one `error` event, queues are discarded, and
  *   later `send()` calls report the offline reason. Prompts are never re-sent.
+ *   `subscribeClose` notifies listeners once when the socket drops or the
+ *   client closes the transport; the app layer (src/connection.ts) uses that
+ *   signal to create a fresh transport and resume active runs.
  *
  * Sequences and resume:
  * - Run events (`delta`, `done`, terminal `error`) carry a per-run `seq`
@@ -224,6 +227,7 @@ class Bridge implements Transport {
   private socketError = "";
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<(event: AgentEvent) => void>();
+  private closeListeners = new Set<() => void>();
   private queue: QueuedFrame[] = [];
   /** Accepted requests that have not reached done/error/result yet. */
   private outstanding = new Map<string, "prompt" | "resume" | "rpc">();
@@ -410,6 +414,17 @@ class Bridge implements Transport {
     };
   }
 
+  subscribeClose(listener: () => void): () => void {
+    if (typeof listener !== "function") {
+      throw new TypeError("subscribeClose(listener): listener must be a function");
+    }
+    if (this.state === "closed") return () => {};
+    this.closeListeners.add(listener);
+    return () => {
+      this.closeListeners.delete(listener);
+    };
+  }
+
   close(): void {
     if (this.state === "closed") return;
 
@@ -442,6 +457,7 @@ class Bridge implements Transport {
       "offline: transport closed by the client; request was not completed and was not retried";
     for (const id of ids) this.emit({ type: "error", id, message });
     this.listeners.clear();
+    this.notifyClose();
   }
 
   private connect(url: string): void {
@@ -621,6 +637,7 @@ class Bridge implements Transport {
       this.emit({
         type: "error",
         id: event.id,
+        reason: "sequence-gap",
         message: `sequence gap for run ${JSON.stringify(
           event.id,
         )}: expected seq ${run.lastSeq + 1}, received ${event.seq}; send { type: "resume", id, after: ${run.lastSeq} } to replay the missing events; no prompt was re-sent`,
@@ -765,6 +782,21 @@ class Bridge implements Transport {
     }
 
     for (const id of ids) this.emit({ type: "error", id, message });
+    this.notifyClose();
+  }
+
+  private notifyClose(): void {
+    const listeners = [...this.closeListeners];
+    this.closeListeners.clear();
+    for (const listener of listeners) {
+      try {
+        listener();
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
   }
 
   private emit(event: AgentEvent): void {

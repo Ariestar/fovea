@@ -1135,6 +1135,41 @@ describe("disconnect and teardown", () => {
       fake.state.frames.filter((frame) => frame.type === "prompt"),
     ).toHaveLength(1);
   });
+
+  test("subscribeClose notifies once on an unexpected close and once on manual close", async () => {
+    const dropped = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type === "prompt") socket.close(1011, "boom");
+      },
+    });
+    const first = transportFor({ url: dropped.url, token: TOKEN });
+    let unexpected = 0;
+    first.subscribeClose(() => {
+      unexpected += 1;
+    });
+    first.send(prompt("p-drop-notify"));
+    await waitFor(() => unexpected === 1, "unexpected close notification");
+    await Bun.sleep(40);
+    expect(unexpected).toBe(1);
+    first.close();
+    expect(unexpected).toBe(1);
+
+    const manualServer = fakeFovead();
+    const second = transportFor({ url: manualServer.url, token: TOKEN });
+    let manual = 0;
+    second.subscribeClose(() => {
+      manual += 1;
+    });
+    second.send(prompt("p-manual-notify"));
+    await waitFor(
+      () => manualServer.state.frames.some((frame) => frame.type === "prompt"),
+      "prompt reached the server",
+    );
+    second.close();
+    expect(manual).toBe(1);
+    second.close();
+    expect(manual).toBe(1);
+  });
 });
 
 describe("server frame validation", () => {

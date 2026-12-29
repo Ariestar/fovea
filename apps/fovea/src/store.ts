@@ -3,6 +3,9 @@ import { batch, signal } from "nsh";
 import { FoveaClient, frameId } from "./client";
 import type { PromptRequest, RunEvent } from "./protocol";
 import type { TransportConfig, TransportLike } from "./protocol";
+import { ConnectionRuntime } from "./connection";
+import type { ConnectionState, ReconnectOptions } from "./connection";
+export type { ConnectionState } from "./connection";
 import {
   contextMessages,
   conversationKey,
@@ -45,7 +48,6 @@ import type {
 import type { ThemeMode, UiPrefs } from "./persistence";
 import { savePrefs, stashItem } from "./persistence";
 
-export type ConnectionState = "offline" | "connecting" | "online" | "error";
 export type SendOutcome = "prompted" | "stashed" | "busy" | "no-agent" | "ignored";
 
 export interface BranchContext {
@@ -86,6 +88,8 @@ export interface StoreOptions {
   prefs: UiPrefs;
   persist?(prefs: UiPrefs): void;
   now?(): number;
+  /** Override reconnect backoff/timers for tests. */
+  reconnect?: ReconnectOptions;
 }
 
 export class FoveaStore {
@@ -119,10 +123,8 @@ export class FoveaStore {
   readonly notice = signal<string | null>(null);
 
   private readonly options: StoreOptions;
+  private readonly runtime: ConnectionRuntime;
   private prefs: UiPrefs;
-  private client: FoveaClient | null = null;
-  private offRun: (() => void) | null = null;
-  private session = 0;
   private homeVersion = 0;
   private refreshVersion: Record<string, number> = {};
   private mergeVersion: Record<string, number> = {};
@@ -137,6 +139,25 @@ export class FoveaStore {
     this.styles.set(options.prefs.styles);
     this.drafts.set({ ...options.prefs.drafts });
     this.stash.set(options.prefs.stash.slice());
+    this.runtime = new ConnectionRuntime(
+      {
+        createTransport: (config) => options.connect(config),
+        initialLoad: (client, session, config) => this.initialLoad(client, session, config),
+        reconnectLoad: (client, session) => this.reconnectLoad(client, session),
+        onState: (state, error) => this.applyConnectionState(state, error),
+        onRunEvent: (event) => this.handleRunEvent(event),
+        onResumeRejected: (runId, message) => this.settleRejectedRun(runId, message),
+      },
+      options.reconnect,
+    );
+  }
+
+  private get client(): FoveaClient | null {
+    return this.runtime.client;
+  }
+
+  private get session(): number {
+    return this.runtime.session;
   }
 
   // ---------------------------------------------------------------- derived
@@ -264,40 +285,8 @@ export class FoveaStore {
       this.failConnection("请填写访问令牌");
       return false;
     }
-    this.teardown();
-    const session = ++this.session;
-    this.connection.set("connecting");
-    this.connectionError.set(null);
-    try {
-      const transport = this.options.connect({ url: cleanUrl, token: cleanToken });
-      const client = new FoveaClient(transport);
-      this.client = client;
-      this.offRun = client.onRun((event) => this.handleRunEvent(event));
-      const rawHomes = await client.rpc<unknown[]>("homes.list");
-      if (session !== this.session) return false;
-      const homes = Array.isArray(rawHomes)
-        ? rawHomes.map(toHome).filter((home): home is HomeInfo => home !== null)
-        : [];
-      if (homes.length === 0) throw new Error("这个 fovead 还没有 Home");
-      this.homes.set(homes);
-      this.endpoint.set(cleanUrl);
-      this.prefs.url = cleanUrl;
-      const saved = this.prefs.lastHomeId;
-      const preferred =
-        homes.find((home) => home.id === saved) ??
-        homes.find((home) => home.isDefault) ??
-        homes[0];
-      await this.loadHome(preferred.id, session);
-      if (session !== this.session) return false;
-      this.connection.set("online");
-      this.touch();
-      return true;
-    } catch (error) {
-      if (session !== this.session) return false;
-      this.teardown();
-      this.failConnection(messageOf(error));
-      return false;
-    }
+    this.teardownRuns();
+    return this.runtime.connect(cleanUrl, cleanToken);
   }
 
   private failConnection(message: string): void {
@@ -305,41 +294,138 @@ export class FoveaStore {
     this.connectionError.set(message);
   }
 
+  private applyConnectionState(state: ConnectionState, error: string | null): void {
+    if (error !== null) {
+      this.failConnection(error);
+      return;
+    }
+    this.connection.set(state);
+    this.connectionError.set(error);
+  }
+
   disconnect(): void {
-    this.session += 1;
-    this.teardown();
+    this.runtime.disconnect();
+    this.teardownRuns();
     this.connection.set("offline");
     this.connectionError.set(null);
   }
 
-  private teardown(): void {
-    if (this.offRun) {
-      this.offRun();
-      this.offRun = null;
-    }
-    if (this.client) {
-      this.client.close();
-      this.client = null;
-    }
+  /** Manual teardown: active runs can no longer be resumed, so settle them as unknown. */
+  private teardownRuns(): void {
     const active = Object.entries(this.runs());
-    if (active.length > 0) {
-      const notes = { ...this.notes() };
-      const now = this.now();
-      for (const [key, run] of active) {
-        notes[key] = [
-          ...(notes[key] ?? []),
-          {
-            id: frameId("note"),
-            kind: "disconnected",
-            message: `连接断开时「${titleOfRun(run)}」仍在进行，结果未知。`,
-            at: now,
-          },
-        ];
-      }
-      this.notes.set(notes);
-      this.runs.set({});
-      this.pendingMessages.set({});
+    if (active.length === 0) return;
+    const notes = { ...this.notes() };
+    const now = this.now();
+    for (const [key, run] of active) {
+      notes[key] = [
+        ...(notes[key] ?? []),
+        {
+          id: frameId("note"),
+          kind: "disconnected",
+          message: `连接断开时「${titleOfRun(run)}」仍在进行，结果未知。`,
+          at: now,
+        },
+      ];
     }
+    this.notes.set(notes);
+    this.runs.set({});
+    this.pendingMessages.set({});
+  }
+
+  private async initialLoad(
+    client: FoveaClient,
+    session: number,
+    config: TransportConfig,
+  ): Promise<void> {
+    const rawHomes = await client.rpc<unknown[]>("homes.list");
+    if (session !== this.session) return;
+    const homes = parseHomes(rawHomes);
+    if (homes.length === 0) throw new Error("这个 fovead 还没有 Home");
+    this.homes.set(homes);
+    // Endpoint and token stay in memory only; nothing here is persisted.
+    this.endpoint.set(config.url);
+    const saved = this.prefs.lastHomeId;
+    const preferred =
+      homes.find((home) => home.id === saved) ??
+      homes.find((home) => home.isDefault) ??
+      homes[0];
+    await this.loadHome(preferred.id, session);
+    if (session !== this.session) return;
+    this.touch();
+  }
+
+  /**
+   * Refresh server-owned data on a replacement socket without touching local
+   * UI state: drafts, the open conversation, pending echoes and active runs
+   * stay as they were while homes/agents/conversations/messages/attention/
+   * merges catch up.
+   */
+  private async reconnectLoad(client: FoveaClient, session: number): Promise<void> {
+    const rawHomes = await client.rpc<unknown[]>("homes.list");
+    if (session !== this.session) return;
+    const homes = parseHomes(rawHomes);
+    if (homes.length === 0) throw new Error("这个 fovead 还没有 Home");
+    const currentHome = this.homeId();
+    const chosenHome =
+      homes.find((home) => home.id === currentHome) ??
+      homes.find((home) => home.id === this.prefs.lastHomeId) ??
+      homes.find((home) => home.isDefault) ??
+      homes[0];
+    this.homes.set(homes);
+    if (chosenHome.id !== currentHome) {
+      await this.loadHome(chosenHome.id, session);
+      if (session !== this.session) return;
+      this.touch();
+      return;
+    }
+    const homeId = chosenHome.id;
+    const [rawAgents, rawConversations] = await Promise.all([
+      client.rpc<unknown[]>("agents.list", { homeId }),
+      client.rpc<unknown[]>("conversations.list", { homeId }),
+    ]);
+    if (session !== this.session) return;
+    const agents = parseAgents(rawAgents, homeId);
+    const conversations = parseConversations(rawConversations);
+    batch(() => {
+      this.agents.set(agents);
+      this.conversations.set(conversations);
+    });
+    const openId = this.conversationId();
+    if (openId !== null && conversations.some((item) => item.id === openId)) {
+      await this.reloadMessages(client, homeId, openId, session);
+      if (session !== this.session) return;
+      const conversation = conversations.find((item) => item.id === openId);
+      if (conversation?.parentId) {
+        await this.loadBranchContext(conversation, session);
+        if (session !== this.session) return;
+      }
+      await this.loadMerges(homeId, openId, session);
+      if (session !== this.session) return;
+    } else if (openId !== null) {
+      const target =
+        conversations.find((item) => item.id === this.prefs.lastConversationByHome[homeId]) ??
+        newestFirst(conversations)[0] ??
+        null;
+      await this.openConversation(target?.id ?? null, { initial: true, session });
+      if (session !== this.session) return;
+    }
+    await this.refreshAttention(homeId, session);
+    if (session !== this.session) return;
+    this.touch();
+  }
+
+  private async reloadMessages(
+    client: FoveaClient,
+    homeId: string,
+    conversationId: string,
+    session: number,
+  ): Promise<void> {
+    const key = conversationKey(homeId, conversationId);
+    const version = (this.refreshVersion[key] ?? 0) + 1;
+    this.refreshVersion[key] = version;
+    const raw = await client.rpc<unknown[]>("messages.list", { homeId, conversationId });
+    if (session !== this.session || this.refreshVersion[key] !== version) return;
+    this.applyMessages(key, raw);
   }
 
   // ------------------------------------------------------------------ homes
@@ -362,17 +448,8 @@ export class FoveaStore {
       client.rpc<unknown[]>("conversations.list", { homeId }),
     ]);
     if (session !== this.session || version !== this.homeVersion) return;
-    const agents = Array.isArray(rawAgents)
-      ? rawAgents
-          .map(toAgent)
-          .filter((agent): agent is AgentInfo => agent !== null)
-          .filter((agent) => !agent.homeId || agent.homeId === homeId)
-      : [];
-    const conversations = Array.isArray(rawConversations)
-      ? rawConversations
-          .map(toConversation)
-          .filter((conversation): conversation is Conversation => conversation !== null)
-      : [];
+    const agents = parseAgents(rawAgents, homeId);
+    const conversations = parseConversations(rawConversations);
     batch(() => {
       this.homeId.set(homeId);
       this.agents.set(agents);
@@ -502,19 +579,29 @@ export class FoveaStore {
     try {
       const raw = await client.rpc<unknown[]>("messages.list", { homeId, conversationId });
       if (session !== this.session || this.refreshVersion[key] !== version) return;
-      const list = Array.isArray(raw)
-        ? raw.map(toMessage).filter((message): message is ChatMessage => message !== null)
-        : [];
-      batch(() => {
-        this.messages.update((all) => ({ ...all, [key]: list }));
-        // The server now shows what the prompts stored; local echoes can go.
-        this.pendingMessages.update((all) => ({ ...all, [key]: [] }));
-      });
+      this.applyMessages(key, raw);
     } catch (error) {
       if (session !== this.session) return;
       this.observeTransport(messageOf(error));
       this.showNotice(`读取消息失败：${messageOf(error)}`);
     }
+  }
+
+  private applyMessages(key: string, raw: unknown): void {
+    const list = Array.isArray(raw)
+      ? raw.map(toMessage).filter((message): message is ChatMessage => message !== null)
+      : [];
+    const hasActiveRun = Object.values(this.runs()).some(
+      (run) => conversationKey(run.homeId, run.conversationId) === key,
+    );
+    batch(() => {
+      this.messages.update((all) => ({ ...all, [key]: list }));
+      // The server now shows what the prompts stored; local echoes can go,
+      // except while a run is active and may still be replaying.
+      if (!hasActiveRun) {
+        this.pendingMessages.update((all) => ({ ...all, [key]: [] }));
+      }
+    });
   }
 
   /** Creates a blank line or a fork; `null` when the request failed. */
@@ -948,6 +1035,13 @@ export class FoveaStore {
     void this.refreshAttention(run.homeId);
   }
 
+  private settleRejectedRun(runId: string, message: string): void {
+    const entry = Object.entries(this.runs()).find(([, run]) => run.id === runId);
+    if (!entry) return;
+    const [key, run] = entry;
+    this.finishRun(key, run, `运行已中断且无法恢复：${message}`);
+  }
+
   private addNote(key: string, kind: RunNote["kind"], message: string): void {
     const note: RunNote = { id: frameId("note"), kind, message, at: this.now() };
     this.notes.update((all) => ({ ...all, [key]: [...(all[key] ?? []), note] }));
@@ -1079,7 +1173,7 @@ export class FoveaStore {
       text: trimmed,
       ...(agent.permissionMode ? { permissionMode: agent.permissionMode } : {}),
     };
-    this.client.prompt(request);
+    this.runtime.sendPrompt(request);
     return "prompted";
   }
   private async createConversationForText(text: string): Promise<Conversation | null> {
@@ -1160,9 +1254,10 @@ export class FoveaStore {
     this.removeStash(id);
   }
 
-  /** A bridge-local "offline: …" means the socket is gone; say so plainly. */
+  /** A bridge-local "offline: …" means the socket is gone; reconnect owns it. */
   private observeTransport(message: string): void {
     if (!message.startsWith("offline:")) return;
+    if (this.runtime.reportOffline(message)) return;
     this.connection.set("offline");
     this.connectionError.set(message);
   }
@@ -1192,6 +1287,29 @@ export class FoveaStore {
   private now(): number {
     return this.options.now?.() ?? Date.now();
   }
+}
+
+function parseHomes(raw: unknown): HomeInfo[] {
+  return Array.isArray(raw)
+    ? raw.map(toHome).filter((home): home is HomeInfo => home !== null)
+    : [];
+}
+
+function parseAgents(raw: unknown, homeId: string): AgentInfo[] {
+  return Array.isArray(raw)
+    ? raw
+        .map(toAgent)
+        .filter((agent): agent is AgentInfo => agent !== null)
+        .filter((agent) => !agent.homeId || agent.homeId === homeId)
+    : [];
+}
+
+function parseConversations(raw: unknown): Conversation[] {
+  return Array.isArray(raw)
+    ? raw
+        .map(toConversation)
+        .filter((conversation): conversation is Conversation => conversation !== null)
+    : [];
 }
 
 function dropAnsweredPermissions(prompts: PermissionPrompt[]): PermissionPrompt[] {

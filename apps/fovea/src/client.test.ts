@@ -5,6 +5,7 @@ import type { AgentEvent, OutboundRequest, RunEvent, TransportLike } from "./pro
 class LoopTransport implements TransportLike {
   readonly sent: OutboundRequest[] = [];
   private listeners = new Set<(event: AgentEvent) => void>();
+  private closeListeners = new Set<() => void>();
   closed = false;
 
   send(request: OutboundRequest): void {
@@ -18,8 +19,23 @@ class LoopTransport implements TransportLike {
     };
   }
 
+  subscribeClose(listener: () => void): () => void {
+    this.closeListeners.add(listener);
+    return () => {
+      this.closeListeners.delete(listener);
+    };
+  }
+
   emit(event: AgentEvent): void {
     for (const listener of Array.from(this.listeners)) listener(event);
+  }
+
+  /** Simulates the socket closing underneath the client (not a manual close). */
+  drop(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const listener of Array.from(this.closeListeners)) listener();
+    this.closeListeners.clear();
   }
 
   close(): void {
@@ -175,6 +191,41 @@ test("decidePermission sends the contract frame and routes its errors away from 
   transport.emit({ type: "done", id: "p-1" });
   expect(runs.map((event) => event.type)).toEqual(["delta", "done"]);
   client.close();
+});
+
+test("resume sends the explicit resume frame with the cursor", () => {
+  const transport = new LoopTransport();
+  const client = new FoveaClient(transport);
+  client.resume("run-7", 3);
+  expect(transport.sent[0]).toEqual({ type: "resume", id: "run-7", after: 3 });
+  client.close();
+  client.resume("run-7", 4);
+  expect(transport.sent.length).toBe(1);
+});
+
+test("a transport close rejects pending work and notifies onClose once", async () => {
+  const transport = new LoopTransport();
+  const client = new FoveaClient(transport);
+  let closes = 0;
+  const off = client.onClose(() => {
+    closes += 1;
+  });
+  const pending = client.rpc("homes.list");
+  transport.drop();
+  await expect(pending).rejects.toThrow("连接已断开");
+  expect(closes).toBe(1);
+  expect(client.isDisconnected).toBe(true);
+  off();
+  // A manual close is not an unexpected transport close.
+  const other = new LoopTransport();
+  const manual = new FoveaClient(other);
+  let manualCloses = 0;
+  manual.onClose(() => {
+    manualCloses += 1;
+  });
+  manual.close();
+  expect(manualCloses).toBe(0);
+  expect(other.closed).toBe(true);
 });
 
 test("decidePermission on a closed client reports the disconnect", () => {

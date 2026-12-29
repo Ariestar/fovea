@@ -1,13 +1,13 @@
 import type {
   AgentEvent,
   CancelRequest,
-  OutboundRequest,
   PermissionDecisionRequest,
   PromptRequest,
   ResultEvent,
   RunEvent,
   RpcRequest,
   TransportLike,
+  TransportRequest,
 } from "./protocol";
 const RPC_TIMEOUT_MS = 20_000;
 interface PendingRpc {
@@ -31,14 +31,35 @@ export class FoveaClient {
   private readonly pending = new Map<string, PendingRpc>();
   private readonly permissionErrors = new Map<string, (message: string) => void>();
   private readonly runListeners = new Set<(event: RunEvent) => void>();
+  private readonly closeListeners = new Set<() => void>();
   private readonly unsubscribe: () => void;
+  private readonly unsubscribeClose: (() => void) | null;
   private closed = false;
+  private transportClosed = false;
   constructor(transport: TransportLike) {
     this.transport = transport;
     this.unsubscribe = transport.subscribe((event) => this.receive(event));
+    this.unsubscribeClose = transport.subscribeClose
+      ? transport.subscribeClose(() => this.handleTransportClose())
+      : null;
   }
   get isClosed(): boolean {
     return this.closed;
+  }
+  /** True after `close()` or after the transport closed underneath us. */
+  get isDisconnected(): boolean {
+    return this.closed || this.transportClosed;
+  }
+  /** Notifies once when the transport closes underneath this client. */
+  onClose(listener: () => void): () => void {
+    if (this.closed || this.transportClosed) {
+      listener();
+      return () => {};
+    }
+    this.closeListeners.add(listener);
+    return () => {
+      this.closeListeners.delete(listener);
+    };
   }
   rpc<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     if (this.closed) return Promise.reject(new Error("连接已断开"));
@@ -64,6 +85,11 @@ export class FoveaClient {
   cancel(id: string): void {
     const request: CancelRequest = { type: "cancel", id };
     this.send(request, () => {});
+  }
+  /** Replays a run after `after` on the current transport; never re-prompts. */
+  resume(id: string, after: number): void {
+    if (this.closed || this.transportClosed) return;
+    this.send({ type: "resume", id, after }, () => {});
   }
   /**
    * Answers a pending permission request. `optionId: null` answers as
@@ -103,20 +129,39 @@ export class FoveaClient {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    for (const [id, entry] of this.pending) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error("连接已断开"));
-      this.pending.delete(id);
-    }
-    for (const report of Array.from(this.permissionErrors.values())) {
-      report("连接已断开");
-    }
-    this.permissionErrors.clear();
+    this.clearPending("连接已断开");
     this.runListeners.clear();
+    this.closeListeners.clear();
     this.unsubscribe();
+    this.unsubscribeClose?.();
     this.transport.close();
   }
-  private send(request: OutboundRequest, reject: (error: Error) => void): void {
+  private clearPending(message: string): void {
+    for (const [id, entry] of Array.from(this.pending)) {
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+      entry.reject(new Error(message));
+    }
+    for (const report of Array.from(this.permissionErrors.values())) {
+      report(message);
+    }
+    this.permissionErrors.clear();
+  }
+  private handleTransportClose(): void {
+    if (this.closed || this.transportClosed) return;
+    this.transportClosed = true;
+    this.clearPending("连接已断开");
+    for (const listener of Array.from(this.closeListeners)) {
+      try {
+        listener();
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
+  }
+  private send(request: TransportRequest, reject: (error: Error) => void): void {
     try {
       this.transport.send(request);
     } catch (error) {
@@ -124,6 +169,7 @@ export class FoveaClient {
     }
   }
   private receive(event: AgentEvent): void {
+    if (this.closed) return;
     if (event.type === "result") {
       this.permissionErrors.delete(event.id);
       this.settle(event);
