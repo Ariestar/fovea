@@ -368,10 +368,10 @@ test("global shortcuts open Park, Contemplate and the command palette without st
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:think-input"));
   await app.keyboard.press("mod+k");
-  await app.waitFor("id:command-input");
+  await app.waitFor("id:command-palette");
   expect(app.shows("id:directive-title")).toBe(false);
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("id:command-input"));
+  await app.waitUntil(() => !app.shows("id:command-palette"));
   // While editing the composer, P and T are plain text and open nothing.
   await app.type("id:composer", "pt");
   await app.keyboard.press("p");
