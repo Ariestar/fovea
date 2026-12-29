@@ -1,13 +1,13 @@
-import { effect, Image, keymap, Scroll, signal, Text, untracked, View } from "nsh";
-import { Button, Collapsible, Popover } from "nsh/base";
+import { effect, Image, keymap, Scroll, signal, Text, View } from "nsh";
+import { Collapsible, Popover } from "nsh/base";
 import { Appearance } from "./Appearance";
 import { AttentionQueue } from "./Attention";
-import { BranchSearch, branchPath, visibleBranches } from "./BranchSearch";
+import { BranchSearch } from "./BranchSearch";
 import foveaIcon from "./icons/fovea.svg";
 import { Dot, Glyph, Press } from "./atoms";
 import { animateLayout, enterMotion, motionSpring, transitionStyle } from "./motion";
 import { restoreParkedThought } from "./stash";
-import type { StashItem } from "../model";
+import type { Conversation, StashItem } from "../model";
 import type { FoveaStore } from "../store";
 
 export interface SidebarProps {
@@ -22,43 +22,59 @@ export interface SidebarProps {
   onNavigate?: () => void;
 }
 
+type LayerId = "working" | "snoozed" | "quiet";
+interface Layer {
+  id: LayerId;
+  label: string;
+  conversations: Conversation[];
+}
+
 export function Sidebar(props: SidebarProps) {
   const store = props.store;
   const query = signal("");
-  const collapsed = signal<string[]>([]);
   const parkedOpen = signal(true);
   const settingsOpen = signal(false);
   const searching = () => query().trim().length > 0;
 
-  // A home brings its own branches: neither a search nor a folded subtree carries over.
   effect(() => {
     store.homeId();
     query.set("");
-    collapsed.set([]);
   });
 
-  // The active branch and its ancestors stay unfolded whenever the path changes.
-  effect(() => {
-    const active = store.conversationId();
-    const path = branchPath(store.conversations(), active);
-    path.delete(active ?? "");
-    if (path.size === 0) return;
-    untracked(() => {
-      collapsed.update((ids) => {
-        const next = ids.filter((id) => !path.has(id));
-        return next.length === ids.length ? ids : next;
-      });
-    });
-  });
+  const hasUnread = (conversation: Conversation) =>
+    store.unseenCount(conversation) > 0 ||
+    store
+      .notesFor(conversation.id)
+      .some((note) => note.kind === "error" || note.kind === "disconnected");
 
-  const path = () => branchPath(store.conversations(), store.conversationId());
+  const isWorking = (conversation: Conversation): boolean =>
+    store.conversationId() === conversation.id ||
+    Boolean(store.runFor(conversation.id)) ||
+    hasUnread(conversation);
 
-  const rows = () =>
-    visibleBranches(store.tree(), store.conversations(), collapsed(), query());
+  const visible = (): Conversation[] => {
+    const needle = query().trim().toLowerCase();
+    return store
+      .conversations()
+      .filter((conversation) => !needle || conversation.title.toLowerCase().includes(needle));
+  };
 
-  const toggle = (id: string) => {
-    animateLayout("fast");
-    collapsed.update((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]));
+  const layers = (): Layer[] => {
+    const groups: Record<LayerId, Conversation[]> = {
+      working: [],
+      snoozed: [],
+      quiet: [],
+    };
+    for (const conversation of visible()) {
+      if (store.isSnoozed(conversation.id)) groups.snoozed.push(conversation);
+      else if (isWorking(conversation)) groups.working.push(conversation);
+      else groups.quiet.push(conversation);
+    }
+    return [
+      { id: "working", label: "Working", conversations: groups.working },
+      { id: "snoozed", label: "Snoozed", conversations: groups.snoozed },
+      { id: "quiet", label: "Quiet", conversations: groups.quiet },
+    ];
   };
 
   const jump = (conversationId: string) => {
@@ -107,96 +123,45 @@ export function Sidebar(props: SidebarProps) {
 
       <AttentionQueue store={store} onOpenInstruction={props.onOpenInstruction} />
 
-      <View class="flex-row items-center justify-between px-[6px] pt-[2px]">
-        <Text class="text-(--size-caption) font-semibold tracking-[0.08em] text-subtle">WORK</Text>
-        <Text class="text-(--size-caption) font-mono text-subtle">{String(store.conversations().length)}</Text>
-      </View>
-
       <If when={store.conversations().length > 1}>
         <BranchSearch query={query} onChange={(value) => query.set(value)} />
       </If>
 
       <Scroll class="flex-1 min-h-0">
-        <View class="flex-col gap-[1px]">
-          <If when={searching() && rows().length === 0}>
-            <Text class="px-[8px] py-[6px] text-(--size-caption) text-subtle">没有匹配的分支</Text>
-          </If>
-          <Each of={rows()} key={(row) => row.node.conversation.id}>
-            {(row) => {
-              const conversation = () => row().node.conversation;
-              const active = () => store.conversationId() === conversation().id;
-              const onPath = () => path().has(conversation().id);
-              const folded = () => collapsed().includes(conversation().id);
-              const unseen = () => store.unseenCount(conversation());
-              const hasRun = () => Boolean(store.runFor(conversation().id));
-              const hasError = () =>
-                store
-                  .notesFor(conversation().id)
-                  .some((note) => note.kind === "error" || note.kind === "disconnected");
-              const inPath = () => !searching() && onPath();
-              const tint = () => (active() ? "bg-sidebar-accent" : inPath() ? "bg-hover/50" : "");
-              const emphasized = () => active() || row().matched || inPath();
-              return (
-                <View
-                  testID={`branch-row-${conversation().id}`}
-                  class={`flex-row items-stretch min-h-[34px] rounded-(--radius-control) overflow-hidden ${tint()}`}
-                  style={transitionStyle("background-color", "fast")}
-                >
-                  {row().hasChildren ? (
-                    searching() ? (
-                      <View class="w-[22px] items-center justify-center self-stretch">
-                        <Text class="text-(--size-caption) text-subtle">▾</Text>
-                      </View>
-                    ) : (
-                      <Button
-                        testID={`branch-fold-${conversation().id}`}
-                        expanded={!folded()}
-                        accessibilityLabel={`${folded() ? "展开" : "折叠"} ${conversation().title}`}
-                        onPress={() => toggle(conversation().id)}
-                        style={transitionStyle("background-color, opacity", "fast")}
-                        class="w-[22px] self-stretch items-center justify-center hover:bg-hover active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <Glyph
-                          mark="›"
-                          style={{ transform: folded() ? "rotate(0deg)" : "rotate(90deg)" }}
-                        />
-                      </Button>
-                    )
-                  ) : (
-                    <View class="w-[22px]" />
-                  )}
-                  <Press
-                    onPress={() => jump(conversation().id)}
-                    label={`打开分支：${conversation().title}`}
-                    testID={`branch-open-${conversation().id}`}
-                    class="flex-1 min-w-0 h-[34px] px-[6px] justify-start"
-                  >
-                    <View
-                      class="flex-row items-center flex-1"
-                      style={{ paddingLeft: Math.min(row().node.depth, 6) * 13 }}
-                    >
-                      <Dot
-                        tone={hasError() ? "error" : hasRun() ? "run" : "idle"}
-                        class={active() || inPath() || row().matched ? "" : "opacity-60"}
+        <If
+          when={visible().length > 0}
+          else={
+            <If when={searching()}>
+              <Text class="px-[8px] py-[6px] text-(--size-caption) text-subtle">没有匹配的分支</Text>
+            </If>
+          }
+        >
+          <View class="flex-col gap-[10px] pb-[2px]">
+            <Each of={layers()} key={(layer) => layer.id}>
+              {(layer) => (
+                <View testID={`layer-${layer().id}`} class="flex-col gap-[1px]">
+                  <View class="flex-row items-center justify-between px-[7px] pt-[2px] pb-[3px]">
+                    <Text class="text-(--size-caption) font-semibold tracking-[0.08em] text-subtle">
+                      {layer().label}
+                    </Text>
+                    <Text class="text-(--size-caption) font-mono text-subtle">
+                      {String(layer().conversations.length)}
+                    </Text>
+                  </View>
+                  <Each of={layer().conversations} key={(conversation) => conversation.id}>
+                    {(conversation) => (
+                      <BranchRow
+                        store={store}
+                        conversation={conversation}
+                        onOpen={() => jump(conversation().id)}
                       />
-                      <Text
-                        class={`ml-[7px] flex-1 text-(--size-label) ${
-                          emphasized() ? "text-ink" : row().context ? "text-subtle" : "text-muted-foreground"
-                        } ${active() ? "font-medium" : ""}`}
-                        style={{ numberOfLines: 1 }}
-                      >
-                        {conversation().title}
-                      </Text>
-                      {unseen() > 0 && !active() ? (
-                        <Text class="text-(--size-caption) font-mono text-subtle">{unseen()}</Text>
-                      ) : null}
-                    </View>
-                  </Press>
+                    )}
+                  </Each>
                 </View>
-              );
-            }}
-          </Each>
-        </View>
+              )}
+            </Each>
+          </View>
+        </If>
       </Scroll>
 
       <If when={store.stash().length > 0}>
@@ -277,6 +242,71 @@ export function Sidebar(props: SidebarProps) {
       >
         <Appearance store={store} onClose={() => settingsOpen.set(false)} />
       </Popover>
+    </View>
+  );
+}
+
+function BranchRow(props: {
+  store: FoveaStore;
+  conversation: () => Conversation;
+  onOpen: () => void;
+}) {
+  const conversation = props.conversation;
+  const active = () => props.store.conversationId() === conversation().id;
+  const snoozed = () => props.store.isSnoozed(conversation().id);
+  const unfocused = () => !active() && !snoozed();
+  const unseen = () => props.store.unseenCount(conversation());
+  const hasRun = () => Boolean(props.store.runFor(conversation().id));
+  const hasError = () =>
+    props.store
+      .notesFor(conversation().id)
+      .some((note) => note.kind === "error" || note.kind === "disconnected");
+  const tone = () => (hasError() ? "error" : hasRun() ? "run" : active() ? "ok" : "idle");
+
+  return (
+    <View
+      testID={`branch-row-${conversation().id}`}
+      class={`flex-row items-center min-h-[34px] rounded-(--radius-control) ${
+        active() ? "bg-sidebar-accent" : ""
+      }`}
+      style={transitionStyle("background-color", "fast")}
+    >
+      <Press
+        onPress={props.onOpen}
+        label={`打开分支：${conversation().title}`}
+        testID={`branch-open-${conversation().id}`}
+        class="flex-1 min-w-0 h-[34px] px-[8px] justify-start gap-[7px]"
+      >
+        <Dot tone={tone()} class={unfocused() ? "opacity-60" : ""} />
+        <Text
+          class={`flex-1 min-w-0 text-(--size-label) ${
+            active()
+              ? "font-medium text-ink"
+              : snoozed()
+                ? "text-subtle"
+                : "text-muted-foreground"
+          }`}
+          style={{ numberOfLines: 1 }}
+        >
+          {conversation().title}
+        </Text>
+        <If when={unseen() > 0 && !active()}>
+          <Text class="text-(--size-caption) font-mono text-subtle">{String(unseen())}</Text>
+        </If>
+      </Press>
+      <Press
+        testID={`branch-snooze-${conversation().id}`}
+        label={snoozed() ? `Wake ${conversation().title}` : `Snooze ${conversation().title}`}
+        onPress={() => props.store.setSnoozed(conversation().id, !snoozed())}
+        class={`h-[28px] shrink-0 ${snoozed() ? "px-[7px] mr-[2px] rounded-(--radius-control) bg-surface" : "w-[28px] mr-[2px]"}`}
+      >
+        <If
+          when={snoozed()}
+          else={<Glyph mark="◷" class={unfocused() ? "opacity-50" : ""} />}
+        >
+          <Text class="text-(--size-caption) text-muted-foreground">Wake</Text>
+        </If>
+      </Press>
     </View>
   );
 }

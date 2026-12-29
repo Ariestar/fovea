@@ -50,6 +50,7 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - Home、分支、选中上下文分叉、手动合流记录与离线 Home 迁移。
 - ACP Agent 会话：流式回复、工具调用、Plan、权限请求/决策、Ask/Full access 策略、取消；多个 Agent 会话独立运行。
 - 对话拓扑、Markdown 阅读、快速分叉、右键分叉菜单、证据查看与复制。
+- 左侧按状态分成扁平的 `Working` / `Snoozed` / `Quiet` 三层：当前、运行中或有未读/错误的对话归 Working；其余归 Quiet；分支可 Snooze 到 Snoozed 并 Wake，状态随本机偏好持久化。
 - Attention 指令队列、条件指令创建/取消、注意力数据刷新。
 - Park / Parked、Contemplate、原生设置面板（跟随系统/浅色/深色与按模式风格）、原生系统菜单。
 - 全局快捷键：`Mod+K` 命令面板、`P` Park、`T` Contemplate、`F` Spotlight、`?` / `Ctrl+/` 快捷键说明、`Esc` 关闭（输入时不抢焦点）。

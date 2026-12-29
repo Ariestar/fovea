@@ -18,6 +18,8 @@ export interface UiPrefs {
   agentByConversation: Record<string, string>;
   drafts: Record<string, string>;
   stash: StashItem[];
+  /** Conversation keys (`homeId:conversationId`) the user deferred to Snoozed. */
+  snoozed: string[];
 }
 
 const KEY = "fovea.ui.v1";
@@ -36,6 +38,7 @@ export function defaultPrefs(): UiPrefs {
     agentByConversation: {},
     drafts: {},
     stash: [],
+    snoozed: [],
   };
 }
 
@@ -128,6 +131,7 @@ export function parsePrefs(text: string | null | undefined): UiPrefs {
     agentByConversation,
     drafts,
     stash: stash(raw.stash),
+    snoozed: Array.isArray(raw.snoozed) ? raw.snoozed.filter((item): item is string => typeof item === "string") : [],
   };
 }
 

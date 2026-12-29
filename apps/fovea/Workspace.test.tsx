@@ -62,3 +62,24 @@ test("Spotlight hides side panels, restores them, and does not steal typing", as
 
   await app.keyboard.press("escape");
 });
+
+test("Sidebar uses flat Working / Snoozed / Quiet layers instead of a directory tree", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+
+  await app.waitFor("id:layer-working");
+  expect(app.texts("id:layer-working").join(" ")).toContain("Attention shell");
+  expect(app.texts("id:layer-working").join(" ")).not.toContain("深色模式的想法");
+  expect(app.texts("id:layer-quiet").join(" ")).toContain("深色模式的想法");
+  expect(app.texts("id:layer-snoozed").join(" ")).toContain("0");
+  expect(app.shows("id:branch-fold-line_attention")).toBe(false);
+
+  await app.press("id:branch-snooze-line_dark");
+  await app.waitUntil(() => app.texts("id:layer-snoozed").join(" ").includes("深色模式的想法"));
+  expect(app.texts("id:layer-quiet").join(" ")).not.toContain("深色模式的想法");
+
+  await app.press("id:branch-snooze-line_dark");
+  await app.waitUntil(() => app.texts("id:layer-quiet").join(" ").includes("深色模式的想法"));
+  expect(app.texts("id:layer-snoozed").join(" ")).not.toContain("深色模式的想法");
+});

@@ -117,6 +117,7 @@ export class FoveaStore {
   readonly merges = signal<Record<string, ConversationMerge[]>>({});
   readonly drafts = signal<Record<string, string>>({});
   readonly stash = signal<StashItem[]>([]);
+  readonly snoozed = signal<string[]>([]);
   private readonly agentSelection = signal<string | null>(null);
   readonly styles = signal(selectedStyles());
   readonly theme = signal<ThemeMode>("system");
@@ -139,6 +140,7 @@ export class FoveaStore {
     this.styles.set(options.prefs.styles);
     this.drafts.set({ ...options.prefs.drafts });
     this.stash.set(options.prefs.stash.slice());
+    this.snoozed.set(options.prefs.snoozed.slice());
     this.runtime = new ConnectionRuntime(
       {
         createTransport: (config) => options.connect(config),
@@ -1196,6 +1198,30 @@ export class FoveaStore {
   }
 
   // ------------------------------------------------------------------ prefs
+
+  private snoozeKey(conversationId?: string | null): string | null {
+    const home = this.homeId();
+    const id = conversationId ?? this.conversationId();
+    return home && id ? conversationKey(home, id) : null;
+  }
+
+  isSnoozed(conversationId?: string | null): boolean {
+    const key = this.snoozeKey(conversationId);
+    return key ? this.snoozed().includes(key) : false;
+  }
+
+  setSnoozed(conversationId: string, snoozed: boolean): void {
+    const key = this.snoozeKey(conversationId);
+    if (!key) return;
+    this.snoozed.update((keys) => {
+      const next = new Set(keys);
+      if (snoozed) next.add(key);
+      else next.delete(key);
+      return Array.from(next);
+    });
+    this.prefs.snoozed = this.snoozed().slice();
+    this.touch();
+  }
 
   setDraft(key: string, text: string): void {
     this.drafts.update((all) => ({ ...all, [key]: text }));

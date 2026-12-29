@@ -782,3 +782,18 @@ test("merges go through conversations.merge, surface failures, and reload from c
   await settle();
   expect(store.mergesFor("c1").map((item) => item.summary)).toEqual(["子分支的结论"]);
 });
+
+test("snoozed branches round-trip through prefs and stay isolated by Home", async () => {
+  const { store } = await connected();
+  expect(store.isSnoozed("c2")).toBe(false);
+  store.setSnoozed("c2", true);
+  expect(store.isSnoozed("c2")).toBe(true);
+  expect(store.isSnoozed("c1")).toBe(false);
+  const restored = parsePrefs(serializePrefs(store.snapshotPrefs()));
+  expect(restored.snoozed).toEqual(["h1:c2"]);
+  const { store: next } = await connected(restored);
+  expect(next.isSnoozed("c2")).toBe(true);
+  next.setSnoozed("c2", false);
+  expect(next.isSnoozed("c2")).toBe(false);
+  expect(next.snapshotPrefs().snoozed).toEqual([]);
+});
