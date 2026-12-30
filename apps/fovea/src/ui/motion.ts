@@ -1,5 +1,6 @@
 import { LayoutAnimation, createMotion, effect, reduceMotion, signal } from "nsh";
 import type { Accessor, Motion, MotionSpec, ViewStyle } from "nsh";
+import { dimLevels } from "../theme";
 
 /**
  * The app's one motion vocabulary. Components take durations, curves and
@@ -58,6 +59,17 @@ export function transitionStyle(
     transitionProperty: properties,
     transitionDuration: motionTokens.duration[speed],
     transitionTimingFunction: cssEasing(ease),
+  };
+}
+
+/** Global spotlight dim: one animated opacity level for peripheral surfaces. */
+export function dimStyle(
+  dimmed: boolean,
+  level: keyof typeof dimLevels = "panel",
+): ViewStyle {
+  return {
+    opacity: dimmed ? dimLevels[level] : 1,
+    ...transitionStyle("opacity", "normal"),
   };
 }
 

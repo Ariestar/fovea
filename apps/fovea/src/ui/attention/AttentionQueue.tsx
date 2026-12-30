@@ -2,7 +2,7 @@ import { effect, reduceMotion, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger } from "nsh-ui";
 import { Dot, Glyph, Press } from "../atoms";
-import { animateList, branchTransition, transitionStyle } from "../motion";
+import { animateList, branchTransition, dimStyle, transitionStyle } from "../motion";
 import { attentionReason, toneDotClass, toneTextClass } from "./format";
 import type { InstructionView } from "../../model";
 import type { FoveaStore } from "../../store";
@@ -116,7 +116,7 @@ export function AttentionQueue(props: {
           </If>
 
           <If when={machine().length > 0}>
-            <View testID="attention-machine" class="flex-col gap-[2px] rounded-(--radius-inner) border border-rule-soft bg-card px-[6px] py-[8px] shadow-sm">
+            <View testID="attention-machine" class="flex-col gap-[2px] rounded-(--radius-inner) border border-rule-soft bg-card px-[6px] py-[8px] shadow-sm" style={dimStyle(store.spotlight(), "secondary")}>
               <Text class="px-[8px] pb-[2px] text-(--size-caption) font-medium text-subtle">
                 {t("attention.machine")}
               </Text>
@@ -134,7 +134,7 @@ export function AttentionQueue(props: {
           </If>
 
           <If when={receipts().length > 0}>
-            <View testID="attention-receipts" class="flex-col gap-[1px] rounded-(--radius-inner) border border-rule-soft bg-surface px-[8px] py-[6px]">
+            <View testID="attention-receipts" class="flex-col gap-[1px] rounded-(--radius-inner) border border-rule-soft bg-surface px-[8px] py-[6px]" style={dimStyle(store.spotlight(), "secondary")}>
               <Text class="text-(--size-caption) font-medium text-subtle">{t("attention.receipts")}</Text>
               <Each of={receipts().slice(-3).reverse()} key={(item) => item.id}>
                 {(item) => (
@@ -146,6 +146,7 @@ export function AttentionQueue(props: {
             </View>
           </If>
           <If when={settled().length > 0}>
+            <View style={dimStyle(store.spotlight(), "secondary")}>
             <Accordion
               value={settledOpen() ? ["settled"] : []}
               onChange={({ value }) => {
@@ -185,6 +186,7 @@ export function AttentionQueue(props: {
                 </AccordionPanel>
               </AccordionItem>
             </Accordion>
+            </View>
           </If>
 
           <If when={error()}>

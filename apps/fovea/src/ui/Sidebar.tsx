@@ -6,7 +6,7 @@ import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger, Input } fro
 
 import { IconButton, Dot, Glyph, Hairline, Press } from "./atoms";
 import { MorphSource, openMorphPage } from "./Morph";
-import { animateLayout, animateList, sharedBoundsProps, enterMotion, transitionStyle } from "./motion";
+import { animateLayout, animateList, sharedBoundsProps, dimStyle, enterMotion, transitionStyle } from "./motion";
 import { restoreParkedThought } from "./stash";
 import type { Conversation, StashItem } from "../model";
 import type { FoveaStore } from "../store";
@@ -132,12 +132,13 @@ export function Sidebar(props: SidebarProps) {
         testID="sidebar-search"
         label={t("sidebar.commands")}
         class="h-[32px] px-[10px] gap-[8px] justify-start bg-card border border-rule-soft text-muted-foreground"
+        style={dimStyle(store.spotlight(), "panel")}
       >
         <Glyph mark="⌕" /><Text class="flex-1 text-(--size-label)">{t("sidebar.commands")}</Text>
         <Text class="text-(--size-caption) font-mono text-subtle">{keymap.label("mod+k")}</Text>
       </Press>
 
-      <View class="gap-[1px]">
+      <View class="gap-[1px]" style={dimStyle(store.spotlight(), "panel")}>
         <If when={store.connection() === "online"}>
           <MorphSource id="sidebar:branch" class="flex-col">
             <Press
@@ -196,6 +197,7 @@ export function Sidebar(props: SidebarProps) {
           onFocusPermission={() => { props.onNavigate?.(); props.onFocusComposer(); }}
         />
 
+        <View class="flex-col gap-[10px]" style={dimStyle(store.spotlight(), "panel")}>
         <If when={store.conversations().length > 1}>
           <BranchSearch
             query={query}
@@ -282,10 +284,11 @@ export function Sidebar(props: SidebarProps) {
             </Each>
           </View>
         </If>
+        </View>
       </Scroll>
 
       <If when={store.stash().length > 0}>
-        <View testID="parked-section" class="border-t border-rule-soft pt-[5px]" style={transitionStyle("border-color", "normal")}>
+        <View testID="parked-section" class="border-t border-rule-soft pt-[5px]" style={{ ...dimStyle(store.spotlight(), "secondary"), ...transitionStyle("border-color", "normal") }}>
           <Accordion
             value={parkedOpen() ? ["parked"] : []}
             onChange={({ value }) => {
@@ -333,7 +336,7 @@ export function Sidebar(props: SidebarProps) {
         </View>
       </If>
 
-      <View class="border-t border-rule-soft pt-[8px] flex-row items-center gap-[2px]">
+      <View class="border-t border-rule-soft pt-[8px] flex-row items-center gap-[2px]" style={dimStyle(store.spotlight(), "panel")}>
         <View
           {...sharedBoundsProps("settings-page")}
           class="flex-1 min-w-0"

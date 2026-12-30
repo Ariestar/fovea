@@ -206,6 +206,8 @@ export class FoveaStore {
   readonly draftPermissionMode = signal<PermissionMode | null>(null);
   /** Active tab of the right panel (Context / Files / Git / Terminal). */
   readonly rightTab = signal<"files" | "git" | "terminal" | "preview">("files");
+  /** Global attention spotlight; peripheral surfaces dim while active. */
+  readonly spotlight = signal(false);
   private readonly capabilities: CapabilityRuntime;
   /** Agent-reported model selectors learned from live ACP sessions. */
   get agentModelConfigs() {

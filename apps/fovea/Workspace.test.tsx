@@ -32,7 +32,7 @@ test("Worktree overview lists real branches and selects one", async () => {
   await app.waitUntil(() => joined(app).includes("深色模式的想法"));
 });
 
-test("Spotlight reverses both panels mid-exit without replaying their entrance", async () => {
+test("Spotlight dims both panels without remounting or replaying their entrance", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", clock: {} });
   await connect(app);
   const clock = app.clock;
@@ -55,9 +55,11 @@ test("Spotlight reverses both panels mid-exit without replaying their entrance",
   expect(app.shows("id:workspace-entry-README.md")).toBe(true);
   expect(app.viewStyle("id:sidebar-panel")?.opacity).toBe(1);
   expect(app.viewStyle("id:right-panel")?.opacity).toBe(1);
+  expect(app.viewStyle("id:sidebar-search")?.opacity).toBe(1);
+  expect(app.viewStyle("id:right-panel-dim")?.opacity).toBe(1);
 });
 
-test("Spotlight hides side panels, restores them, and does not steal typing", async () => {
+test("Spotlight dims peripheral panels and restores them without stealing typing", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
   await app.waitFor("id:sidebar-panel");
@@ -65,14 +67,20 @@ test("Spotlight hides side panels, restores them, and does not steal typing", as
   await app.waitFor("id:right-panel");
 
   await app.press("id:toggle-spotlight");
-  await app.waitFor("id:sidebar-panel", { state: "gone" });
-  await app.waitFor("id:right-panel", { state: "gone" });
+  await app.wait(250);
+  expect(app.shows("id:sidebar-panel")).toBe(true);
+  expect(app.shows("id:right-panel")).toBe(true);
+  expect(app.viewStyle("id:sidebar-search")?.opacity).toBeCloseTo(0.38, 5);
+  expect(app.viewStyle("id:right-panel-dim")?.opacity).toBeCloseTo(0.32, 5);
   expect(app.shows("id:composer")).toBe(true);
 
   // F toggles Spotlight outside inputs and restores both panels.
   await app.keyboard.press("f");
-  await app.waitFor("id:sidebar-panel");
-  await app.waitFor("id:right-panel");
+  await app.wait(250);
+  expect(app.shows("id:sidebar-panel")).toBe(true);
+  expect(app.shows("id:right-panel")).toBe(true);
+  expect(app.viewStyle("id:sidebar-search")?.opacity).toBe(1);
+  expect(app.viewStyle("id:right-panel-dim")?.opacity).toBe(1);
 
   await app.type("id:composer", "focus");
   expect(app.value("id:composer")).toBe("focus");
@@ -80,6 +88,18 @@ test("Spotlight hides side panels, restores them, and does not steal typing", as
   expect(app.shows("id:right-panel")).toBe(true);
 
   await app.keyboard.press("escape");
+});
+
+test("Spotlight dims non-focal worktree branches", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitFor("id:sidebar-panel");
+  await app.press("id:toggle-spotlight");
+  await app.press("id:open-worktree");
+  await app.waitFor("id:worktree-overlay");
+  await app.wait(250);
+  expect(app.viewStyle("id:worktree-row-line_attention")?.opacity).toBe(1);
+  expect(app.viewStyle("id:worktree-row-line_dark")?.opacity).toBeCloseTo(0.2, 5);
 });
 
 test("closing directive details clears the source marker without changing the draft", async () => {

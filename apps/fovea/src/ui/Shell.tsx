@@ -11,7 +11,7 @@ import type { BranchSeed } from "./dialogs";
 import { Conversation } from "./Conversation";
 import { MergeDialog } from "./Merge";
 import type { MergeSeed } from "./Merge";
-import { createPresence, layoutReflow, pageMorphKey, transitionStyle } from "./motion";
+import { createPresence, dimStyle, layoutReflow, pageMorphKey, transitionStyle } from "./motion";
 import { RightPanel } from "./RightPanel";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
@@ -40,7 +40,7 @@ export function Shell(props: { store: FoveaStore }) {
   const worktreeOpen = signal(false);
   const settingsOpen = signal(false);
   const settingsSection = signal<SettingsSection>("appearance");
-  const spotlight = signal(false);
+  const spotlight = store.spotlight;
   const composerFocus = signal(0);
   const instructionId = signal<string | null>(null);
   const returnNoteOpen = signal(false);
@@ -188,7 +188,7 @@ export function Shell(props: { store: FoveaStore }) {
   let center: ViewRef | null = null;
   const reflowCenter = () => center?.animateLayout(layoutReflow("fast"));
   const desktop = () => !compact();
-  const desktopSidebar = createPresence(() => !sidebarHidden() && !spotlight(), {
+  const desktopSidebar = createPresence(() => !sidebarHidden(), {
     enabled: desktop,
     onReflow: reflowCenter,
     enter: "fromLeft",
@@ -196,7 +196,7 @@ export function Shell(props: { store: FoveaStore }) {
     enterSpeed: "fast",
     exitSpeed: "instant",
   });
-  const desktopRight = createPresence(() => rightOpen() && !spotlight(), {
+  const desktopRight = createPresence(() => rightOpen(), {
     enabled: desktop,
     onReflow: reflowCenter,
     enter: "fromRight",
@@ -208,16 +208,10 @@ export function Shell(props: { store: FoveaStore }) {
   let drag: { x: number; y: number } | null = null;
   const toggleSidebar = () => {
     if (compact()) mobileNav.set(!mobileNav());
-    else if (spotlight()) spotlight.set(false);
     else sidebarHidden.set(!sidebarHidden());
   };
 
   const toggleRight = () => {
-    if (spotlight()) {
-      spotlight.set(false);
-      rightOpen.set(true);
-      return;
-    }
     rightOpen.set(!rightOpen());
   };
 
@@ -433,7 +427,7 @@ export function Shell(props: { store: FoveaStore }) {
         <Topbar
           store={store}
           compact={compact()}
-          sidebarVisible={!sidebarHidden() && !spotlight()}
+          sidebarVisible={!sidebarHidden()}
           settingsOpen={settingsOpen()}
           onCloseSettings={() => settingsOpen.set(false)}
           rightOpen={rightOpen()}
@@ -564,7 +558,13 @@ export function Shell(props: { store: FoveaStore }) {
                           ...transitionStyle("border-color", "normal"),
                         }}
                       >
-                        <RightPanel store={store} open={rightOpen() && !spotlight()} onClose={() => rightOpen.set(false)} />
+                        <View
+                          testID="right-panel-dim"
+                          class="w-full h-full"
+                          style={dimStyle(spotlight(), "quiet")}
+                        >
+                          <RightPanel store={store} open={rightOpen()} onClose={() => rightOpen.set(false)} />
+                        </View>
                       </View>
                     </ResizablePanel>
                   </If>

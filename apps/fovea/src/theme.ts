@@ -5,6 +5,14 @@ export const sidebarWidth = 236;
 export const rightWidth = 340;
 export const contentMax = 800;
 
+/** One dim vocabulary for peripheral surfaces under attention spotlight. */
+export const dimLevels = {
+  panel: 0.38,
+  secondary: 0.45,
+  quiet: 0.32,
+  ghost: 0.2,
+} as const;
+
 export const chatWidths = { comfortable: 800, wide: 1040, full: 1400 } as const;
 export type ChatWidth = keyof typeof chatWidths;
 export const chatWidthOptions = [

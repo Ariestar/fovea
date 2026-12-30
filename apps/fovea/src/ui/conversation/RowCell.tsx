@@ -14,7 +14,7 @@ import type {
   RunNote,
 } from "../../model";
 import type { FoveaStore } from "../../store";
-import { chatWidthMax } from "../../theme";
+import { chatWidthMax, dimLevels } from "../../theme";
 import { t } from "nsh/i18n";
 
 /**
@@ -25,6 +25,7 @@ export function RowCell(props: {
   store: FoveaStore;
   row: () => Row;
   armedMessageId: () => string | null;
+  spotDim: (row: Row) => boolean;
   expandedTools: () => Record<string, boolean>;
   onToggleTool: (callId: string) => void;
   onMessageContextMenu: (messageId: string, event: ContextMenuEvent) => void;
@@ -46,7 +47,11 @@ export function RowCell(props: {
       testID={kind() === "message" ? `message-${message().message.id}` : undefined}
       focusable={kind() === "message"}
       class={`w-full self-center rounded-(--radius-control) ${armed() ? "bg-surface" : ""}`}
-      style={{ maxWidth: chatWidthMax(props.store.chatWidth()), ...transitionStyle("background-color", "fast") }}
+      style={{
+        maxWidth: chatWidthMax(props.store.chatWidth()),
+        opacity: props.spotDim(props.row()) ? dimLevels.quiet : props.row().dim ? 0.5 : 1,
+        ...transitionStyle("background-color, opacity", "normal"),
+      }}
       onContextMenu={(event) => {
         if (kind() !== "message") return;
         props.onMessageContextMenu(message().message.id, event);
@@ -65,7 +70,7 @@ export function RowCell(props: {
         }
       }}
     >
-      <View class="flex-row items-stretch" style={{ opacity: props.row().dim ? 0.5 : 1 }}>
+      <View class="flex-row items-stretch">
         <Topology row={props.row} />
         <View class="flex-1 min-w-0">
           <If when={kind() === "divider"}>

@@ -76,26 +76,40 @@ test("keeps the message being read at the same viewport y when the transcript re
   if (!list || !anchor || !above) throw new Error("expected visible rows");
   expect(anchor.y).toBeLessThan(list.y);
   expect(anchor.y + anchor.height).toBeGreaterThan(list.y);
-  await app.press("id:toggle-spotlight");
+  await app.press("id:toggle-sidebar");
   await app.wait(350);
-  const moved = app.layout(longId);
-  const listAfter = app.layout("id:transcript");
-  expect(listAfter?.width).toBe(900);
-  // Widening the column reflowed the row and the rows above the anchor.
-  expect((moved?.height ?? anchor.height) < anchor.height).toBe(true);
-  // The message crossing the viewport start stayed at the same vertical position.
-  expect(Math.abs((moved?.y ?? 9999) - anchor.y)).toBeLessThanOrEqual(2);
+  const widened = app.layout(longId);
+  const listWidened = app.layout("id:transcript");
+  // Hiding the sidebar widens the column; the right inspector stays open.
+  expect((listWidened?.width ?? 0) > 500).toBe(true);
+  expect((widened?.height ?? anchor.height) < anchor.height).toBe(true);
+  expect(Math.abs((widened?.y ?? 9999) - anchor.y)).toBeLessThanOrEqual(2);
 
-  // Restoring both side panels narrows the column again; the anchor holds too.
-  await app.press("id:toggle-right");
-  await app.waitFor("id:right-panel");
+  // Restoring the sidebar narrows the column again; the anchor holds too.
+  await app.press("id:toggle-sidebar");
   await app.wait(350);
   const narrowed = app.layout(longId);
   const listNarrowed = app.layout("id:transcript");
   // Two 1px resizable handles sit between the fixed sidebar, center column and right inspector.
   expect(Math.abs((listNarrowed?.width ?? 0) - 322)).toBeLessThan(1);
-  expect((narrowed?.height ?? 0) > (moved?.height ?? 0)).toBe(true);
+  expect((narrowed?.height ?? 0) > (widened?.height ?? 0)).toBe(true);
   expect(Math.abs((narrowed?.y ?? 9999) - anchor.y)).toBeLessThanOrEqual(2);
+});
+
+test("Spotlight dims older transcript rows and keeps the current exchange bright", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitFor("id:message-msg_a1");
+  await app.type("id:composer", "继续");
+  await app.submit("id:composer");
+  await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
+  await app.press("id:toggle-spotlight");
+  await app.wait(250);
+  expect(app.viewStyle("id:message-msg_a1")?.opacity).toBeCloseTo(0.32, 5);
+  expect(app.viewStyle("id:message-msg_a2")?.opacity).toBeCloseTo(0.32, 5);
+  const latestUser = messageIds(app).filter((id) => id !== "message-msg_a1" && id !== "message-msg_a2").at(-1);
+  if (!latestUser) throw new Error("missing new message");
+  expect(app.viewStyle(latestUser)?.opacity).toBe(1);
 });
 
 test("a reader at the live edge stays at the last reply when the column narrows", async () => {

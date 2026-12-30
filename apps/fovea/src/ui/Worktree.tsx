@@ -2,7 +2,9 @@ import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { PageDialog } from "./PageDialog";
 import { Badge, Dot, Glyph, Press } from "./atoms";
-import { transitionStyle } from "./motion";
+import { dimStyle, transitionStyle } from "./motion";
+import { dimLevels } from "../theme";
+import type { Conversation } from "../model";
 import type { FoveaStore } from "../store";
 
 /**
@@ -22,6 +24,12 @@ export function Worktree(props: {
   const needs = () => store.attention()?.needsHuman.length ?? 0;
   const parked = () => store.stash().length;
   const activeId = () => store.conversationId();
+  const focal = (conversation: Conversation) =>
+    activeId() === conversation.id ||
+    store.unseenCount(conversation) > 0 ||
+    store
+      .notesFor(conversation.id)
+      .some((note) => note.kind === "error" || note.kind === "disconnected");
 
   const stats = () => [
     { id: "branches", label: t("worktree.branches"), value: rows().length, tone: "text-ink" },
@@ -46,7 +54,7 @@ export function Worktree(props: {
       }
       class="max-w-[800px]"
     >
-      <View class="flex-row flex-wrap items-center gap-[16px] pb-[16px] border-b border-rule-soft">
+      <View class="flex-row flex-wrap items-center gap-[16px] pb-[16px] border-b border-rule-soft" style={dimStyle(store.spotlight(), "panel")}>
         <Each of={stats()} key={(item) => item.id}>
           {(item) => (
             <View
@@ -96,7 +104,11 @@ export function Worktree(props: {
                     class={`w-full min-h-[48px] px-[10px] py-[8px] justify-start gap-[9px] rounded-(--radius-control) border ${
                       active() ? "border-rule bg-surface" : "border-transparent hover:bg-hover/40"
                     }`}
-                    style={transitionStyle("background-color, border-color", "fast")}
+                    style={{
+                      ...transitionStyle("background-color, border-color, opacity", "fast"),
+                      opacity:
+                        store.spotlight() && !focal(conversation()) ? dimLevels.ghost : 1,
+                    }}
                   >
                     <View
                       class="flex-row items-center flex-1 min-w-0"

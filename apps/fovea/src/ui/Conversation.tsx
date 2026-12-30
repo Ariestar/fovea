@@ -50,6 +50,22 @@ export function Conversation(props: ConversationProps) {
   const armedMessageId = signal<string | null>(null);
   const expandedTools = signal<Record<string, boolean>>({});
   const rows = conversationRows(store);
+  // Spotlight keeps the current exchange bright and dims older history.
+  const spotDim = (row: { key: string }) => {
+    if (!store.spotlight()) return false;
+    const all = rows();
+    let lastUser = -1;
+    for (let index = all.length - 1; index >= 0; index--) {
+      const item = all.at(index);
+      if (item.kind === "message" && item.message.role === "user") {
+        lastUser = index;
+        break;
+      }
+    }
+    if (lastUser < 0) return false;
+    const index = all.findIndex((item) => item.key === row.key);
+    return index >= 0 && index < lastUser;
+  };
   let readingAnchor: { rowKey: string; offset: number } | null = null;
   let listWidth: number | null = null;
   let windowWidth = windowSize().width;
@@ -391,6 +407,7 @@ export function Conversation(props: ConversationProps) {
                 store={store}
                 row={row}
                 armedMessageId={armedMessageId}
+                spotDim={spotDim}
                 expandedTools={expandedTools}
                 onToggleTool={toggleTool}
                 onMessageContextMenu={beginRightPress}
