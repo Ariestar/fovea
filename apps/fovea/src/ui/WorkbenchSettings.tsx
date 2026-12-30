@@ -1,11 +1,12 @@
-import { Scroll, signal, Text, View } from "nsh";
-import { Input, Tab, Tabs } from "nsh/base";
-import { Badge, Glyph, Press } from "./atoms";
-import { fieldClass, Labeled } from "./dialogParts";
+import { effect, signal, Text, View } from "nsh";
+import { Badge, Glyph, IconButton, Press } from "./atoms";
+import { areaClass, fieldClass, Labeled } from "./dialogParts";
 import type { PermissionMode } from "../transport";
 import type { AgentInfo } from "../model";
-import type { AgentModelConfig, AgentProbe, DetectedAgent, FoveaStore } from "../store";
+import type { AgentIntegrations, AgentModelConfig, AgentProbe, DetectedAgent, FoveaStore } from "../store";
 import { t } from "nsh/i18n";
+import { agentCapabilityLedger, capabilityStatusLabel } from "./agentCapabilityLedger";
+import { Input, Tabs, TabsList, TabsTrigger, Textarea } from "nsh-ui";
 
 type Section = "projects" | "agents";
 
@@ -17,7 +18,9 @@ function AgentRow(props: {
   probing: () => boolean;
   modelConfig: () => AgentModelConfig | null;
   commands: () => { name: string; description: string }[];
+  integrations: () => AgentIntegrations | null;
   modes: () => { id: string; name: string }[];
+  online: boolean;
   onEdit: () => void;
   onTui: () => void;
   onProbe: () => void;
@@ -33,17 +36,18 @@ function AgentRow(props: {
   return (
     <View
       testID={`agent-row-${props.agent().id}`}
-      class={`flex-col gap-[4px] px-[8px] py-[6px] rounded-(--radius-control) border ${
-        props.active() ? "border-ring bg-surface" : "border-transparent"
+      class={`flex-col gap-[6px] px-[8px] py-[10px] rounded-(--radius-control) border ${
+        props.active() ? "border-rule bg-surface" : "border-transparent"
       }`}
     >
-      <View class="flex-row items-center gap-[8px]">
+      <View class="flex-row items-center flex-wrap gap-[6px]">
         <Press
           onPress={props.onEdit}
-          label={`编辑 Agent ${props.agent().name}`}
-          class="flex-1 min-w-0 justify-start gap-[8px]"
+          label={`${t("common.edit")} · ${props.agent().name}`}
+          class="flex-1 min-w-[204px] justify-start gap-[8px]"
         >
-          <View class="flex-col flex-1 min-w-0 gap-[1px]">
+          <Glyph mark="agent" />
+          <View class="flex-col flex-1 min-w-0 gap-[4px]">
             <Text class="text-(--size-label) font-medium text-ink" style={{ numberOfLines: 1 }}>
               {props.agent().name}
             </Text>
@@ -54,17 +58,10 @@ function AgentRow(props: {
           {props.agent().permissionMode === "full_access" ? (
             <Badge text={t("workbench.permissionFull")} tone="danger" />
           ) : (
-            <Badge text="Ask" />
+            <Badge text={t("composer.ask")} />
           )}
         </Press>
-        <Press
-          testID={`agent-tui-${props.agent().id}`}
-          onPress={props.onTui}
-          label={t("workbench.openTui")}
-          class="h-[26px] px-[7px]"
-        >
-          <Text class="text-(--size-caption) text-muted-foreground">TUI</Text>
-        </Press>
+        <IconButton mark=">_" disabled={!props.agent().interactive} testID={`agent-tui-${props.agent().id}`} onPress={props.onTui} label={t("workbench.openTui")} />
         <Press
           testID={`agent-probe-${props.agent().id}`}
           onPress={props.onProbe}
@@ -76,14 +73,8 @@ function AgentRow(props: {
             {props.probing() ? t("workbench.probing") : t("workbench.probe")}
           </Text>
         </Press>
-        <Press
-          testID={`agent-delete-${props.agent().id}`}
-          onPress={props.onDelete}
-          label={t("workbench.deleteAgent", { name: props.agent().name })}
-          class="h-[26px] px-[7px]"
-        >
-          <Text class="text-(--size-caption) text-danger">{t("common.delete")}</Text>
-        </Press>
+        <IconButton mark="trash" testID={`agent-delete-${props.agent().id}`} onPress={props.onDelete}
+          label={t("workbench.deleteAgent", { name: props.agent().name })} />
       </View>
       <If when={props.probe()}>
         <View class="flex-row items-center gap-[6px]">
@@ -127,6 +118,35 @@ function AgentRow(props: {
           {props.modes().map((mode) => mode.name).join(" · ")}
         </Text>
       </If>
+      <View testID={`agent-ledger-${props.agent().id}`} class="flex-col gap-[2px]">
+        <Text class="text-(--size-caption) font-medium text-subtle">{t("workbench.ledger.acp")} · {t("workbench.ledger.models")} · {t("workbench.ledger.tui")}</Text>
+        <Each
+          of={agentCapabilityLedger({
+            agent: props.agent(),
+            probe: props.probe(),
+            config: props.modelConfig(),
+            commands: props.commands(),
+            integrations: props.integrations(),
+            online: props.online,
+          })}
+          key={(entry) => entry.id}
+        >
+          {(entry) => (
+            <Text
+              testID={`agent-ledger-${props.agent().id}-${entry().id}`}
+              class={`text-(--size-caption) leading-[1.5] ${
+                entry().status === "observed" || entry().status === "declared" || entry().status === "available"
+                  ? "text-muted-foreground"
+                  : entry().status === "unsupported"
+                    ? "text-warn"
+                    : "text-subtle"
+              }`}
+            >
+              {entry().label}: {capabilityStatusLabel(entry().status)} · {entry().detail}
+            </Text>
+          )}
+        </Each>
+      </View>
       <If when={props.commands().length > 0}>
         <Text
           testID={`agent-commands-${props.agent().id}`}
@@ -150,6 +170,13 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
   if (store.connection() === "online" && store.detectedAgents().length === 0) {
     void store.discoverAgents();
   }
+  effect(() => {
+    if (store.connection() !== "online") return;
+    const loaded = store.agentIntegrations();
+    for (const agent of store.agents()) {
+      if (!(agent.id in loaded)) void store.loadAgentIntegrations(agent.id);
+    }
+  });
 
   const editingId = signal<string | null>(null);
   const agentName = signal("");
@@ -225,31 +252,17 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
   const projectNameOf = (projectId?: string | null) =>
     store.projects().find((project) => project.id === projectId)?.name ?? t("workbench.noProject");
 
-  const tabClass = "h-[30px] px-[12px] items-center justify-center rounded-(--radius-control)";
   return (
     <View class="flex-col gap-[20px]">
-      <Tabs
-        class="flex-row gap-[2px] self-start p-[2px] rounded-(--radius-inner) bg-surface"
-        orientation="horizontal"
-        indicatorClass="inset-y-0 rounded-(--radius-control) bg-card border border-rule-soft"
-        accessibilityLabel={t("settings.nav.workspace")}
-      >
-        <Tab
-          testID="workbench-tab-projects"
-          selected={section() === "projects"}
-          onPress={() => section.set("projects")}
-          class={tabClass}
-        >
-          <Text class="text-(--size-label) text-ink">Projects · {store.projects().length}</Text>
-        </Tab>
-        <Tab
-          testID="workbench-tab-agents"
-          selected={section() === "agents"}
-          onPress={() => section.set("agents")}
-          class={tabClass}
-        >
-          <Text class="text-(--size-label) text-ink">Agents · {store.agents().length}</Text>
-        </Tab>
+      <Tabs value={section()} onChange={({ value }) => section.set(value as "projects" | "agents")}>
+        <TabsList accessibilityLabel={t("settings.nav.workspace")} class="self-start">
+          <TabsTrigger value="projects" testID="workbench-tab-projects">
+            {`${t("workbench.projectSection")} · ${store.projects().length}`}
+          </TabsTrigger>
+          <TabsTrigger value="agents" testID="workbench-tab-agents">
+            {`${t("workbench.agentSection")} · ${store.agents().length}`}
+          </TabsTrigger>
+        </TabsList>
       </Tabs>
 
       <If when={store.notice()}>
@@ -259,7 +272,7 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
       </If>
 
       <If when={section() === "projects"}>
-        <Scroll class="max-h-[380px]" contentClass="flex-col gap-[8px]">
+        <View class="flex-col gap-[20px]">
           <View class="flex-col gap-[2px]">
             <Each of={store.projects()} key={(project) => project.id}>
               {(project) => (
@@ -323,8 +336,8 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
             </If>
           </View>
 
-          <View class="border-t border-rule-soft pt-[8px] flex-col gap-[7px]">
-            <Text class="text-(--size-caption) font-mono text-subtle">{t("workbench.addProject")}</Text>
+          <View class="border-t border-rule-soft pt-[16px] flex-col gap-[14px]">
+            <Text class="text-(--size-body) font-semibold text-ink">{t("workbench.addProject")}</Text>
             <Labeled label={t("workbench.name")}>
               <Input
                 testID="project-name-input"
@@ -356,11 +369,11 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
               <Text class="text-(--size-label) text-background font-medium">{t("workbench.addProject")}</Text>
             </Press>
           </View>
-        </Scroll>
+        </View>
       </If>
 
       <If when={section() === "agents"}>
-        <Scroll class="max-h-[430px]" contentClass="flex-col gap-[8px]">
+        <View class="flex-col gap-[20px]">
           <View class="flex-col gap-[2px]">
             <Each of={store.agents()} key={(agent) => agent.id}>
               {(agent) => (
@@ -372,7 +385,9 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
                   probing={() => probingId() === agent().id}
                   modelConfig={() => store.agentModelConfig(agent().id)}
                   commands={() => store.commandsForAgent(agent().id)}
+                  integrations={() => store.agentIntegrations()[agent().id] ?? null}
                   modes={() => store.agentModesForAgent(agent().id)}
+                  online={store.connection() === "online"}
                   onEdit={() => editAgent(agent())}
                   onTui={() => {
                     store.selectAgent(agent().id);
@@ -397,10 +412,10 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
 
           <View
             testID="detected-agents"
-            class="flex-col gap-[7px] rounded-(--radius-control) border border-rule-soft bg-background p-[9px]"
+            class="flex-col gap-[10px] border-t border-rule-soft pt-[16px]"
           >
             <View class="flex-row items-center gap-[6px]">
-              <Text class="flex-1 text-(--size-caption) font-medium text-subtle">{t("workbench.detected")}</Text>
+              <Text class="flex-1 text-(--size-body) font-semibold text-ink">{t("workbench.detected")}</Text>
               <Press
                 testID="detected-agents-refresh"
                 label={t("workbench.redetect")}
@@ -443,7 +458,7 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
                     else={
                       <Press
                         testID={`detected-agent-add-${item().id}`}
-                        label={`添加检测到的 Agent ${item().name}`}
+                        label={`${t("common.add")} · ${item().name}`}
                         onPress={() => void addDetected(item())}
                         class="h-[26px] px-[9px] rounded-(--radius-control) bg-ink"
                       >
@@ -458,9 +473,9 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
             </Each>
           </View>
 
-          <View class="border-t border-rule-soft pt-[8px] flex-col gap-[7px]">
+          <View class="border-t border-rule-soft pt-[16px] flex-col gap-[14px]">
             <View class="flex-row items-center">
-              <Text class="flex-1 text-(--size-caption) font-mono text-subtle">
+              <Text class="flex-1 text-(--size-body) font-semibold text-ink">
                 {editingId() ? t("workbench.editingAgent", { id: editingId() ?? "" }) : t("workbench.newAgent")}
               </Text>
               <If when={editingId()}>
@@ -496,16 +511,14 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
               />
             </Labeled>
             <Labeled label={t("workbench.args")}>
-              <Input
+              <Textarea
                 testID="agent-args-input"
                 accessibilityLabel={t("workbench.args")}
                 value={agentArgs()}
                 onChange={(event) => agentArgs.set(event.value)}
                 placeholder={"--acp"}
-                multiline
                 submitBehavior="newline"
-                class="w-full min-h-[54px] max-h-[96px] px-[9px] py-[7px] rounded-(--radius-control) border border-rule-soft bg-background text-(--size-label) text-ink"
-                scrollbar={false}
+                class={`${areaClass} min-h-[64px] max-h-[112px]`}
               />
             </Labeled>
             <Labeled label={t("workbench.model")}>
@@ -549,23 +562,13 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
               </View>
             </Labeled>
             <Labeled label={t("workbench.permission")}>
-              <Tabs class="flex-row gap-[4px]" accessibilityLabel={t("workbench.permission")}>
-                <Tab
-                  testID="agent-mode-ask"
-                  selected={agentMode() === "ask"}
-                  onPress={() => agentMode.set("ask")}
-                  class="h-[28px] px-[10px] items-center justify-center rounded-(--radius-control) border border-rule-soft selected:border-ring selected:bg-surface"
-                >
-                  <Text class="text-(--size-label) text-ink">{t("workbench.permissionAsk")}</Text>
-                </Tab>
-                <Tab
-                  testID="agent-mode-full_access"
-                  selected={agentMode() === "full_access"}
-                  onPress={() => agentMode.set("full_access")}
-                  class="h-[28px] px-[10px] items-center justify-center rounded-(--radius-control) border border-rule-soft selected:border-danger selected:bg-danger-bg"
-                >
-                  <Text class="text-(--size-label) text-danger">{t("workbench.permissionFull")}</Text>
-                </Tab>
+              <Tabs value={agentMode()} onChange={({ value }) => agentMode.set(value as "ask" | "full_access")}>
+                <TabsList role="radiogroup" variant="outline" size="sm" accessibilityLabel={t("workbench.permission")}>
+                  <TabsTrigger value="ask" testID="agent-mode-ask">{t("workbench.permissionAsk")}</TabsTrigger>
+                  <TabsTrigger value="full_access" testID="agent-mode-full_access" class="text-danger">
+                    {t("workbench.permissionFull")}
+                  </TabsTrigger>
+                </TabsList>
               </Tabs>
             </Labeled>
             <Press
@@ -579,7 +582,7 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
               </Text>
             </Press>
           </View>
-        </Scroll>
+        </View>
       </If>
 
     </View>

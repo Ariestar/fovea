@@ -1,6 +1,11 @@
+use crate::adapters::{discover_agents_in, interactive_program};
 use anyhow::{Context, Result, bail, ensure};
-use fovea_store::{AgentProfile, Line, MergeRecord, MessageRole, RunRecord, Store};
+use fovea_store::{
+    AgentProfile, ConversationScope, Line, MergeRecord, MessageRole, RunRecord, Store,
+};
 use serde_json::{Value, json};
+
+use crate::history;
 
 fn field<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
     params[key]
@@ -61,42 +66,48 @@ fn agent_json(store: &Store, home: &str, agent: &AgentProfile) -> Result<Value> 
         "permissionMode": agent.permission_mode,
         "projectId": agent.project_id,
         "executable": agent.executable,
+        "interactive": interactive_program(&agent.executable).is_some(),
         "args": agent.args,
         "workspace": workspace,
         "createdAt": agent.created_at,
     }))
 }
 
-fn line_json(store: &Store, home: &str, line: &Line) -> Result<Value> {
+fn line_json_with_scope(line: &Line, scope: Option<&ConversationScope>) -> Result<Value> {
     let mut value = serde_json::to_value(line)?;
-    let scope = store.get_scope(home, &line.id)?;
     if let Some(object) = value.as_object_mut() {
         object.insert(
             "projectId".into(),
-            json!(scope.as_ref().and_then(|s| s.project_id.clone())),
+            json!(scope.and_then(|s| s.project_id.clone())),
         );
         object.insert(
             "worktreePath".into(),
-            json!(scope.as_ref().and_then(|s| s.worktree_path.clone())),
+            json!(scope.and_then(|s| s.worktree_path.clone())),
         );
         object.insert(
             "worktreeBranch".into(),
-            json!(scope.as_ref().and_then(|s| s.worktree_branch.clone())),
+            json!(scope.and_then(|s| s.worktree_branch.clone())),
         );
         object.insert(
             "agentId".into(),
-            json!(scope.as_ref().and_then(|s| s.agent_id.clone())),
+            json!(scope.and_then(|s| s.agent_id.clone())),
         );
-        object.insert(
-            "model".into(),
-            json!(scope.as_ref().and_then(|s| s.model.clone())),
-        );
+        object.insert("model".into(), json!(scope.and_then(|s| s.model.clone())));
         object.insert(
             "permissionMode".into(),
-            json!(scope.as_ref().and_then(|s| s.permission_mode.clone())),
+            json!(scope.and_then(|s| s.permission_mode.clone())),
+        );
+        object.insert(
+            "workspaceGeneration".into(),
+            json!(scope.map_or(0, |s| s.workspace_generation)),
         );
     }
     Ok(value)
+}
+
+fn line_json(store: &Store, home: &str, line: &Line) -> Result<Value> {
+    let scope = store.get_scope(home, &line.id)?;
+    line_json_with_scope(line, scope.as_ref())
 }
 
 fn run_json(run: &RunRecord) -> Result<Value> {
@@ -118,6 +129,82 @@ fn run_json(run: &RunRecord) -> Result<Value> {
         },
         "createdAt": run.created_at,
         "updatedAt": run.updated_at,
+    }))
+}
+
+fn push_page_item(kept: &mut Vec<Value>, used: &mut usize, item: Value) -> Result<bool> {
+    let size = history::json_bytes(&item)?;
+    if !kept.is_empty()
+        && used.saturating_add(size).saturating_add(1) > history::PAGE_ITEM_BUDGET_BYTES
+    {
+        return Ok(false);
+    }
+    *used = used.saturating_add(size).saturating_add(1);
+    kept.push(item);
+    Ok(true)
+}
+
+fn page_value(newest_first: Vec<Value>, fetched_len: usize, start: usize) -> Value {
+    let mut items = newest_first;
+    items.reverse();
+    let dropped = fetched_len.saturating_sub(items.len());
+    let first = start.saturating_add(dropped);
+    let has_more = first > 0;
+    json!({
+        "items": items,
+        "before": has_more.then(|| history::encode_cursor(first)),
+        "hasMore": has_more,
+    })
+}
+
+fn message_page_item(message: &fovea_store::Message) -> Result<Value> {
+    let full = json!({"id":message.id,"role":message.role.as_str(),"text":message.content});
+    if history::json_bytes(&full)? <= history::MAX_INLINE_ITEM_BYTES {
+        return Ok(full);
+    }
+    let total_chars = message.content.chars().count();
+    Ok(json!({
+        "id": message.id,
+        "role": message.role.as_str(),
+        "text": "",
+        "truncated": true,
+        "contentRef": {
+            "kind": "message",
+            "messageId": message.id,
+            "totalChars": total_chars,
+            "chunkChars": history::CONTENT_CHUNK_CHARS,
+        },
+    }))
+}
+
+fn run_page_item(run: &RunRecord) -> Result<Value> {
+    let full = run_json(run)?;
+    if history::json_bytes(&full)? <= history::MAX_INLINE_ITEM_BYTES {
+        return Ok(full);
+    }
+    let total_chars = history::json_chars(&full)?;
+    Ok(json!({
+        "id": run.id,
+        "conversationId": run.line_id,
+        "userMessageId": run.user_message_id,
+        "assistantMessageId": run.assistant_message_id,
+        "agentId": run.agent_id,
+        "model": run.model,
+        "permissionMode": run.permission_mode,
+        "status": run.status.as_str(),
+        "error": run.error.as_deref().filter(|error| error.chars().count() <= 2048),
+        "text": "",
+        "tools": [],
+        "plan": null,
+        "createdAt": run.created_at,
+        "updatedAt": run.updated_at,
+        "truncated": true,
+        "contentRef": {
+            "kind": "run",
+            "runId": run.id,
+            "totalChars": total_chars,
+            "chunkChars": history::CONTENT_CHUNK_CHARS,
+        },
     }))
 }
 
@@ -143,95 +230,6 @@ fn search_snippet(content: &str, query: &str, max_chars: usize) -> String {
     snippet
 }
 
-fn discover_agents_in(path: &std::ffi::OsStr) -> Vec<Value> {
-    struct Preset {
-        id: &'static str,
-        name: &'static str,
-        binaries: &'static [&'static str],
-        args: &'static [&'static str],
-    }
-    const PRESETS: &[Preset] = &[
-        Preset {
-            id: "claude-code",
-            name: "Claude Code",
-            binaries: &[
-                "claude-agent-acp.exe",
-                "claude-agent-acp",
-                "claude-code-acp.exe",
-                "claude-code-acp",
-            ],
-            args: &[],
-        },
-        Preset {
-            id: "codex",
-            name: "Codex",
-            binaries: &["codex-acp.exe", "codex-acp"],
-            args: &[],
-        },
-        Preset {
-            id: "opencode",
-            name: "OpenCode",
-            binaries: &["opencode.exe", "opencode"],
-            args: &["acp"],
-        },
-        Preset {
-            id: "gemini",
-            name: "Gemini CLI",
-            binaries: &["gemini.exe", "gemini"],
-            args: &["--experimental-acp"],
-        },
-        Preset {
-            id: "qwen",
-            name: "Qwen Code",
-            binaries: &["qwen.exe", "qwen", "qwen-code.exe", "qwen-code"],
-            args: &["--experimental-acp"],
-        },
-        Preset {
-            id: "copilot",
-            name: "GitHub Copilot",
-            binaries: &["copilot.exe", "copilot"],
-            args: &["--acp"],
-        },
-        Preset {
-            id: "cursor",
-            name: "Cursor Agent",
-            binaries: &["cursor-agent.exe", "cursor-agent"],
-            args: &["acp"],
-        },
-        Preset {
-            id: "goose",
-            name: "Goose",
-            binaries: &["goose.exe", "goose"],
-            args: &["acp"],
-        },
-    ];
-    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(path).collect();
-    let mut found = Vec::new();
-    for preset in PRESETS {
-        let mut executable: Option<std::path::PathBuf> = None;
-        for dir in &dirs {
-            for binary in preset.binaries {
-                let candidate = dir.join(binary);
-                if candidate.is_file() {
-                    executable = Some(candidate);
-                    break;
-                }
-            }
-            if executable.is_some() {
-                break;
-            }
-        }
-        if let Some(executable) = executable {
-            found.push(json!({
-                "id": preset.id,
-                "name": preset.name,
-                "executable": executable.to_string_lossy(),
-                "args": preset.args,
-            }));
-        }
-    }
-    found
-}
 pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
     ensure!(params.is_object(), "params must be an object");
     match method {
@@ -249,7 +247,240 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             let home = store.create_home(field(&params, "name")?)?;
             return Ok(json!({"id":home.id,"name":home.name,"isDefault":false}));
         }
+        "homes.export" => {
+            let home = field(&params, "homeId")?;
+            store.get_home(home)?;
+            let file = params
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            let out_path = if let Some(path) = file {
+                ensure!(
+                    std::path::Path::new(path).is_absolute(),
+                    "export path must be absolute"
+                );
+                std::path::PathBuf::from(path)
+            } else {
+                let dir = store.data_root().join("exports");
+                std::fs::create_dir_all(&dir)?;
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|value| value.as_millis())
+                    .unwrap_or(0);
+                dir.join(format!("fovea-{home}-{stamp}.fovea.json"))
+            };
+            let summary = store.export_home(home, &out_path)?;
+            return Ok(json!({
+                "path": summary.path.display().to_string(),
+                "lines": summary.lines,
+                "messages": summary.messages,
+                "merges": summary.merges,
+                "bytes": summary.bytes,
+            }));
+        }
         _ => {}
+    }
+    if method == "attention.deadline.put" {
+        let home = field(&params, "homeId")?.trim().to_owned();
+        let instruction = field(&params, "instructionId")?.trim().to_owned();
+        let deadline = params
+            .get("deadlineAt")
+            .and_then(Value::as_i64)
+            .context("deadlineAt must be an integer")?;
+        ensure!(
+            !home.is_empty() && !instruction.is_empty(),
+            "invalid attention deadline"
+        );
+        let path = store.data_root().join("attention_deadlines.json");
+        let mut map: serde_json::Map<String, Value> = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        map.insert(
+            format!("{home}:{instruction}"),
+            json!({"homeId":home,"instructionId":instruction,"deadlineAt":deadline}),
+        );
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&Value::Object(map))?)?;
+        std::fs::rename(&tmp, &path)?;
+        return Ok(Value::Null);
+    }
+    if method == "attention.deadline.list" {
+        let home = field(&params, "homeId")?.trim();
+        let path = store.data_root().join("attention_deadlines.json");
+        let map: serde_json::Map<String, Value> = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        return Ok(Value::Array(
+            map.into_values()
+                .filter(|v| v.get("homeId").and_then(Value::as_str) == Some(home))
+                .collect(),
+        ));
+    }
+    if method == "attention.lease.acquire"
+        || method == "attention.lease.release"
+        || method == "attention.lease.list"
+    {
+        let path = store.data_root().join("attention_leases.json");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let mut map: serde_json::Map<String, Value> = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        map.retain(|_, v| {
+            v.get("expiresAt")
+                .and_then(Value::as_i64)
+                .is_some_and(|exp| exp > now)
+        });
+        if method == "attention.lease.list" {
+            let home = field(&params, "homeId")?.trim();
+            return Ok(Value::Array(
+                map.into_values()
+                    .filter(|v| v.get("homeId").and_then(Value::as_str) == Some(home))
+                    .collect(),
+            ));
+        }
+        let home = field(&params, "homeId")?.trim().to_owned();
+        let instruction = field(&params, "instructionId")?.trim().to_owned();
+        let client = field(&params, "clientId")?.trim().to_owned();
+        ensure!(
+            !home.is_empty() && !instruction.is_empty() && !client.is_empty(),
+            "invalid attention lease"
+        );
+        let key = format!("{home}:{instruction}");
+        if method == "attention.lease.release" {
+            if let Some(value) = map.get(&key) {
+                ensure!(
+                    value.get("clientId").and_then(Value::as_str) == Some(client.as_str()),
+                    "lease belongs to another client"
+                );
+                map.remove(&key);
+                let tmp = path.with_extension("json.tmp");
+                std::fs::write(&tmp, serde_json::to_vec(&Value::Object(map))?)?;
+                std::fs::rename(&tmp, &path)?;
+            }
+            return Ok(Value::Null);
+        }
+        let ttl = params
+            .get("ttlMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(30_000)
+            .clamp(1_000, 300_000);
+        if let Some(existing) = map.get(&key)
+            && existing.get("clientId").and_then(Value::as_str) != Some(client.as_str())
+        {
+            bail!("attention item is leased by another client");
+        }
+        let lease = json!({"homeId":home,"instructionId":instruction,"clientId":client,"expiresAt":now + ttl});
+        map.insert(key, lease.clone());
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&Value::Object(map))?)?;
+        std::fs::rename(&tmp, &path)?;
+        return Ok(lease);
+    }
+    if method == "attention.receipt.put" {
+        let home = field(&params, "homeId")?.trim().to_owned();
+        let instruction = field(&params, "instructionId")?.trim().to_owned();
+        let action = field(&params, "action")?.trim().to_owned();
+        let version = params.get("version").and_then(Value::as_i64).unwrap_or(0);
+        ensure!(
+            !home.is_empty() && !instruction.is_empty() && !action.is_empty(),
+            "invalid attention receipt"
+        );
+        ensure!(
+            home.len() <= 200 && instruction.len() <= 200 && action.len() <= 120,
+            "attention receipt too long"
+        );
+        let path = store.data_root().join("attention_receipts.json");
+        let mut list: Vec<Value> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        if !list.iter().any(|item| {
+            item.get("homeId").and_then(Value::as_str) == Some(home.as_str())
+                && item.get("instructionId").and_then(Value::as_str) == Some(instruction.as_str())
+                && item.get("action").and_then(Value::as_str) == Some(action.as_str())
+                && item.get("version").and_then(Value::as_i64) == Some(version)
+        }) {
+            list.push(json!({
+                "id": uuid::Uuid::new_v4().simple().to_string(),
+                "homeId": home,
+                "instructionId": instruction,
+                "action": action,
+                "version": version,
+            }));
+            if list.len() > 2000 {
+                let overflow = list.len() - 2000;
+                list.drain(0..overflow);
+            }
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_vec(&list)?)?;
+            std::fs::rename(&tmp, &path)?;
+        }
+        return Ok(Value::Array(list));
+    }
+    if method == "attention.receipt.list" {
+        let home = field(&params, "homeId")?.trim();
+        let path = store.data_root().join("attention_receipts.json");
+        let list: Vec<Value> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        return Ok(Value::Array(
+            list.into_iter()
+                .filter(|item| item.get("homeId").and_then(Value::as_str) == Some(home))
+                .collect(),
+        ));
+    }
+    if method == "runDiff.put" {
+        let run_id = field(&params, "runId")?.trim().to_owned();
+        let rev = field(&params, "rev")?.trim().to_owned();
+        ensure!(!run_id.is_empty() && run_id.len() <= 200, "invalid run id");
+        ensure!(
+            !rev.is_empty() && rev.len() <= 80,
+            "invalid run snapshot revision"
+        );
+        let target = params.get("params").cloned().unwrap_or_else(|| json!({}));
+        ensure!(target.is_object(), "snapshot target must be an object");
+        let path = store.data_root().join("run_snapshots.json");
+        let mut map: serde_json::Map<String, Value> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        map.insert(run_id, json!({ "rev": rev, "params": target }));
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&Value::Object(map))?)?;
+        std::fs::rename(&tmp, &path)?;
+        return Ok(Value::Null);
+    }
+    if method == "runDiff.get" {
+        let run_id = field(&params, "runId")?.trim();
+        ensure!(!run_id.is_empty() && run_id.len() <= 200, "invalid run id");
+        let path = store.data_root().join("run_snapshots.json");
+        let map: serde_json::Map<String, Value> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        return Ok(map.get(run_id).cloned().unwrap_or(Value::Null));
+    }
+    if method == "homes.import" {
+        let path = field(&params, "path")?.trim();
+        ensure!(!path.is_empty(), "import path must not be empty");
+        ensure!(
+            std::path::Path::new(path).is_absolute(),
+            "import path must be absolute"
+        );
+        let summary = store.import_home_into(path)?;
+        return Ok(json!({
+            "home": {"id": summary.home.id, "name": summary.home.name, "isDefault": summary.became_default},
+            "defaultHomeId": summary.default_home_id,
+            "becameDefault": summary.became_default,
+        }));
     }
     if method == "agents.list" && params.get("homeId").is_none_or(Value::is_null) {
         let mut agents = Vec::new();
@@ -354,11 +585,12 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             Ok(Value::Null)
         }
         "conversations.list" => {
-            let mut lines = Vec::new();
-            for line in store.list_lines(home)? {
-                lines.push(line_json(store, home, &line)?);
+            let lines = store.list_lines_with_scopes(home)?;
+            let mut values = Vec::with_capacity(lines.len());
+            for (line, scope) in lines {
+                values.push(line_json_with_scope(&line, scope.as_ref())?);
             }
-            Ok(Value::Array(lines))
+            Ok(Value::Array(values))
         }
         "conversations.create" => {
             let title = field(&params, "title")?;
@@ -404,28 +636,34 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             ))
         }
         "messages.list" => {
-            let line = store.get_line(home, field(&params, "conversationId")?)?;
-            let mut messages = Vec::new();
-            if let Some(parent) = line
-                .parent_line_id
-                .filter(|_| !line.selected_message_ids.is_empty())
-            {
-                let mut source: std::collections::HashMap<_, _> = store
-                    .list_messages(home, &parent)?
-                    .into_iter()
-                    .map(|m| (m.id.clone(), m))
-                    .collect();
-                for id in &line.selected_message_ids {
-                    messages.push(source.remove(id).context("missing source message")?);
+            let conversation_id = field(&params, "conversationId")?;
+            let request = history::page_request(&params)?;
+            let page =
+                store.message_history_page(home, conversation_id, request.before, request.limit)?;
+            let mut kept = Vec::new();
+            let mut used = 0usize;
+            for message in page.items.iter().rev() {
+                let item = message_page_item(message)?;
+                if !push_page_item(&mut kept, &mut used, item)? {
+                    break;
                 }
             }
-            messages.extend(store.list_messages(home, &line.id)?);
-            Ok(Value::Array(
-                messages
-                    .into_iter()
-                    .map(|m| json!({"id":m.id,"role":m.role.as_str(),"text":m.content}))
-                    .collect(),
-            ))
+            Ok(page_value(kept, page.items.len(), page.start))
+        }
+        "messages.content" => {
+            let conversation_id = field(&params, "conversationId")?;
+            let message_id = field(&params, "messageId")?;
+            let request = history::content_request(&params)?;
+            let message = store.message_history_message(home, conversation_id, message_id)?;
+            let chunk = history::chunk_text(&message.content, request.offset, request.limit);
+            Ok(json!({
+                "id": message.id,
+                "role": message.role.as_str(),
+                "text": chunk.text,
+                "offset": chunk.offset,
+                "nextOffset": chunk.next_offset,
+                "totalChars": chunk.total_chars,
+            }))
         }
         "messages.add" => {
             let m = store.add_message(
@@ -438,12 +676,33 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
         }
         "runs.list" => {
             let line_id = field(&params, "conversationId")?;
-            store.get_line(home, line_id)?;
-            let mut runs = Vec::new();
-            for run in store.list_runs(home, line_id)? {
-                runs.push(run_json(&run)?);
+            let request = history::page_request(&params)?;
+            let page = store.run_history_page(home, line_id, request.before, request.limit)?;
+            let mut kept = Vec::new();
+            let mut used = 0usize;
+            for run in page.items.iter().rev() {
+                let item = run_page_item(run)?;
+                if !push_page_item(&mut kept, &mut used, item)? {
+                    break;
+                }
             }
-            Ok(Value::Array(runs))
+            Ok(page_value(kept, page.items.len(), page.start))
+        }
+        "runs.content" => {
+            let line_id = field(&params, "conversationId")?;
+            let run_id = field(&params, "runId")?;
+            let request = history::content_request(&params)?;
+            let run = store.get_run(home, line_id, run_id)?;
+            let full = run_json(&run)?;
+            let serialized = serde_json::to_string(&full)?;
+            let chunk = history::chunk_text(&serialized, request.offset, request.limit);
+            Ok(json!({
+                "runId": run.id,
+                "text": chunk.text,
+                "offset": chunk.offset,
+                "nextOffset": chunk.next_offset,
+                "totalChars": chunk.total_chars,
+            }))
         }
         "conversations.merge" => {
             let summary = field(&params, "summary")?;

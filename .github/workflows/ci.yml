@@ -23,3 +23,61 @@ jobs:
         run: cargo test --workspace --locked
       - name: Doctests
         run: cargo test --workspace --locked --doc
+
+  client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - name: Install pinned NSH CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=nsh-linux-x86_64.tar.gz
+          gh release download v0.11.1 -R longbridge/nsh -p "$archive" -D "$RUNNER_TEMP"
+          printf '%s  %s\n' 2458511b198e31e2c561a5ca4ac34bc84d0f4bcf3359eff6980d3c23385087b5 "$RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/nsh-cli"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/nsh-cli"
+          binary=$(find "$RUNNER_TEMP/nsh-cli" -type f -name nsh -print -quit)
+          test -x "$binary"
+          dirname "$binary" >> "$GITHUB_PATH"
+      - name: Type-check client
+        run: nsh check apps/fovea
+      - name: Client tests (headless)
+        run: nsh test apps/fovea
+      - name: Bridge and wire contract tests
+        run: bun test apps/fovea/src/bridge.test.ts tests/protocol.test.ts
+
+  cross-end:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - name: Build real daemon
+        run: cargo build --workspace --locked
+      - name: Rust wire contract tests
+        run: cargo test -p fovead --lib wire::tests --locked
+      - name: Real daemon integration test
+        run: bun test tests/daemon.test.ts
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - name: Build daemon and check workspace paths
+        run: |
+          cargo build --workspace --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test -p fovead --test home --test history --locked
+          cargo test -p fovead --bin fovead workspace:: --locked
+          bun test apps/fovea/src/bridge.test.ts tests/protocol.test.ts

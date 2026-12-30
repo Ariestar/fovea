@@ -27,10 +27,12 @@ test("offline parks the idea locally, without a fake reply or a Park panel error
   expect(app.shows("id:agent-chip")).toBe(false);
   expect(app.texts("id:permission-label").join("")).toContain("离线");
   expect(joined(app)).not.toContain("仅记录");
-  expect(joined(app)).not.toContain("暂存");
+  expect(app.shows("id:composer-notice")).toBe(false);
+  expect(app.shows("id:model-chip")).toBe(false);
+  expect(app.shows("id:project-chip")).toBe(false);
   await app.type("id:composer", "离线记下这个想法");
   await app.press("id:send");
-  await app.waitUntil(() => joined(app).includes("已 Park 到本机"));
+  await app.waitUntil(() => joined(app).includes("已暂存到本机"));
   expect(app.value("id:composer")).toBe("");
   // A non-empty draft is parked by the Park button as well.
   await app.type("id:composer", "用 Park 按钮记下");
@@ -41,7 +43,9 @@ test("offline parks the idea locally, without a fake reply or a Park panel error
   await app.waitFor("id:park-input");
   await app.waitUntil(() => joined(app).includes("离线记下这个想法"));
   await app.waitUntil(() => joined(app).includes("用 Park 按钮记下"));
-  expect(joined(app)).not.toContain("暂存");
+  expect(app.shows("id:agent-chip")).toBe(false);
+  expect(app.shows("id:cancel-run")).toBe(false);
+  expect(app.shows("id:park-input")).toBe(true);
 });
 test("connects on a phone, picks an Agent scope, streams a reply, and cancels quietly", async () => {
   const app = await open(ENTRY);
@@ -52,7 +56,7 @@ test("connects on a phone, picks an Agent scope, streams a reply, and cancels qu
   expect(app.texts("id:permission-label").join("")).toContain("询问权限");
   expect(joined(app)).not.toContain("仅记录");
   await app.press("id:agent-chip");
-  await app.waitUntil(() => joined(app).includes("Agent scope"));
+  await app.waitUntil(() => joined(app).includes("选择 Agent"));
   expect(joined(app)).not.toContain("仅记录");
   await app.press("text:Reviewer");
   await app.waitUntil(() => app.texts("id:agent-chip").join("").includes("Reviewer"));
@@ -86,14 +90,14 @@ test("without an Agent, Send keeps the draft and does not execute or fake a repl
   await app.press("id:open-workbench");
   await app.press("id:workbench-tab-agents");
   await app.waitUntil(() => joined(app).includes("Claude Code"));
-  await app.press("text:删除");
+  await app.press("删除 Agent Claude Code");
   await app.waitUntil(() => joined(app).includes("暂无 Agent"));
   await app.press("id:settings-close");
   await app.waitUntil(() => app.texts("id:agent-chip").join("").includes("未配置 Agent"));
   expect(app.texts("id:permission-label").join("")).toContain("未配置 Agent");
   await app.type("id:composer", "没有 Agent 时不应执行");
   await app.press("id:send");
-  await app.waitUntil(() => joined(app).includes("请选择 Agent，或先 Park"));
+  await app.waitUntil(() => joined(app).includes("请选择 Agent，或先暂存"));
   expect(app.value("id:composer")).toBe("没有 Agent 时不应执行");
   expect(app.shows("id:cancel-run")).toBe(false);
   expect(app.shows("id:blank-line")).toBe(true);
@@ -111,7 +115,7 @@ test("forks from a message through the right-click menu and keeps its selected c
   const labels = (app.menu() ?? []).map((item) => item.label);
   expect(labels).toContain("从此消息分出子 Agent");
   expect(labels).toContain("新建空白子分支");
-  expect(labels).toContain("Park a thought");
+  expect(labels).toContain("暂存想法");
   await app.chooseMenuItem("从此消息分出子 Agent");
   await app.waitFor("id:blank-line");
   await app.waitUntil(() => joined(app).includes("分叉草稿"));
@@ -125,7 +129,7 @@ test("forks from a message through the right-click menu and keeps its selected c
   await app.press("id:toggle-right");
   await app.waitFor("id:right-panel");
   await app.waitFor("id:right-tab-files");
-  expect(joined(app)).toContain("Workspace");
+  expect(joined(app)).toContain("工作区");
 });
 test("message context menu closes, starts a blank branch, and opens Park", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
@@ -145,7 +149,7 @@ test("message context menu closes, starts a blank branch, and opens Park", async
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
   await app.rightClick("id:message-msg_a1");
   await app.waitUntil(() => (app.menu() ?? []).length > 0);
-  await app.chooseMenuItem("Park a thought");
+  await app.chooseMenuItem("暂存想法");
   await app.waitFor("id:park-input");
 });
 test("creates a blank branch from the topbar and starts it without a repository", async () => {
@@ -194,7 +198,7 @@ test("permission requests, plan and collapsed tool details use the new ACP event
   await app.waitFor("id:permission-requests");
   await app.waitUntil(() => joined(app).includes("允许运行本地验证命令？"));
   expect(joined(app)).toContain("确认执行权限");
-  expect(joined(app)).toContain("Plan");
+  expect(joined(app)).toContain("执行计划");
   expect(joined(app)).not.toContain("12 passed");
   await app.press("text:允许一次");
   await app.waitUntil(() => joined(app).includes("处理中… 允许一次"));
@@ -407,8 +411,8 @@ test("attention queue stays hidden in a Home without directives", async () => {
   await app.press("text:第二空间");
   await app.waitUntil(() => joined(app).includes("第二空间的分支"));
   await app.waitUntil(() => !app.shows("id:attention-queue"));
-  expect(joined(app)).not.toContain("Needs you");
-  expect(joined(app)).not.toContain("Quietly running");
+  expect(joined(app)).not.toContain("待你处理");
+  expect(joined(app)).not.toContain("后台运行");
 });
 test("global shortcuts open Park, Contemplate and the command palette without stealing typing", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });

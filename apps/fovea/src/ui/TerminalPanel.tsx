@@ -1,6 +1,7 @@
 import { effect, signal } from "nsh";
 import { Text, View } from "nsh";
 import { Terminal } from "nsh/base";
+import { ResizablePanel, ResizablePanelGroup } from "nsh-ui";
 import type { TerminalRef } from "nsh/base";
 import type { FoveaStore, TerminalSession } from "../store";
 import { Badge, Glyph, Press } from "./atoms";
@@ -8,7 +9,7 @@ import { t } from "nsh/i18n";
 import { enterMotion } from "./motion";
 
 /** Binds the native Terminal emulator to one daemon PTY stream. */
-function TerminalPane(props: { store: FoveaStore; id: string }) {
+function TerminalPane(props: { store: FoveaStore; id: string; testID?: string }) {
   const store = props.store;
   const ready = signal(0);
   let term: TerminalRef | null = null;
@@ -37,7 +38,7 @@ function TerminalPane(props: { store: FoveaStore; id: string }) {
   });
 
   return (
-    <View testID="terminal-view" class="flex-1 min-h-0 bg-card">
+    <View testID={props.testID ?? "terminal-view"} class="flex-1 min-h-0 bg-card">
       <Terminal
         ref={(node) => {
           term = node;
@@ -63,6 +64,7 @@ function TerminalPane(props: { store: FoveaStore; id: string }) {
 export function TerminalTab(props: { store: FoveaStore }) {
   const store = props.store;
   const motion = enterMotion("rise", "fast");
+  const split = signal(false);
   const sessions = () => {
     const home = store.homeId();
     const agent = store.agent();
@@ -74,6 +76,12 @@ export function TerminalTab(props: { store: FoveaStore }) {
     const selected = list.find((session) => session.id === store.activeTerminal());
     return selected ?? list[list.length - 1] ?? null;
   };
+  const secondary = (): TerminalSession | null => {
+    const list = sessions();
+    const current = active();
+    return list.find((session) => session.id !== current?.id) ?? null;
+  };
+  const showSplit = () => split() && secondary() !== null;
   const openTerminal = () => {
     const home = store.homeId();
     const agent = store.agent();
@@ -94,21 +102,31 @@ export function TerminalTab(props: { store: FoveaStore }) {
 
   return (
     <View class="flex-1 min-h-0 flex-col" style={motion.style}>
-      <View class="flex-row items-center gap-[6px] px-(--space-panel) py-[8px] border-b border-rule-soft">
-        <Glyph mark=">_" class="text-muted-foreground" />
-        <View class="flex-1" />
-        <If when={active()}>
+      <If when={active()}>
+        <View class="flex-row items-center gap-[6px] px-(--space-panel) py-[8px] border-b border-rule-soft">
+          <Glyph mark=">_" class="text-muted-foreground" />
+          <View class="flex-1" />
           {statusBadge(active() as TerminalSession)}
-        </If>
-        <Press
-          testID="terminal-new"
-          label={t("terminal.new")}
-          onPress={openTerminal}
-          class="h-[26px] px-[7px]"
-        >
-          <Text class="text-(--size-caption) text-muted-foreground">{t("terminal.newShort")}</Text>
-        </Press>
-        <If when={active()}>
+          <Press
+            testID="terminal-split-toggle"
+            label={t("terminal.split")}
+            selected={showSplit()}
+            disabled={sessions().length < 2}
+            onPress={() => split.set(!split())}
+            class="h-[26px] px-[7px]"
+          >
+            <Text class="text-(--size-caption) text-muted-foreground">
+              {showSplit() ? t("terminal.unsplit") : t("terminal.split")}
+            </Text>
+          </Press>
+          <Press
+            testID="terminal-new"
+            label={t("terminal.new")}
+            onPress={openTerminal}
+            class="h-[26px] px-[7px]"
+          >
+            <Text class="text-(--size-caption) text-muted-foreground">{t("terminal.newShort")}</Text>
+          </Press>
           <Press
             testID="terminal-close"
             label={t("terminal.close")}
@@ -120,8 +138,8 @@ export function TerminalTab(props: { store: FoveaStore }) {
           >
             <Text class="text-(--size-caption) text-muted-foreground">{t("terminal.closeShort")}</Text>
           </Press>
-        </If>
-      </View>
+        </View>
+      </If>
 
       <If when={sessions().length > 1}>
         <View class="flex-row flex-wrap items-center gap-[4px] px-(--space-panel) py-[6px] border-b border-rule-soft">
@@ -130,6 +148,7 @@ export function TerminalTab(props: { store: FoveaStore }) {
               <Press
                 testID={`terminal-session-${index()}`}
                 label={`Shell ${index() + 1}`}
+                selected={active()?.id === session().id}
                 onPress={() => store.selectTerminal(session().id)}
                 class={`h-[24px] px-[7px] rounded-(--radius-control) border ${
                   active()?.id === session().id ? "border-rule bg-surface" : "border-transparent"
@@ -155,8 +174,8 @@ export function TerminalTab(props: { store: FoveaStore }) {
         else={
           <If when={store.agent()}>
             <View class="flex-1 flex-col items-center justify-center px-[20px]">
-              <View class="w-full max-w-[268px] flex-col items-center gap-[9px] rounded-(--radius-panel) border border-rule-soft bg-card px-[20px] py-[22px]">
-                <View class="w-[38px] h-[38px] items-center justify-center rounded-[11px] bg-surface">
+              <View class="w-full max-w-[268px] flex-col items-center gap-[12px] px-[20px] py-[20px]">
+                <View class="w-[38px] h-[38px] items-center justify-center rounded-(--radius-inner) bg-surface-2">
                   <Glyph mark=">_" class="text-ink" style={{ width: 18, height: 18 }} />
                 </View>
                 <Text class="text-(--size-body) font-medium text-ink">{t("terminal.openTitle")}</Text>
@@ -173,7 +192,22 @@ export function TerminalTab(props: { store: FoveaStore }) {
           </If>
         }
       >
-        <TerminalPane store={store} id={active()?.id ?? ""} />
+        <If when={showSplit()} else={<TerminalPane store={store} id={active()?.id ?? ""} />}>
+          <View testID="terminal-split" class="flex-1 min-h-0">
+            <ResizablePanelGroup
+              axis="vertical"
+              class="flex-1 min-h-0"
+              handleAccessibilityLabel={t("terminal.split")}
+            >
+              <ResizablePanel minSize={60}>
+                <TerminalPane store={store} id={active()?.id ?? ""} />
+              </ResizablePanel>
+              <ResizablePanel minSize={60}>
+                <TerminalPane store={store} id={secondary()?.id ?? ""} testID="terminal-view-secondary" />
+              </ResizablePanel>
+            </ResizablePanelGroup>
+          </View>
+        </If>
       </If>
     </View>
   );

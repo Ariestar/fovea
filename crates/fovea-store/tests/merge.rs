@@ -371,7 +371,7 @@ fn schema_version_1_migrates_to_2_preserving_existing_data() {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 5);
     }
 
     // Downgrade the default Home to the exact version 1 schema state.
@@ -400,7 +400,7 @@ fn schema_version_1_migrates_to_2_preserving_existing_data() {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 5);
 
         let mut stmt = conn
             .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'merges' ORDER BY name")
@@ -469,7 +469,7 @@ fn schema_version_1_migrates_to_2_preserving_existing_data() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 5);
 }
 
 #[test]
@@ -487,7 +487,7 @@ fn unsupported_future_schema_version_is_rejected_without_modification() {
 
     {
         let conn = Connection::open(&db_path).unwrap();
-        conn.execute_batch("PRAGMA user_version = 4;").unwrap();
+        conn.execute_batch("PRAGMA user_version = 6;").unwrap();
     }
     let error = Store::open(&data).unwrap_err();
     assert!(matches!(error, StoreError::CorruptHome { .. }), "{error:?}");
@@ -495,7 +495,7 @@ fn unsupported_future_schema_version_is_rejected_without_modification() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 6);
     let messages: i64 = conn
         .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
         .unwrap();

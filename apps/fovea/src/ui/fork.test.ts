@@ -34,7 +34,7 @@ test("message menu offers fork, blank branch and Park, with branching disabled o
     "复制消息",
     "从此消息分出子 Agent",
     "新建空白子分支",
-    "Park a thought",
+    "暂存想法",
   ]);
   for (const item of online) {
     if (typeof item.onSelect === "function") item.onSelect();
@@ -48,5 +48,5 @@ test("message menu offers fork, blank branch and Park, with branching disabled o
     onBlankBranch: () => calls.push("blank"),
     onPark: () => calls.push("park"),
   }).filter((item) => item !== false) as Array<Record<string, any>>;
-  expect(offline.map((item) => item.label)).toEqual(["复制消息", "Park a thought"]);
+  expect(offline.map((item) => item.label)).toEqual(["复制消息", "暂存想法"]);
 });

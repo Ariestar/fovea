@@ -19,6 +19,8 @@ export interface AgentInfo {
   /** Configured working directory of the agent, shown/read through workspace RPCs. */
   workspace?: { name: string; path: string };
   projectId?: string;
+  /** The daemon resolved an installed interactive CLI for this profile. */
+  interactive?: boolean;
   executable?: string;
   args?: string[];
   createdAt?: string;
@@ -77,6 +79,7 @@ export interface Conversation {
   contextMessageIds: string[];
   createdAt: string | null;
   projectId?: string;
+  workspaceGeneration?: number;
   worktreePath?: string;
   worktreeBranch?: string;
   agentId?: string;
@@ -224,6 +227,7 @@ export function toConversation(value: unknown): Conversation | null {
     contextMessageIds: asStringArray(raw.selected_message_ids ?? raw.selectedMessageIds),
     createdAt: asString(raw.created_at) ?? asString(raw.createdAt),
     ...(projectId ? { projectId } : {}),
+    workspaceGeneration: readWorkspaceGeneration(raw.workspaceGeneration),
     ...(worktreePath ? { worktreePath } : {}),
     ...(worktreeBranch ? { worktreeBranch } : {}),
     ...(agentId ? { agentId } : {}),
@@ -272,13 +276,23 @@ export function toAgent(value: unknown): AgentInfo | null {
     ...(permissionMode ? { permissionMode } : {}),
     ...(workspaceName && workspacePath ? { workspace: { name: workspaceName, path: workspacePath } } : {}),
     ...(projectId ? { projectId } : {}),
+    ...(raw.interactive === true ? { interactive: true } : {}),
     ...(executable ? { executable } : {}),
     ...(args ? { args } : {}),
     ...(createdAt ? { createdAt } : {}),
   };
 }
 
+function readWorkspaceGeneration(value: unknown): number {
+  if (value === undefined) return 0;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error("invalid workspaceGeneration");
+  }
+  return value;
+}
+
 export interface ScopeFields {
+  workspaceGeneration: number;
   projectId: string | null;
   worktreePath: string | null;
   worktreeBranch: string | null;
@@ -291,6 +305,7 @@ export function toScopeFields(value: unknown): ScopeFields {
   const raw = asRecord(value);
   const mode = raw ? toPermissionMode(raw.permissionMode ?? raw.permission_mode) : undefined;
   return {
+    workspaceGeneration: readWorkspaceGeneration(raw?.workspaceGeneration),
     projectId: raw ? (asString(raw.projectId) ?? asString(raw.project_id)) : null,
     worktreePath: raw ? (asString(raw.worktreePath) ?? asString(raw.worktree_path)) : null,
     worktreeBranch: raw ? (asString(raw.worktreeBranch) ?? asString(raw.worktree_branch)) : null,
@@ -1089,6 +1104,50 @@ export interface GitBranch {
   current: boolean;
 }
 
+export interface GitWorktree {
+  path: string;
+  head: string | null;
+  branch: string | null;
+  detached: boolean;
+  main: boolean;
+  current: boolean;
+}
+
+export interface PrCheckContext {
+  name: string;
+  state: "pending" | "failing" | "successful" | "skipped";
+  raw: string;
+}
+
+export interface PrReasons {
+  code: string;
+  message: string;
+}
+
+export interface PrStatus {
+  available: boolean;
+  provider: string;
+  detail?: string;
+  repository: string | null;
+  branch: string | null;
+  number: number | null;
+  title: string | null;
+  url: string | null;
+  mergeState: string;
+  mergeable: boolean | null;
+  reviewDecision: string | null;
+  reasons: PrReasons[];
+  headOid: string | null;
+  checks: {
+    pending: number;
+    failing: number;
+    successful: number;
+    skipped: number;
+    total: number;
+    contexts: PrCheckContext[];
+  };
+}
+
 export interface GitCommit {
   hash: string;
   short: string;
@@ -1119,6 +1178,8 @@ export function toWorkspaceListing(value: unknown): WorkspaceListing | null {
 export interface WorkspaceIndex {
   files: WorkspaceEntry[];
   truncated: boolean;
+  nextOffset: number | null;
+  total: number;
 }
 
 export interface MessageSearchHit {
@@ -1176,7 +1237,11 @@ export function toWorkspaceIndex(value: unknown): WorkspaceIndex | null {
     if (!entry || typeof entry.name !== "string" || typeof entry.path !== "string") return null;
     files.push({ name: entry.name, path: entry.path, kind: "file" });
   }
-  return { files, truncated: raw.truncated === true };
+  const nextOffset = raw.nextOffset;
+  if (nextOffset !== undefined && nextOffset !== null && (typeof nextOffset !== "number" || !Number.isSafeInteger(nextOffset) || nextOffset <= 0)) return null;
+  const total = typeof raw.total === "number" ? raw.total : files.length;
+  if (!Number.isSafeInteger(total) || total < files.length) return null;
+  return { files, truncated: raw.truncated === true, nextOffset: typeof nextOffset === "number" ? nextOffset : null, total };
 }
 
 export function toWorkspaceSearch(value: unknown): WorkspaceSearch | null {
@@ -1251,6 +1316,72 @@ export function toGitBranches(value: unknown): GitBranch[] | null {
     branches.push({ name: branch.name, current: branch.current === true });
   }
   return branches;
+}
+
+export function toPrStatus(value: unknown): PrStatus | null {
+  const raw = asRecord(value);
+  if (!raw || typeof raw.available !== "boolean" || typeof raw.provider !== "string") return null;
+  const checksRaw = asRecord(raw.checks);
+  const contexts: PrCheckContext[] = [];
+  for (const item of Array.isArray(checksRaw?.contexts) ? checksRaw!.contexts : []) {
+    const entry = asRecord(item);
+    if (!entry || typeof entry.name !== "string") continue;
+    const state = entry.state;
+    if (state !== "pending" && state !== "failing" && state !== "successful" && state !== "skipped") continue;
+    contexts.push({ name: entry.name, state, raw: typeof entry.raw === "string" ? entry.raw : state });
+  }
+  const reasons: PrReasons[] = [];
+  for (const item of Array.isArray(raw.reasons) ? raw.reasons : []) {
+    const entry = asRecord(item);
+    if (!entry) continue;
+    reasons.push({
+      code: typeof entry.code === "string" ? entry.code : "reason",
+      message: typeof entry.message === "string" ? entry.message : "",
+    });
+  }
+  const number = typeof raw.number === "number" && Number.isInteger(raw.number) ? raw.number : null;
+  return {
+    available: raw.available,
+    provider: raw.provider,
+    ...(typeof raw.detail === "string" ? { detail: raw.detail } : {}),
+    repository: typeof raw.repository === "string" ? raw.repository : null,
+    branch: typeof raw.branch === "string" ? raw.branch : null,
+    number,
+    title: typeof raw.title === "string" ? raw.title : null,
+    url: typeof raw.url === "string" ? raw.url : null,
+    mergeState: typeof raw.mergeState === "string" ? raw.mergeState : "unknown",
+    mergeable: typeof raw.mergeable === "boolean" ? raw.mergeable : null,
+    reviewDecision: typeof raw.reviewDecision === "string" ? raw.reviewDecision : null,
+    reasons,
+    headOid: typeof raw.headOid === "string" ? raw.headOid : null,
+    checks: {
+      pending: typeof checksRaw?.pending === "number" ? checksRaw.pending : 0,
+      failing: typeof checksRaw?.failing === "number" ? checksRaw.failing : 0,
+      successful: typeof checksRaw?.successful === "number" ? checksRaw.successful : 0,
+      skipped: typeof checksRaw?.skipped === "number" ? checksRaw.skipped : 0,
+      total: typeof checksRaw?.total === "number" ? checksRaw.total : contexts.length,
+      contexts,
+    },
+  };
+}
+
+export function toGitWorktrees(value: unknown): GitWorktree[] | null {
+  const raw = asRecord(value);
+  if (!raw || !Array.isArray(raw.worktrees)) return null;
+  const worktrees: GitWorktree[] = [];
+  for (const item of raw.worktrees) {
+    const entry = asRecord(item);
+    if (!entry || typeof entry.path !== "string" || entry.path.length === 0) return null;
+    worktrees.push({
+      path: entry.path,
+      head: typeof entry.head === "string" ? entry.head : null,
+      branch: typeof entry.branch === "string" ? entry.branch : null,
+      detached: entry.detached === true,
+      main: entry.main === true,
+      current: entry.current === true,
+    });
+  }
+  return worktrees;
 }
 
 export function toGitLog(value: unknown): GitCommit[] | null {

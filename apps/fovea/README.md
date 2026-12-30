@@ -1,6 +1,6 @@
 # fovea · NSH + TSX 原生前端
 
-这是 Fovea 的原生客户端：TSX 由 NSH（QuickJS + Rust 引擎）执行，视图使用 NSH 原生 `View` / `Text` / `Input` / `Canvas` 与 `nsh/base` 组件，不是 React DOM 或 HTML 页面。桌面与手机共用状态与交互，只按窗口宽度切换布局。
+这是 Fovea 的原生客户端：TSX 由 NSH（QuickJS + Rust 引擎）执行，视图使用 NSH 原生 `View` / `Text` / `Input` / `Canvas`、官方 `nsh-ui` 完整样式控件层，以及 `nsh/base` 的原生编辑器、终端、Diff 与标题栏等专用基础组件，不是 React DOM 或 HTML 页面。桌面与手机共用状态与交互，只按窗口宽度切换布局。
 
 ## 工具链
 
@@ -11,7 +11,7 @@
 - Bun（协议与后台集成测试）
 - 可选：pnpm（根目录任务脚本）
 
-仓库根目录提供统一任务脚本（无依赖）：`bun run dev` 即 `nsh run apps/fovea`，另有 `check`、`test`、`build`；也可用 `pnpm` 运行同名脚本。同时保留直接命令：
+仓库根目录提供统一任务脚本（无依赖）：`bun run dev` 会先构建 `fovead` 再执行 `nsh run apps/fovea`，另有 `check`、`test`、`build`；也可用 `pnpm` 运行同名脚本。直接运行 `nsh run apps/fovea` 前需确保 `target/debug/fovead.exe` 已构建并可由 PATH 找到（仓库外的 Scoop `fovead` shim 默认指向该路径）。
 
 ```sh
 nsh run apps/fovea          # 唯一的正式启动方式，原生宿主窗口（Windows: Win32）
@@ -34,11 +34,19 @@ cargo run --locked -p fovead -- path/to/fovead.json
 
 再运行 `nsh run apps/fovea`。桌面端启动时会自动拉起 app-owned 的 `fovead --local`（需 `fovead` 在 PATH 中，开发环境可用 `scoop shim add fovead <repo>/target/debug/fovead.exe`），通过私有 stdout 管道接收一次性握手并自动连接，无需手动启动 daemon 或输入令牌；数据保存在每一用户目录（Windows `%LOCALAPPDATA%\Fovea\daemon`）。若本机无法自动启动，应用保持离线，可点击右上角「Connect」或设置中的 Connection & Home 连接远程/SSH 转发的 daemon。自动启动的令牌只在内存中生成并通过管道传给应用，不写入磁盘、日志或环境变量；启动流程不经过任何包装脚本。
 
+## 后台运行与显式退出
+
+默认 app-owned 本地模式下，关闭窗口不会结束任务：窗口隐藏到系统托盘，应用与 `fovead --local` 继续运行，正在执行的 Run 与终端不受影响。点击托盘图标或菜单「显示 Fovea」、再次启动应用（`singleInstance` 的 `reopen`），或由系统重新激活，都会显示并聚焦原来的窗口。
+
+显式退出路径：托盘菜单「退出 Fovea（停止本机守护进程）」或系统 Quit（`Cmd+Q` / `Ctrl+Q`，经 `quitRequest`）会先停止 app-owned daemon（`ChildProcess.kill()` 并最多等待 750ms 退出）再退出应用；系统注销/关机触发的 `quit` 事件也会停止该 daemon。显式退出会中断正在运行的 Run；需要任务继续时请隐藏窗口而不是退出。
+
+本地模式启动持久 daemon，凭据保存在 Windows Credential Manager，经私有 stdout 管道进入内存；应用重启或异常退出后后台任务继续并可恢复连接。窗口关闭隐藏到托盘，显式退出不再停止 daemon。决策记录见 [ADR-local-daemon-lifecycle](../../docs/ADR-local-daemon-lifecycle.md)。 工作区、事务和协议边界见 [ADR-execution-ownership](../../docs/ADR-execution-ownership.md)。
+
 `fovead.json` 使用绝对路径数据目录和至少 32 字节随机令牌；Agent 配置见 [fovea-acp](../crates/fovea-acp/README.md)。Agent 使用 daemon 用户的系统权限运行，不是沙箱。
 
 ## 能力与网络边界
 
-`nsh.json` 只保留必要能力：`clipboard`（复制消息/证据）与受限的 `network.http` 规则；`process` 环境变量能力已移除。客户端不读取 `FOVEA_LOCAL_*` 或任何隐藏注入的令牌，连接入口只有连接面板，令牌只保存在当前进程内存。
+`nsh.json` 只保留必要能力：`clipboard`（复制消息/证据）、`notifications`、仅限 `fovead` 的 `process.execute`、受限的 `network.http` 规则，以及 NSH 托盘与退出生命周期所需的 `application`；未授予 `fs`、`windows` 或 `process.env`/`process.exit`。`singleInstance` 仅用于二次启动唤回已有隐藏窗口。`process` 环境变量能力已移除。客户端不读取 `FOVEA_LOCAL_*` 或任何隐藏注入的令牌，连接入口只有连接面板，令牌只保存在当前进程内存。
 
 WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 
@@ -58,7 +66,7 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - 左侧搜索按标题过滤并搜索当前 Home 的消息内容；左侧按状态分成扁平的 `Working` / `Snoozed` / `Quiet` 三层：当前、运行中或有未读/错误的对话归 Working；其余归 Quiet；分支可 Snooze 到 Snoozed 并 Wake，状态随本机偏好持久化。
 - Attention 指令队列、条件指令创建/取消、注意力数据刷新；Needs you 同时列出当前真实权限请求，运行中可排队后续消息，完成后自动发送；系统通知默认关闭、显式授权且仅窗口不在前台时提醒。
 - 失败/断线提示支持一键重试上一条消息，通知设置提供测试通知。
-- 基于 `nsh/base` 的 `ResizablePanelGroup`/`ResizablePanel` 可拖拽并持久化侧栏与右栏宽度、`Switch` 设置开关、完整矢量图标集与扩展设计 token；空会话与空终端使用统一空状态卡片。
+- 基于 `nsh-ui` 的 `ResizablePanelGroup`/`ResizablePanel` 可拖拽并持久化侧栏、右栏与文件树高度；统一控件层使用官方 `nsh-ui` 的 `Button`、`Tooltip`、`Select`、`Switch`、`Checkbox`、`Input`、`Textarea`、`Tabs`、`Command`、`Popover`、`DropdownMenu`、`Accordion`、`Tree` 与 `ResizablePanelGroup`，`nsh/base` 只保留编辑器、Diff、终端、TextView 与 TitleBar 等专用原生组件；完整矢量图标集与扩展设计 token 同步到 nsh-ui；空会话与空终端使用统一空状态卡片。
 - 全屏设置页：Appearance（含对话宽度与按模式配色）、Conversation、Notifications、Keyboard shortcuts、Workspace & Agents（项目/Agent 配置、项目目录检查、可执行文件 `--version` 检查、PATH 上 ACP adapter 自动发现、会话声明的模型展示）、Connection & Home（含本机 daemon 自动启动状态与诊断）、Storage & data、About。
 - Park / Parked、Contemplate、原生系统菜单、命令面板（含按标题/ID 跳转分支、复制当前分支 Markdown 记录、重置 Agent 会话与留下"回来先看"交接备注，备注在分支对话上方显示并可清除）。
 - 全局快捷键：`Mod+K` 命令面板、`P` Park、`T` Contemplate、`F` Spotlight、`?` / `Ctrl+/` 快捷键说明、`Esc` 关闭（输入时不抢焦点）。
@@ -69,27 +77,44 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 ## 代码结构
 
 - `App.tsx` — 加载本机偏好并挂载客户端；没有隐藏连接通道。
-- `src/ui/` — 原生界面；`Shell` 负责外壳与浮层，`Conversation`、`Composer`、`Attention`、`RightPanel`、`SettingsPage`、`WorkspacePanel` 等按职责组织。
+- `src/ui/` — 原生界面；`Shell` 负责外壳与页面状态，`PageDialog` 承载全页表面，`Conversation`、`Composer`、`Attention`、`RightPanel`、`SettingsPage`、`WorkspacePanel` 等按职责组织。
 - `src/connection.ts` — 连接生命周期、内存凭据、有界重连与 run 游标/续传。
-- `src/store.ts` — 应用状态与动作（信号），通过连接运行时访问后台。
+- `src/store.ts` — 与视图兼容的应用门面，组合对话、执行和偏好状态。
+- `src/runtime/workspace.ts` — 工作区文件、文档冲突、索引与 Git 的独立所有者；
+- `src/runtime/terminal.ts` — PTY 会话、输入合批与断线重连；`runs.ts`、`prompt-queue.ts`、`capabilities.ts` 管理执行实例、冻结目标队列与范围能力。
+- `src/local-daemon.ts` — app-owned `fovead --local` 启动、内存握手与幂等停止（不落盘/不入环境）。
+- `src/desktop-lifecycle.ts` — NSH 桌面生命周期：托盘、窗口隐藏/恢复、显式退出与 `reopen`。
 - `src/client.ts` — RPC 关联、run 事件路由、权限决策、超时与关闭。
 - `src/model.ts` — 纯数据映射与派生。
 - `src/protocol.ts` / `src/transport.ts` — 线协议类型与传输抽象。
 - `src/bridge.ts` — NSH WebSocket 传输实现；严格校验、认证、`seq`/缺口/显式 `resume`。
-- `src/theme.ts` / `src/ui/motion.ts` — 语义设计令牌与统一动效封装。
+- `src/theme.ts` / `src/ui/motion.ts` / `src/ui/Morph.tsx` — 语义设计令牌、统一动效封装与全局共享元素 morph（设置、全页弹层、指令详情、分叉上下文）；`PageDialog` 与来源控件通过同一共享边界完成进入与返回。
 - `src/persistence.ts` — NSH Storage 本机偏好（草稿、Parked、阅读位置、外观、会话选项与"回来先看"备注；不含 token，连接地址也不会持久化）。
 - `src/testing/` — 仅测试使用的 transport 与测试入口。
 
+## 系统级 MCP / Skills
+
+daemon 按 Agent 适配器读取各自的原生配置，而不是只读项目 `.mcp.json`：
+
+- Claude Code：`~/.claude.json`（含 `projects.<cwd>.mcpServers`）、`CLAUDE_CONFIG_DIR` 账户配置、项目 `.mcp.json`；Skills 来自 `~/.agents/skills`、`~/.claude/skills`、项目 `.agents/skills` / `.claude/skills`。
+- Codex：`CODEX_HOME`（默认 `~/.codex`）的 `config.toml` `[mcp_servers.*]`，支持 stdio、`url`、`http_headers`、`env_http_headers`、`bearer_token_env_var`、`env_vars` 与 `enabled = false`；Skills 来自 `~/.agents/skills`、`~/.codex/skills`（含 `.system` 嵌套目录）与项目对应目录。
+- OpenCode：`XDG_CONFIG_HOME/opencode/opencode.json`（或 `~/.config/opencode`）的 `mcp`，支持 `local` / `remote`、`environment` / `headers`、`enabled` 与 JSONC；Skills 来自 `~/.agents/skills`、OpenCode 全局/项目 `skills`。
+- Gemini CLI / Qwen Code：`~/.gemini/settings.json`、`~/.qwen/settings.json` 及项目配置的 `mcpServers`（`command` / `url` / `httpUrl`）；Skills 来自对应全局/项目 `skills`。
+- Cursor / GitHub Copilot / Goose：`~/.cursor/mcp.json`、`~/.copilot/mcp-config.json`、`~/.config/goose/config.yaml` 的 MCP 扩展配置；Skills 来自对应全局/项目 `skills` 与共享 `~/.agents/skills`。
+
+MCP 配置会严格校验并转换为 ACP `mcpServers`，在 `session/new` / `session/load` 传入；项目级同名服务覆盖系统级配置。Skills 只列出元数据，并在每个会话首轮提示词注入一次。`agents.integrations` RPC 返回当前 Agent 实际发现的 MCP 与 Skills 数量，供设置页能力账本展示；未知适配器不猜测配置格式，账本标记为未验证。任何配置错误都会显式失败，不静默跳过，也不会在错误信息中回显 env/header 值。
+
 ## 测试边界
 
-无头 UI 测试使用进程内 `fake-transport` 验证真实 NSH 视图、状态与交互（`App.test.tsx` 经 `src/testing/app-entry.tsx` 挂载真实界面，不创建 socket）；`src/bridge.test.ts` 使用进程内假 WebSocket 服务端验证握手与校验；`tests/daemon.test.ts` 启动真实 `fovead` 二进制并通过 Bun WebSocket 客户端通信；ACP 行为由 Rust 侧 mock ACP 进程验证，不是真实外部 Agent。真实外部 Agent（OpenCode/Codex/Claude 等）与真机移动端仍需单独集成验收。CI 目前只运行 Rust 检查，客户端检查需在本机用 NSH 与 Bun 执行（见 [AGENTS.md](../../AGENTS.md)）。
+无头 UI 测试使用进程内 `fake-transport` 验证真实 NSH 视图、状态与交互（`App.test.tsx` 经 `src/testing/app-entry.tsx` 挂载真实界面，不创建 socket；`Lifecycle.test.tsx` 验证窗口隐藏/恢复、显式退出与 daemon 停止，`src/desktop-lifecycle.test.ts` 与 `src/local-daemon.test.ts` 覆盖策略和幂等停止）；`src/bridge.test.ts` 使用进程内假 WebSocket 服务端验证握手与校验；`tests/daemon.test.ts` 启动真实 `fovead` 二进制并通过 Bun WebSocket 客户端通信；ACP 行为由 Rust 侧 mock ACP 进程验证，不是真实外部 Agent。真实外部 Agent（OpenCode/Codex/Claude 等）与真机移动端仍需单独集成验收。CI 覆盖 Rust、客户端（NSH 类型检查/构建/测试）、跨端协议与 Windows 原生测试；本机复现命令见 [AGENTS.md](../../AGENTS.md)。
 
 ## 当前已知边界
 
 - 分支可从顶栏标题重命名；尚无删除/归档分支的接口（Snoozed 为客户端持久化的延迟状态）。
 - 模型优先通过 ACP `session/set_config_option` 的模型选择项应用；非模型 select 配置项与 `modes` 同样只对 Agent 明确声明的选项生效，未声明时保持 Agent 默认并在界面说明。未声明 `loadSession` 的 Agent 在 daemon 重启、会话驱逐或“重置 Agent 会话”后会新建 ACP Session（Fovea 消息历史仍在，Agent 上下文不保证恢复）。
 - daemon 重启会结束进行中的 Agent 进程；已落库的 Run 会标记为 interrupted，支持 `session/load` 的 Agent 在下一次发送时恢复 ACP 会话。
+- 隐藏窗口依赖 NSH 系统托盘：Linux GNOME 需要 AppIndicator 扩展才能看到托盘图标；打包后的 Windows/Linux/macOS 应用通过 `singleInstance` + `Application.on("reopen")` 再次启动唤回隐藏窗口，`nsh run` 开发宿主不启用 `singleInstance`。显式退出会停止 app-owned daemon 并中断运行中的 Run，不支持跨应用重启重连；崩溃或强制结束进程不在显式退出保证内。
 - Git 集成通过系统 `git` 实现：支持 status、逐文件/全量 Diff、逐文件与批量暂存、commit、提交历史与 patch、分支列表与干净工作树切换、非强制 push（无 upstream 的新分支会推送到 `origin` 并设置跟踪）。PR/CI 回流、冲突合并编辑与历史改写尚未接入。
 - 工作区文件读取/写入上限 512 KiB、Diff 512 KiB 截断；内容搜索跳过依赖/构建目录、二进制与超过 256 KiB 的文件，结果上限 50 条并可截断。
 - Worktree 删除会先关闭占用它的对话 Agent 会话；Linux/macOS 上终端与项目目录行为尚未真机验证。
-- `fovea-connect` 的 SSH/Tailscale 能力仍是独立工具，客户端多环境连接管理还在重构中；Skills/MCP 能力账本、浏览器预览、结构化验证证据与用量统计尚未接入。
+- `fovea-connect` 的 SSH/Tailscale 能力仍是独立工具，客户端多环境连接管理还在重构中；浏览器预览与用量统计尚未接入。系统级 MCP/Skills 已按 Agent 原生配置发现（见下节），但真实外部 Agent 会话中的实际加载仍待单独集成验收。

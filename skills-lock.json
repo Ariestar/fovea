@@ -27,6 +27,13 @@
       "skillPath": "skills/nsh-design-guides/SKILL.md",
       "source": "longbridge/nsh",
       "sourceType": "github"
+    },
+    "nsh-ui": {
+      "commit": "7112c31835e0f6d84307e6c8f59a55e165cd239f",
+      "computedHash": "66ffe50aa5b89de31b825731cd3aa38949a812af2756ae899f5721f21ec3d094",
+      "skillPath": "skills/nsh-ui/SKILL.md",
+      "source": "native-shell/nsh-ui",
+      "sourceType": "github"
     }
   },
   "version": 2

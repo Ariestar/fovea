@@ -11,9 +11,9 @@
 //! - `merge_line` 事务性地记录一次手动合流：把子线选中的结论采纳回目标线，生成不可变的
 //!   `MergeRecord`。合流只写记录，不改动、不删除任何创作线或消息；`list_merges` 可按创作线
 //!   查询参与 source 或 target 的记录。
-//! - 每个 Home 的 SQLite schema 使用 `PRAGMA user_version` 管理：新库直接建为版本 3，打开
+//! - 每个 Home 的 SQLite schema 使用 `PRAGMA user_version` 管理：新库直接建为版本 4，打开
 //!   旧版本时自动事务迁移（v1 → v2 增加 `merges`，v2 → v3 增加项目、Agent 配置、对话范围、
-//!   ACP 会话与 Run 历史表，不改动既有数据）。
+//!   ACP 会话与 Run 历史表，v3 → v4 增加工作区绑定版本与 Run 增量表，v4 → v5 增加持久化提示队列，不改动既有数据）。
 //! - 迁移是**离线**的单文件导出/导入：导出为带 SHA-256 校验的 JSON bundle（格式版本 3，
 //!   包含执行配置、范围与 Run 历史），导入仍兼容旧版 version 1/2 bundle，先完整校验再落盘，
 //!   不覆盖冲突、不删除源、不复制凭据、失败不留半成品。它不是在线迁移，不做同步、自动
@@ -44,12 +44,15 @@ mod bundle;
 mod error;
 mod execution;
 mod model;
+mod queue;
 mod store;
 
-pub use bundle::{BUNDLE_FORMAT, BUNDLE_FORMAT_VERSION, MAX_BUNDLE_BYTES};
+pub use bundle::{BUNDLE_FORMAT, BUNDLE_FORMAT_VERSION, MAX_BUNDLE_BYTES, sha256_hex};
 pub use error::StoreError;
+pub use execution::RunHistoryPage;
 pub use model::{
     AgentProfile, AgentSession, ConversationScope, Home, Line, MergeRecord, Message, MessageRole,
-    MessageSearchHit, Project, RunRecord, RunStatus,
+    MessageSearchHit, Project, QueuedPromptRecord, RunRecord, RunStatus,
 };
-pub use store::{CREDENTIALS_FILE_NAME, ExportSummary, ImportSummary, Store};
+pub use queue::{QueuedConfigValue, QueuedPromptRequest};
+pub use store::{CREDENTIALS_FILE_NAME, ExportSummary, ImportSummary, MessageHistoryPage, Store};

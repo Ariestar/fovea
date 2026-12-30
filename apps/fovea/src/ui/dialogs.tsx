@@ -1,7 +1,5 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
-import type { JSX } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Checkbox, Input, Tab, Tabs } from "nsh/base";
 import { PageDialog } from "./PageDialog";
 import { Badge, Dot, Glyph, Press } from "./atoms";
 import { enterMotion, transitionStyle } from "./motion";
@@ -13,6 +11,7 @@ import {
 import { restoreParkedThought } from "./stash";
 import type { StashItem } from "../model";
 import type { FoveaStore } from "../store";
+import { Checkbox, Input, Tabs, TabsList, TabsTrigger, Textarea } from "nsh-ui";
 
 export function ConnectDialog(props: {
   store: FoveaStore;
@@ -285,24 +284,13 @@ export function BranchDialog(props: {
         />
       </Labeled>
 
-      <Tabs class="flex-row gap-[6px]" accessibilityLabel={t("a11y.branchMode")}>
-        <Tab
-          selected={mode() === "blank"}
-          onPress={() => mode.set("blank")}
-          testID="branch-mode-blank"
-          class="h-[30px] px-[10px] flex-1 items-center justify-center rounded-(--radius-control) border border-rule-soft selected:border-ink selected:bg-surface disabled:opacity-40"
-        >
-          <Text class="text-(--size-label) text-ink">{t("dialog.branch.blank")}</Text>
-        </Tab>
-        <Tab
-          selected={mode() === "fork"}
-          disabled={!current()}
-          onPress={() => mode.set("fork")}
-          testID="branch-mode-fork"
-          class="h-[30px] px-[10px] flex-1 items-center justify-center rounded-(--radius-control) border border-rule-soft selected:border-ink selected:bg-surface disabled:opacity-40"
-        >
-          <Text class="text-(--size-label) text-ink">{t("dialog.branch.fork")}</Text>
-        </Tab>
+      <Tabs value={mode()} onChange={({ value }) => mode.set(value as "blank" | "fork")}>
+        <TabsList accessibilityLabel={t("a11y.branchMode")} class="w-full">
+          <TabsTrigger value="blank" testID="branch-mode-blank" class="flex-1">{t("dialog.branch.blank")}</TabsTrigger>
+          <TabsTrigger value="fork" testID="branch-mode-fork" disabled={!current()} class="flex-1">
+            {t("dialog.branch.fork")}
+          </TabsTrigger>
+        </TabsList>
       </Tabs>
 
       <If when={mode() === "fork"}>
@@ -313,21 +301,18 @@ export function BranchDialog(props: {
                 <Checkbox
                   checked={chosen().includes(message().id)}
                   onChange={() => toggle(message().id)}
+                  size="sm"
                   class="min-h-[30px] px-[8px] flex-row items-center gap-[6px]"
-                  indicatorClass="w-[14px] h-[14px] rounded-full border border-rule-soft items-center justify-center checked:border-ink checked:bg-ink"
-                  indicator={
-                    <Text class="text-(--size-caption) text-background">
-                      {chosen().includes(message().id) ? "✓" : ""}
-                    </Text>
-                  }
                 >
-                  <Text
-                    class="text-(--size-label) text-muted-foreground flex-1"
-                    style={{ numberOfLines: 2 }}
-                  >
-                    {message().role === "user" ? `${t("common.you")}：` : `${t("common.agent")}：`}
-                    {message().text}
-                  </Text>
+                  <View class="flex-1 min-w-0">
+                    <Text
+                      class="text-(--size-label) text-muted-foreground"
+                      style={{ numberOfLines: 2 }}
+                    >
+                      {message().role === "user" ? `${t("common.you")}：` : `${t("common.agent")}：`}
+                      {message().text}
+                    </Text>
+                  </View>
                 </Checkbox>
               )}
             </Each>
@@ -388,7 +373,7 @@ export function ThinkDialog(props: {
     <PageDialog
       open={props.open}
       onOpenChange={(event) => props.onOpenChange(event.open)}
-      accessibilityLabel="Contemplate"
+      accessibilityLabel={t("dialog.think.title")}
       title={t("dialog.think.title")}
       leading={<Glyph mark="✳" />}
       trailing={
@@ -402,7 +387,7 @@ export function ThinkDialog(props: {
                 confirming.set(true);
               }
             }}
-            label="Clear Contemplate"
+            label={t("dialog.think.clear")}
             class="h-[28px] px-[8px]"
           >
             <Text class="text-(--size-caption) font-mono text-subtle">
@@ -426,19 +411,18 @@ export function ThinkDialog(props: {
       </View>
 
       <View class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[6px]">
-        <Input
+        <Textarea
           testID="think-input"
           autoFocus
           accessibilityLabel={t("a11y.contemplateContent")}
           value={draft()}
           onChange={(event) => draft.set(event.value)}
-          onSubmit={(event) => add(event.text)}
+          onSubmit={(event) => add(event.value)}
           placeholder={t("dialog.think.placeholder")}
-          multiline
           submitBehavior="submit"
+          variant="unstyled"
           class="w-full min-h-[34px] max-h-[120px] text-(--size-body) text-ink"
           style={{ backgroundColor: "transparent" }}
-          scrollbar={false}
         />
         <View class="flex-row items-center">
           <View class="flex-1" />
@@ -463,10 +447,10 @@ function ContemplateNote(props: {
         <Text class="text-(--size-body) leading-[1.7] text-ink">{props.message().text}</Text>
       </View>
       <View class="flex-row items-center gap-[8px]">
-        <Press onPress={props.onPark} testID="think-park" label="Park" class="h-[20px] px-[3px]">
+        <Press onPress={props.onPark} testID="think-park" label={t("dialog.think.park")} class="h-[28px] px-[6px]">
           <Text class="text-(--size-caption) font-mono text-subtle">{t("dialog.think.park")}</Text>
         </Press>
-        <Press onPress={props.onDraft} label={t("a11y.toComposer")} class="h-[20px] px-[3px]">
+        <Press onPress={props.onDraft} label={t("a11y.toComposer")} class="h-[28px] px-[6px]">
           <Text class="text-(--size-caption) font-mono text-subtle">{t("dialog.think.toDraft")}</Text>
         </Press>
       </View>
@@ -499,25 +483,24 @@ export function StashDialog(props: {
     <PageDialog
       open={props.open}
       onOpenChange={(event) => close(event.open)}
-      accessibilityLabel="Park a thought"
+      accessibilityLabel={t("dialog.stash.title")}
       title={t("dialog.stash.title")}
-      leading={<Glyph mark="◫" />}
+      leading={<Glyph mark="bookmark" />}
       class="max-w-[640px]"
     >
       <View class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[6px]">
-        <Input
+        <Textarea
           testID="park-input"
           accessibilityLabel={t("a11y.parkContent")}
           value={draft()}
           onChange={(event) => draft.set(event.value)}
-          onSubmit={(event) => park(event.text)}
-          placeholder="Park it; stay in flow…"
-          multiline
+          onSubmit={(event) => park(event.value)}
+          placeholder={t("dialog.stash.placeholder")}
           submitBehavior="submit"
           autoFocus
+          variant="unstyled"
           class="w-full min-h-[40px] max-h-[120px] text-(--size-body) text-ink"
           style={{ backgroundColor: "transparent" }}
-          scrollbar={false}
         />
         <View class="flex-row items-center gap-[8px]">
           <View class="flex-1" />
@@ -525,7 +508,7 @@ export function StashDialog(props: {
             onPress={() => park()}
             disabled={!draft().trim()}
             testID="park-save"
-            label="Park"
+            label={t("dialog.think.park")}
             class="h-[24px] px-[10px] bg-ink"
           >
             <Text class="text-(--size-label) text-background">{t("dialog.think.park")}</Text>
@@ -597,18 +580,16 @@ export function ReturnNoteDialog(props: {
       class="max-w-[640px]"
     >
       <View class="flex-col gap-[8px]">
-        <Input
+        <Textarea
           testID="return-note-input"
           accessibilityLabel={t("a11y.returnNoteInput")}
           value={draft()}
           onChange={(event) => draft.set(event.value)}
-          onSubmit={(event) => save(event.text)}
+          onSubmit={(event) => save(event.value)}
           placeholder={t("dialog.returnNote.placeholder")}
-          multiline
           submitBehavior="submit"
           autoFocus
-          class="w-full min-h-[64px] max-h-[140px] px-[9px] py-[8px] rounded-(--radius-control) border border-rule-soft bg-background text-(--size-body) text-ink placeholder:text-subtle"
-          scrollbar={false}
+          class="w-full min-h-[64px] max-h-[140px]"
         />
         <View class="flex-row items-center gap-[8px]">
           <View class="flex-1" />
@@ -712,80 +693,6 @@ export function ResetSessionDialog(props: {
   );
 }
 
-export function RenameDialog(props: {
-  store: FoveaStore;
-  /** Conversation being renamed, or null when the dialog is closed. */
-  target: string | null;
-  onClose: () => void;
-}) {
-  const store = props.store;
-  const draft = signal("");
-  const saving = signal(false);
-  let initializedTarget: string | null = null;
-  effect(() => {
-    const id = props.target;
-    if (id === initializedTarget) return;
-    initializedTarget = id;
-    if (!id) return;
-    const conversation = store.conversations().find((item) => item.id === id);
-    draft.set(conversation?.title ?? "");
-    saving.set(false);
-  });
-  const close = () => {
-    if (!saving()) props.onClose();
-  };
-  const save = async (value?: string) => {
-    const id = props.target;
-    const title = (value ?? draft()).trim();
-    if (!id || !title || saving()) return;
-    saving.set(true);
-    const ok = await store.renameConversation(id, title);
-    saving.set(false);
-    if (ok) {
-      store.showNotice(t("dialog.rename.done"));
-      props.onClose();
-    }
-  };
-  return (
-    <PageDialog
-      open={props.target !== null}
-      onOpenChange={(event) => {
-        if (!event.open) close();
-      }}
-      title={t("dialog.rename.title")}
-      leading={<Glyph mark="⑂" />}
-      class="max-w-[600px]"
-    >
-      <View class="flex-col gap-[8px]">
-        <Input
-          testID="rename-branch-input"
-          accessibilityLabel={t("a11y.branchTitle")}
-          value={draft()}
-          onChange={(event) => draft.set(event.value)}
-          onSubmit={(event) => void save(event.text)}
-          autoFocus
-          autoCapitalize="none"
-          autoCorrect={false}
-          class={fieldClass}
-        />
-        <View class="flex-row items-center gap-[8px]">
-          <View class="flex-1" />
-          <Press
-            testID="rename-branch-save"
-            onPress={() => void save()}
-            disabled={!draft().trim() || saving()}
-            label={t("a11y.saveBranchTitle")}
-            class={`${dialogActionClass} bg-ink`}
-          >
-            <Text class="text-(--size-label) text-background font-medium">
-              {saving() ? t("common.saving") : t("common.save")}
-            </Text>
-          </Press>
-        </View>
-      </View>
-    </PageDialog>
-  );
-}
 
 function ParkedDialogItem(props: {
   item: () => StashItem;

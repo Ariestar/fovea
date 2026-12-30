@@ -99,7 +99,7 @@ export function RowCell(props: {
             <NoteRow store={props.store} note={() => note().note} />
           </If>
           <If when={kind() === "history"}>
-            <PersistedRunRow run={() => history().run} />
+            <PersistedRunRow run={() => history().run} store={props.store} />
           </If>
         </View>
       </View>
@@ -133,6 +133,7 @@ function ArmBadge(props: { messageId: () => string }) {
     <View
       testID={`fork-arm-${props.messageId()}`}
       sharedBounds={reduceMotion() ? undefined : `fork-context:${props.messageId()}`}
+      sharedResize="clip"
       sharedTransition={branchTransition.back}
       class="ml-auto flex-row items-center gap-[5px] rounded-full bg-ink px-[8px] py-[3px]"
       style={motion.style}
@@ -157,16 +158,15 @@ function MessageRow(props: {
       when={props.message().role === "user"}
       else={
         <View class="flex-col py-[8px]" style={motion.style}>
-          <View class="flex-row items-center gap-[8px] mb-[4px]">
-            <Dot tone="ok" />
-            <Text class="text-(--size-caption) font-medium text-muted-foreground">{props.agentName()}</Text>
+          <View class="flex-row items-center gap-[8px] mb-[6px]">
+            <Text class="text-(--size-label) font-semibold text-ink">{props.agentName()}</Text>
             <View class="flex-1" />
             <If when={props.armed()}>
               <ArmBadge messageId={() => props.message().id} />
             </If>
           </View>
           <If when={props.run?.()}>
-            <PersistedRunMeta run={() => props.run!() as PersistedRun} />
+            <PersistedRunMeta run={() => props.run!() as PersistedRun} store={props.store} />
           </If>
           <MessageBody text={() => props.message().text} onContextMenu={props.onContextMenu} />
         </View>
@@ -176,7 +176,7 @@ function MessageRow(props: {
         when={isReadingLayout(props.message().text)}
         else={
           <View class="flex-col items-end py-[8px]" style={motion.style}>
-            <View class="flex-row items-center gap-[8px] mb-[4px]">
+            <View class="flex-row items-center gap-[8px] mb-[6px]">
               <Text class="text-(--size-caption) text-subtle">
                 {props.message().pending ? t("conversation.sending") : t("common.you")}
               </Text>
@@ -184,14 +184,14 @@ function MessageRow(props: {
                 <ArmBadge messageId={() => props.message().id} />
               </If>
             </View>
-            <View class="max-w-[86%] rounded-(--radius-panel) border border-rule-soft bg-bubble px-[12px] py-[9px]">
+            <View class="max-w-[86%] rounded-(--radius-panel) bg-bubble px-[16px] py-[11px]">
               <MessageBody text={() => props.message().text} onContextMenu={props.onContextMenu} />
             </View>
           </View>
         }
       >
         <View class="flex-col py-[8px]" style={motion.style}>
-          <View class="flex-row items-center gap-[8px] mb-[4px]">
+          <View class="flex-row items-center gap-[8px] mb-[6px]">
             <Text class="text-(--size-caption) font-medium text-muted-foreground">{t("common.you")}</Text>
             <View class="flex-1" />
             <If when={props.armed()}>
@@ -223,7 +223,7 @@ function ForkRow(props: {
         }}
         label={props.child().title}
         testID={`fork-${props.child().id}`}
-        class="h-[32px] px-[10px] gap-[6px] justify-start bg-surface max-w-full"
+        class="h-[30px] px-[8px] gap-[6px] justify-start max-w-full"
       >
         <View
           sharedElement={reduceMotion() ? undefined : `fork:${props.child().id}`}
@@ -231,7 +231,7 @@ function ForkRow(props: {
         >
           <Glyph mark="⑂" />
         </View>
-        <Text class="shrink min-w-0 text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
+        <Text class="shrink min-w-0 text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
           {props.child().title}
         </Text>
       </Press>

@@ -1,5 +1,5 @@
 import { LayoutAnimation, createMotion, effect, reduceMotion, signal } from "nsh";
-import type { Accessor, Motion, MotionSpec, MotionSpring, ViewStyle } from "nsh";
+import type { Accessor, Motion, MotionSpec, ViewStyle } from "nsh";
 
 /**
  * The app's one motion vocabulary. Components take durations, curves and
@@ -30,21 +30,18 @@ export const motionTokens = {
 export const branchTransition = {
   enter: { type: "bezier", duration: motionTokens.duration.emphasized, bezier: motionTokens.easing.enter },
   back: { type: "bezier", duration: motionTokens.duration.normal, bezier: motionTokens.easing.exit },
+  /** A selected surface travels between rows with the same spring as native reveals. */
+  selection: { type: "spring", ...motionTokens.spring.reveal },
 } as const;
 
 export type MotionSpeed = keyof typeof motionTokens.duration;
 export type MotionEase = keyof typeof motionTokens.easing;
-export type MotionSpringToken = keyof typeof motionTokens.spring;
 
 /** The shapes a view can enter or leave with. */
 export type MotionIntent = "fade" | "rise" | "drop" | "fromLeft" | "fromRight" | "pop";
 
 export function cssEasing(ease: MotionEase): `cubic-bezier(${string})` {
   return `cubic-bezier(${motionTokens.easing[ease].join(", ")})`;
-}
-
-export function motionSpring(token: MotionSpringToken): MotionSpring {
-  return motionTokens.spring[token];
 }
 
 /**
@@ -72,6 +69,15 @@ export function animateLayout(speed: MotionSpeed = "fast"): void {
   );
 }
 
+/** Shared bezier frame transition for measured pane reflow. */
+export function layoutReflow(speed: MotionSpeed = "fast") {
+  return {
+    type: "bezier" as const,
+    bezier: motionTokens.easing.standard,
+    duration: motionTokens.duration[speed],
+  };
+}
+
 /** One travel distance for every direction, on both axes. */
 export const motionTravel = 10;
 
@@ -82,21 +88,39 @@ const directionalChannels = {
   fromRight: { channel: "translateX", from: motionTravel },
 } as const;
 
-function startChannels(intent: MotionIntent): {
+function startChannels(
+  intent: MotionIntent,
+  options: MotionSpecOptions = {},
+): {
   opacity?: number;
   translateX?: number;
   translateY?: number;
   scale?: number;
 } {
   if (intent === "fade") return { opacity: 0 };
-  if (intent === "pop") return { opacity: 0, scale: 0.96 };
-  return { opacity: 0, [directionalChannels[intent].channel]: directionalChannels[intent].from };
+  if (intent === "pop") return { opacity: 0, scale: options.scale ?? 0.96 };
+  const { channel, from } = directionalChannels[intent];
+  const distance = options.distance;
+  const start = distance === undefined ? from : from < 0 ? -distance : distance;
+  return {
+    opacity: 0,
+    [channel]: start,
+    ...(options.scale === undefined ? {} : { scale: options.scale }),
+  };
+}
+
+export interface MotionSpecOptions {
+  /** Overrides the shared 10pt travel distance for a wider entrance. */
+  distance?: number;
+  /** Adds a matching initial scale for surfaces that also settle in size. */
+  scale?: number;
 }
 
 export function motionSpec(
   intent: MotionIntent,
   speed: MotionSpeed = "fast",
   entering = true,
+  options: MotionSpecOptions = {},
 ): MotionSpec {
   const duration = motionTokens.duration[speed];
   if (intent === "fade") {
@@ -107,36 +131,80 @@ export function motionSpec(
     };
   }
   if (intent === "pop") {
+    const scale = options.scale ?? 0.96;
     return {
       duration,
       easing: entering ? motionTokens.easing.enter : motionTokens.easing.exit,
       keyframes: entering
-        ? { opacity: [0, 1], scale: [0.96, 1] }
+        ? { opacity: [0, 1], scale: [scale, 1] }
         : { opacity: [1, 0], scale: [1, 0.98] },
     };
   }
   const { channel, from } = directionalChannels[intent];
+  const distance = options.distance;
+  const start = distance === undefined ? from : from < 0 ? -distance : distance;
   if (entering) {
+    const keyframes: Record<string, number[]> = { opacity: [0, 1], [channel]: [start, 0] };
+    if (options.scale !== undefined) keyframes.scale = [options.scale, 1];
     return {
       duration,
       easing: motionTokens.easing.enter,
-      keyframes: { opacity: [0, 1], [channel]: [from, 0] },
+      keyframes,
     };
   }
   return {
     duration,
     easing: motionTokens.easing.exit,
     spring: motionTokens.spring.exit,
-    keyframes: { opacity: [1, 0], [channel]: [0, from] },
+    keyframes: { opacity: [1, 0], [channel]: [0, start] },
   };
 }
 
 /** A one-shot entrance for content mounted when it becomes relevant. */
-export function enterMotion(intent: MotionIntent = "rise", speed: MotionSpeed = "fast"): Motion {
+export function enterMotion(
+  intent: MotionIntent = "rise",
+  speed: MotionSpeed = "fast",
+  options: MotionSpecOptions = {},
+): Motion {
   return createMotion({
-    initial: startChannels(intent),
+    initial: startChannels(intent, options),
+    enter: motionSpec(intent, speed, true, options),
+  });
+}
+
+/**
+ * Replays a shared entrance whenever `key` changes. Used by headers and
+ * section bodies so data refreshes inside one location stay still.
+ */
+export function createKeyedMotion<T>(
+  key: () => T,
+  options: { intent?: MotionIntent; speed?: MotionSpeed; playInitial?: boolean } = {},
+): Motion {
+  const intent = options.intent ?? "rise";
+  const speed = options.speed ?? "normal";
+  const motion = createMotion({
+    initial: options.playInitial ? startChannels(intent) : { opacity: 1 },
     enter: motionSpec(intent, speed, true),
   });
+  let current: T | undefined;
+  let initialized = false;
+  effect(() => {
+    const next = key();
+    if (!initialized) {
+      initialized = true;
+      current = next;
+      if (options.playInitial && !reduceMotion()) void motion.play(motionSpec(intent, speed, true));
+      return;
+    }
+    if (next === current) return;
+    current = next;
+    if (reduceMotion()) {
+      motion.reset();
+      return;
+    }
+    void motion.play(motionSpec(intent, speed, true));
+  });
+  return motion;
 }
 
 export interface PresenceOptions {
@@ -201,3 +269,52 @@ export function createPresence(open: () => boolean, options: PresenceOptions = {
 
   return { mounted, motion };
 }
+
+/** Shared semantic motion for list insertion, removal and reorder. */
+export function animateList(
+  speed: MotionSpeed = "fast",
+  enter: MotionIntent = "drop",
+  exit: MotionIntent = "fade",
+): void {
+  if (reduceMotion()) return;
+  const duration = motionTokens.duration[speed];
+  LayoutAnimation.configureNext({
+    duration,
+    create: motionSpec(enter, speed, true),
+    update: {
+      type: "bezier",
+      duration,
+      bezier: motionTokens.easing.standard,
+    },
+    delete: motionSpec(exit, speed, false),
+  });
+}
+
+/** Origin key of the full-page surface currently entering or leaving. */
+export const pageMorphKey = signal<string | null>(null);
+
+/** Shared-element props used by object-continuity surfaces such as Settings. */
+export function sharedBoundsProps(id: string): { sharedBounds?: string; sharedResize?: "clip"; sharedTransition?: typeof branchTransition.enter } {
+  if (reduceMotion()) return {};
+  return {
+    sharedBounds: id,
+    sharedResize: "clip",
+    sharedTransition: branchTransition.enter,
+  };
+}
+
+/** Direction of travel for content originating at an edge or a centered trigger. */
+export function originIntent(origin: "top" | "bottom" | "left" | "right" | "center"): MotionIntent {
+  switch (origin) {
+    case "top": return "drop";
+    case "bottom": return "rise";
+    case "left": return "fromLeft";
+    case "right": return "fromRight";
+    case "center": return "pop";
+  }
+}
+
+/** Compact trigger treatment for contextual chips inside the composer. */
+export const controlStyles = {
+  compactTrigger: "h-[28px] px-[6px] rounded-(--radius-control) text-(--size-label) text-muted-foreground hover:bg-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40",
+} as const;

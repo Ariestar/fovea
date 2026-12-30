@@ -56,6 +56,7 @@ fn test_agent() -> Agent {
         executable: PathBuf::from("/bin/fake-agent"),
         args: vec!["--acp".to_string()],
         cwd: PathBuf::from("."),
+        mcp_servers: Vec::new(),
     }
 }
 
@@ -623,7 +624,7 @@ async fn errors_and_cancel_are_terminal_events() {
         .unwrap();
     assert_eq!(
         drain(&mut rx).await,
-        vec![json!({"type":"error","id":"e1","message":"boom","seq":1})]
+        vec![json!({"type":"error","id":"e1","code":"RUN_FAILED","message":"boom","seq":1})]
     );
 
     let mut rx = sessions
@@ -640,7 +641,9 @@ async fn errors_and_cancel_are_terminal_events() {
     sessions.cancel("e2").await.unwrap();
     assert_eq!(
         drain(&mut rx).await,
-        vec![json!({"type":"error","id":"e2","message":"cancelled","seq":1})]
+        vec![
+            json!({"type":"error","id":"e2","code":"RUN_CANCELLED","message":"cancelled","seq":1})
+        ]
     );
     assert!(probe.entries().contains(&"cancel:1:e2".to_string()));
     // Cancelling a finished run is a no-op; unknown runs are rejected.
@@ -668,7 +671,7 @@ async fn errors_and_cancel_are_terminal_events() {
     let mut replay = sessions.resume("e1", 0).await.unwrap();
     assert_eq!(
         drain(&mut replay).await,
-        vec![json!({"type":"error","id":"e1","message":"boom","seq":1})]
+        vec![json!({"type":"error","id":"e1","code":"RUN_FAILED","message":"boom","seq":1})]
     );
 }
 
@@ -875,9 +878,10 @@ async fn runner_failures_become_error_events_and_sessions_recover() {
     assert_eq!(events.len(), 1);
     assert_eq!(
         events[0].as_object().unwrap().len(),
-        4,
-        "error events carry type, id, message and seq"
+        5,
+        "error events carry type, id, code, message and seq"
     );
+    assert_eq!(events[0]["code"], "RUN_FAILED");
     assert_eq!(events[0]["type"], "error");
     assert_eq!(events[0]["id"], "r1");
     assert_eq!(events[0]["seq"], 1);

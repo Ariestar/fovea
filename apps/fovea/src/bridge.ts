@@ -1,12 +1,23 @@
-import type {
-  AgentEvent,
-  ModelChoice,
-  PermissionMode,
-  PermissionOption,
-  PlanEntry,
-  Request,
-  Transport,
-} from "./transport";
+import {
+  CANCEL_FIELDS,
+  CLIENT_CAPABILITIES,
+  PERMISSION_DECISION_FIELDS,
+  PROMPT_FIELDS,
+  PROTOCOL_VERSION,
+  RESUME_FIELDS,
+  RPC_FIELDS,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  WIRE_ERROR_CODES,
+  isWireErrorCode,
+  type AgentEvent,
+  type ErrorCode,
+  type ModelChoice,
+  type PermissionMode,
+  type PermissionOption,
+  type PlanEntry,
+  type Request,
+} from "./protocol";
+import type { Transport } from "./transport";
 
 /**
  * Transport to the Rust `fovead` process over NSH's native WebSocket.
@@ -123,8 +134,12 @@ import type {
  * ```
  *
  * Without a config the transport is offline. It does not throw or retry;
- * `send()` reports `{ type: "error", id, message: "offline: …" }` so the UI can
- * explain why nothing ran.
+ * `send()` reports `{ type: "error", id, code: "TRANSPORT_OFFLINE", message: "offline: …" }`
+ * so the UI can explain why nothing ran.
+ *
+ * The handshake sends `protocolVersion` and the client capabilities in the
+ * `auth` frame and accepts both the legacy `{ type: "ready" }` reply and the
+ * negotiated `{ type: "ready", protocolVersion, capabilities }` reply.
  *
  * Tests: `bun test apps/fovea/src/bridge.test.ts` (the test file is Bun-only;
  * the app itself is type-checked by NSH).
@@ -145,28 +160,6 @@ const READY_TIMEOUT_MS = 10_000;
 const CLOSE_CLIENT = 1000;
 const CLOSE_FAILURE = 4001;
 const CLOSE_PROTOCOL = 4002;
-
-const PROMPT_FIELDS = [
-  "type",
-  "id",
-  "homeId",
-  "conversationId",
-  "agentId",
-  "text",
-  "permissionMode",
-  "model",
-  "config",
-  "mode",
-] as const;
-const CANCEL_FIELDS = ["type", "id"] as const;
-const PERMISSION_DECISION_FIELDS = [
-  "type",
-  "id",
-  "requestId",
-  "optionId",
-] as const;
-const RESUME_FIELDS = ["type", "id", "after"] as const;
-const RPC_FIELDS = ["type", "id", "method", "params"] as const;
 
 type State = "offline" | "connecting" | "authenticating" | "ready" | "closed";
 
@@ -237,6 +230,16 @@ class Bridge implements Transport {
   private outstanding = new Map<string, "prompt" | "resume" | "rpc">();
   /** Sequence bookkeeping per run id, including finished runs. */
   private runs = new Map<string, RunState>();
+  private protocolVersionValue = 0;
+  private capabilitiesValue: readonly string[] = [];
+
+  get protocolVersion(): number {
+    return this.protocolVersionValue;
+  }
+
+  get capabilities(): readonly string[] {
+    return this.capabilitiesValue;
+  }
 
   constructor(config?: { url: string; token: string }) {
     const check = checkConfig(config);
@@ -255,6 +258,7 @@ class Bridge implements Transport {
         this.emit({
           type: "error",
           id: check.id,
+          code: "INVALID_REQUEST",
           message: `invalid request: ${check.reason}; not sent`,
         });
         return;
@@ -264,13 +268,19 @@ class Bridge implements Transport {
     }
 
     if (this.state === "offline") {
-      this.emit({ type: "error", id: check.id, message: this.offlineReason });
+      this.emit({
+        type: "error",
+        id: check.id,
+        code: "TRANSPORT_OFFLINE",
+        message: this.offlineReason,
+      });
       return;
     }
     if (this.state === "closed") {
       this.emit({
         type: "error",
         id: check.id,
+        code: "TRANSPORT_OFFLINE",
         message: "offline: transport is closed; request was not sent",
       });
       return;
@@ -283,6 +293,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message:
               "cancel must reference an in-flight prompt or resumed run with the same id; not sent",
           });
@@ -296,6 +307,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `run id ${JSON.stringify(
               check.id,
             )} has already been used in this transport; prompts are not re-sent automatically, use a new id or resume the run`,
@@ -306,6 +318,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `a request with id ${JSON.stringify(check.id)} is already in flight; not sent`,
           });
           return;
@@ -332,6 +345,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `run ${JSON.stringify(
               check.id,
             )} is already finished; resume is not needed`,
@@ -342,6 +356,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `a resume for run ${JSON.stringify(check.id)} is already active; not sent`,
           });
           return;
@@ -350,6 +365,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `resume after ${after} is ahead of the last delivered seq ${run.lastSeq} for run ${JSON.stringify(
               check.id,
             )}; not sent`,
@@ -361,6 +377,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `a request with id ${JSON.stringify(check.id)} is already in flight; not sent`,
           });
           return;
@@ -391,6 +408,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `a request with id ${JSON.stringify(check.id)} is already in flight; not sent`,
           });
           return;
@@ -459,7 +477,14 @@ class Bridge implements Transport {
 
     const message =
       "offline: transport closed by the client; request was not completed and was not retried";
-    for (const id of ids) this.emit({ type: "error", id, message });
+    for (const id of ids) {
+      this.emit({
+        type: "error",
+        id,
+        code: "TRANSPORT_OFFLINE",
+        message,
+      });
+    }
     this.listeners.clear();
     this.notifyClose();
   }
@@ -540,10 +565,14 @@ class Bridge implements Transport {
     }
 
     if (this.state === "authenticating") {
-      if (
-        parsed.type === "ready" &&
-        Object.keys(parsed).length === 1
-      ) {
+      if (parsed.type === "ready") {
+        const ready = parseReadyFrame(parsed);
+        if (!ready.ok) {
+          this.protocolError(ready.reason);
+          return;
+        }
+        this.protocolVersionValue = ready.protocolVersion;
+        this.capabilitiesValue = ready.capabilities;
         this.state = "ready";
         this.clearReadyTimer();
         this.flushQueue();
@@ -647,6 +676,7 @@ class Bridge implements Transport {
       this.emit({
         type: "error",
         id: event.id,
+        code: "SEQUENCE_GAP",
         reason: "sequence-gap",
         message: `sequence gap for run ${JSON.stringify(
           event.id,
@@ -791,7 +821,14 @@ class Bridge implements Transport {
       }
     }
 
-    for (const id of ids) this.emit({ type: "error", id, message });
+    for (const id of ids) {
+      this.emit({
+        type: "error",
+        id,
+        code: "TRANSPORT_OFFLINE",
+        message,
+      });
+    }
     this.notifyClose();
   }
 
@@ -927,7 +964,12 @@ function checkConfig(config?: { url: string; token: string }): ConfigCheck | Inv
     };
   }
 
-  const authFrame = JSON.stringify({ type: "auth", token: rawToken });
+  const authFrame = JSON.stringify({
+    type: "auth",
+    token: rawToken,
+    protocolVersion: PROTOCOL_VERSION,
+    capabilities: [...CLIENT_CAPABILITIES],
+  });
   if (utf8Bytes(authFrame) > MAX_AUTH_FRAME_BYTES) {
     return {
       ok: false,
@@ -1044,6 +1086,18 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
         }
         mode = input.mode;
       }
+      let workspaceGeneration: number | undefined;
+      if (
+        input.workspaceGeneration !== undefined &&
+        input.workspaceGeneration !== null
+      ) {
+        if (!isSafeCount(input.workspaceGeneration)) {
+          return invalid(
+            "prompt.workspaceGeneration must be a non-negative safe integer",
+          );
+        }
+        workspaceGeneration = input.workspaceGeneration;
+      }
       outbound = {
         type: "prompt",
         id: rawId,
@@ -1055,6 +1109,7 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
         ...(model !== undefined ? { model } : {}),
         ...(config !== undefined ? { config } : {}),
         ...(mode !== undefined ? { mode } : {}),
+        ...(workspaceGeneration !== undefined ? { workspaceGeneration } : {}),
       };
       break;
     }
@@ -1166,6 +1221,51 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
     };
   }
   return { ok: true, id: rawId, type: outbound.type, frame };
+}
+
+function parseReadyFrame(
+  frame: Record<string, unknown>,
+):
+  | { ok: true; protocolVersion: number; capabilities: string[] }
+  | { ok: false; reason: string } {
+  const rawVersion = frame.protocolVersion;
+  let protocolVersion = 0;
+  if (rawVersion !== undefined) {
+    if (
+      typeof rawVersion !== "number" ||
+      !Number.isSafeInteger(rawVersion) ||
+      rawVersion < 1
+    ) {
+      return {
+        ok: false,
+        reason: "ready.protocolVersion must be a positive safe integer",
+      };
+    }
+    if (
+      !(SUPPORTED_PROTOCOL_VERSIONS as readonly number[]).includes(rawVersion)
+    ) {
+      return {
+        ok: false,
+        reason: `unsupported server protocol version ${rawVersion}; supported versions are ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`,
+      };
+    }
+    protocolVersion = rawVersion;
+  }
+  const rawCapabilities = frame.capabilities;
+  let capabilities: string[] = [];
+  if (rawCapabilities !== undefined) {
+    if (
+      !Array.isArray(rawCapabilities) ||
+      rawCapabilities.some((item) => typeof item !== "string")
+    ) {
+      return {
+        ok: false,
+        reason: "ready.capabilities must be an array of strings",
+      };
+    }
+    capabilities = rawCapabilities as string[];
+  }
+  return { ok: true, protocolVersion, capabilities };
 }
 
 function validateAgentEvent(
@@ -1378,10 +1478,28 @@ function validateAgentEvent(
       if (typeof frame.message !== "string") {
         return { ok: false, reason: "error.message must be a string" };
       }
+      let code: ErrorCode | undefined;
+      if (frame.code !== undefined) {
+        if (!isWireErrorCode(frame.code)) {
+          return {
+            ok: false,
+            reason: `error.code must be one of ${WIRE_ERROR_CODES.join(", ")}`,
+          };
+        }
+        code = frame.code;
+      }
       if (frame.seq === undefined) {
         // fovead's control errors (resume rejection, invalid request,
         // subscriber lag) are not part of a run sequence.
-        return { ok: true, event: { type: "error", id, message: frame.message } };
+        return {
+          ok: true,
+          event: {
+            type: "error",
+            id,
+            message: frame.message,
+            ...(code !== undefined ? { code } : {}),
+          },
+        };
       }
       if (!isValidSeq(frame.seq)) {
         return {
@@ -1396,6 +1514,7 @@ function validateAgentEvent(
           id,
           message: frame.message,
           seq: frame.seq,
+          ...(code !== undefined ? { code } : {}),
         },
       };
     }

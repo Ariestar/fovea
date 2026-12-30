@@ -109,13 +109,13 @@ settings.shortcuts.palette:
   zh-CN: 打开命令面板
 settings.shortcuts.park:
   en: Park a thought
-  zh-CN: Park 一个想法
+  zh-CN: 暂存想法
 settings.shortcuts.contemplate:
   en: Enter Contemplate
-  zh-CN: 进入 Contemplate
+  zh-CN: 进入沉思
 settings.shortcuts.spotlight:
   en: Toggle spotlight
-  zh-CN: 切换 Spotlight 聚焦
+  zh-CN: 切换专注模式
 settings.shortcuts.shortcuts:
   en: Keyboard shortcuts
   zh-CN: 查看快捷键
@@ -196,7 +196,7 @@ settings.storage.drafts:
   zh-CN: 未发送草稿
 settings.storage.parked:
   en: Parked thoughts
-  zh-CN: Parked 想法
+  zh-CN: 暂存的想法
 settings.storage.reading:
   en: Reading positions
   zh-CN: 阅读位置记录
@@ -354,7 +354,7 @@ dialog.branch.untitled:
   zh-CN: 未命名分支
 dialog.think.title:
   en: Contemplate
-  zh-CN: Contemplate
+  zh-CN: 沉思
 dialog.think.clear:
   en: Clear
   zh-CN: 清空
@@ -369,19 +369,19 @@ dialog.think.note:
   zh-CN: 记下
 dialog.think.park:
   en: Park
-  zh-CN: Park
+  zh-CN: 暂存
 dialog.think.toDraft:
   en: To composer
   zh-CN: 放到输入框
 dialog.stash.title:
   en: Park a thought
-  zh-CN: Park a thought
+  zh-CN: 暂存想法
 dialog.stash.placeholder:
   en: Park it; stay in flow…
-  zh-CN: Park it; stay in flow…
+  zh-CN: 先记下这个想法…
 dialog.stash.empty:
   en: Nothing parked yet.
-  zh-CN: Nothing parked yet.
+  zh-CN: 暂无暂存的想法
 dialog.returnNote.title:
   en: Return note
   zh-CN: 回来先看
@@ -409,12 +409,6 @@ dialog.reset.running:
 dialog.reset.done:
   en: Agent session reset
   zh-CN: 已重置 Agent 会话
-dialog.rename.title:
-  en: Rename branch
-  zh-CN: 重命名分支
-dialog.rename.done:
-  en: Branch renamed
-  zh-CN: 已重命名分支
 dialog.merge.title:
   en: Merge into parent
   zh-CN: Merge into parent
@@ -644,7 +638,7 @@ menu.blankFork:
   zh-CN: 新建空白子分支
 menu.park:
   en: Park a thought
-  zh-CN: Park a thought
+  zh-CN: 暂存想法
 attention.waitingAuth:
   en: Waiting for your permission
   zh-CN: 等待你的授权
@@ -806,7 +800,7 @@ workbench.permission:
   zh-CN: 权限模式
 workbench.permissionAsk:
   en: Ask
-  zh-CN: Ask · 询问权限
+  zh-CN: 询问权限
 workbench.permissionFull:
   en: Full access
   zh-CN: 完全访问
@@ -940,7 +934,7 @@ attention.runningLabel:
 
 composer.ask:
   en: Ask
-  zh-CN: Ask · 询问权限
+  zh-CN: 询问权限
 composer.fullAccess:
   en: Full access
   zh-CN: 完全访问
@@ -952,7 +946,7 @@ composer.offline:
   zh-CN: 离线
 composer.offlineHint:
   en: Offline — sending parks the thought locally
-  zh-CN: 离线：发送会把想法 Park 到本机，不会调用 Agent
+  zh-CN: 离线时，想法会暂存在本机
 composer.askHint:
   en: Agent asks before running tools
   zh-CN: 权限模式 Ask：Agent 执行前会询问权限
@@ -967,7 +961,7 @@ composer.noAgent:
   zh-CN: 未配置 Agent
 composer.noAgentHint:
   en: Choose an Agent or park the thought
-  zh-CN: 未配置 Agent：Send 不会执行，可选择 Agent 或先 Park
+  zh-CN: 未配置 Agent，可先暂存想法
 composer.newChat:
   en: New chat
   zh-CN: 新对话
@@ -1006,13 +1000,13 @@ composer.useCommand:
   zh-CN: "使用命令 /%{name}"
 composer.chooseAgent:
   en: Choose Agent
-  zh-CN: 选择 Agent（Agent scope）
+  zh-CN: 选择 Agent
 composer.closeAgentScope:
   en: Close Agent scope
-  zh-CN: 关闭 Agent scope
+  zh-CN: 关闭 Agent 选择器
 composer.parkHint:
   en: Park thought
-  zh-CN: Park 想法
+  zh-CN: 暂存想法
 composer.queue:
   en: Queue
   zh-CN: 排队
@@ -1333,6 +1327,15 @@ workbench.modelCurrent:
 workbench.noModelSet:
   en: No model
   zh-CN: 未设模型
+tray.tooltip:
+  en: Fovea — local daemon runs in background
+  zh-CN: Fovea — 本机守护进程在后台运行
+tray.show:
+  en: Show Fovea
+  zh-CN: 显示 Fovea
+tray.quit:
+  en: "Quit Fovea (stop local daemon)"
+  zh-CN: 退出 Fovea（后台任务继续）
 daemon.error.notFound:
   en: fovead not found; ensure it is on PATH
   zh-CN: 未找到 fovead；请确保它在 PATH 中
@@ -1342,9 +1345,6 @@ daemon.error.connect:
 daemon.error.restarting:
   en: Local daemon exited; restarting…
   zh-CN: 本机守护进程退出，正在重启…
-daemon.error.exited:
-  en: Local daemon exited
-  zh-CN: 本机守护进程已退出
 notice.copiedMessage:
   en: Message copied
   zh-CN: 已复制消息
@@ -1415,7 +1415,7 @@ a11y.toComposer:
   zh-CN: 放到输入框
 a11y.parkContent:
   en: Parked thought
-  zh-CN: Park 内容
+  zh-CN: 暂存内容
 a11y.returnNoteInput:
   en: Return note
   zh-CN: 回来先看的备注
@@ -1431,12 +1431,6 @@ a11y.cancelReset:
 a11y.confirmReset:
   en: Confirm session reset
   zh-CN: 确认重置 Agent 会话
-a11y.branchTitle:
-  en: Branch title
-  zh-CN: 分支标题
-a11y.saveBranchTitle:
-  en: Save branch title
-  zh-CN: 保存分支标题
 a11y.mergeSummary:
   en: Merge summary
   zh-CN: 合入摘要
@@ -1515,16 +1509,16 @@ store.branchNameRequired:
   zh-CN: 分支需要一个名字
 store.parkedOffline:
   en: Parked locally; it will not be sent automatically
-  zh-CN: 离线：想法已 Park 到本机，不会自动发送
+  zh-CN: 离线：想法已暂存到本机，不会自动发送
 store.pickAgentOrPark:
   en: Choose an Agent, or park this thought
-  zh-CN: 请选择 Agent，或先 Park 这条想法
+  zh-CN: 请选择 Agent，或先暂存这条想法
 store.worktreeNeedsProject:
   en: A worktree needs a project first
   zh-CN: 独立 Worktree 需要先选择项目
 store.parkedLocally:
   en: Parked locally
-  zh-CN: 已 Park 到本机
+  zh-CN: 已暂存到本机
 store.connectToCreateDirective:
   en: Connect before creating a directive
   zh-CN: 连接后才能创建指令
@@ -1595,9 +1589,6 @@ run.interruptedUnrecoverable:
 daemon.error.spawn:
   en: "Could not start fovead: %{error}"
   zh-CN: "无法启动 fovead：%{error}"
-common.commands:
-  en: Commands
-  zh-CN: 命令
 
 store.disconnectRunUnknown:
   en: "Connection lost while \"%{title}\" was running; the result is unknown."
@@ -1641,9 +1632,6 @@ store.failed.updateRunSettings:
 store.failed.bindProject:
   en: "Could not bind project: %{message}"
   zh-CN: "绑定项目失败：%{message}"
-store.failed.removeWorktree:
-  en: "Could not remove worktree: %{message}"
-  zh-CN: "移除 Worktree 失败：%{message}"
 store.failed.addProject:
   en: "Could not add project: %{message}"
   zh-CN: "添加项目失败：%{message}"
@@ -1885,3 +1873,300 @@ workspace.stage:
 workspace.unstage:
   en: Unstage
   zh-CN: 取消暂存
+sidebar.commands:
+  en: Search commands
+  zh-CN: 搜索命令
+sidebar.working:
+  en: Working
+  zh-CN: 进行中
+sidebar.snoozed:
+  en: Snoozed
+  zh-CN: 稍后处理
+sidebar.quiet:
+  en: Quiet
+  zh-CN: 其他分支
+sidebar.wake:
+  en: Wake
+  zh-CN: 恢复
+attention.needs:
+  en: Needs you
+  zh-CN: 待你处理
+attention.machine:
+  en: Quietly running
+  zh-CN: 后台运行
+attention.settled:
+  en: Settled
+  zh-CN: 已完成
+composer.prompt:
+  en: Message %{name}…
+  zh-CN: 给 %{name} 发消息…
+composer.scope:
+  en: Agent scope
+  zh-CN: 选择 Agent
+composer.saveOffline:
+  en: Park offline
+  zh-CN: 离线暂存
+workspace.title:
+  en: Workspace
+  zh-CN: 工作区
+topbar.focus:
+  en: Focus on conversation
+  zh-CN: 专注对话
+topbar.exitFocus:
+  en: Exit focus
+  zh-CN: 退出专注
+run.plan:
+  en: Plan
+  zh-CN: 执行计划
+command.blank:
+  en: New blank branch
+  zh-CN: 新建空白分支
+command.copy:
+  en: Copy branch transcript
+  zh-CN: 复制分支记录
+command.reset:
+  en: Reset Agent session
+  zh-CN: 重置 Agent 会话
+command.note:
+  en: Leave a return note
+  zh-CN: 留下返回备注
+command.sidebar:
+  en: Toggle sidebar
+  zh-CN: 切换侧栏
+command.workspace:
+  en: Toggle workspace
+  zh-CN: 切换工作区
+command.terminal:
+  en: Open Agent TUI
+  zh-CN: 打开 Agent 终端界面
+command.composer:
+  en: Focus composer
+  zh-CN: 聚焦输入框
+command.worktree:
+  en: Open worktree
+  zh-CN: 查看分支总览
+command.focus:
+  en: Toggle spotlight
+  zh-CN: 切换专注模式
+command.settings:
+  en: Open settings
+  zh-CN: 打开设置
+command.branch:
+  en: Open branch
+  zh-CN: 打开分支
+command.empty:
+  en: No matches
+  zh-CN: 没有匹配的命令
+command.palette:
+  en: Command palette
+  zh-CN: 命令面板
+attention.directive:
+  en: Directive
+  zh-CN: 指令
+sidebar.match:
+  en: Open matching message in %{title}
+  zh-CN: 打开「%{title}」中的匹配消息
+composer.mode:
+  en: Mode
+  zh-CN: 模式
+workspace.moreFiles:
+  en: Load more files
+  zh-CN: 加载更多文件
+workspace.renameBranch:
+  en: Rename branch
+  zh-CN: 重命名分支
+workspace.branchNewName:
+  en: New branch name
+  zh-CN: 新分支名
+workspace.deleteBranch:
+  en: Delete
+  zh-CN: 删除
+workspace.confirmDeleteBranch:
+  en: Confirm delete
+  zh-CN: 确认删除
+workspace.manageBranches:
+  en: Manage branches
+  zh-CN: 管理分支
+command.openFile:
+  en: Open file
+  zh-CN: 打开文件
+workspace.worktrees:
+  en: Worktrees
+  zh-CN: Worktrees
+workspace.pruneWorktrees:
+  en: Prune stale
+  zh-CN: 清理失效项
+workspace.prStatus:
+  en: Pull request
+  zh-CN: Pull request
+workspace.prRefresh:
+  en: Refresh PR status
+  zh-CN: 刷新 PR 状态
+workspace.prChecks:
+  en: "%{successful}/%{total} checks passed · %{pending} pending · %{failing} failing"
+  zh-CN: "%{successful}/%{total} 项检查通过 · %{pending} 待运行 · %{failing} 失败"
+workspace.prNoPr:
+  en: No pull request status available
+  zh-CN: 暂无 PR 状态
+workbench.ledger.acp:
+  en: ACP
+  zh-CN: ACP
+workbench.ledger.models:
+  en: Model selector
+  zh-CN: 模型选择
+workbench.ledger.options:
+  en: Session options
+  zh-CN: 会话配置
+workbench.ledger.modes:
+  en: Session modes
+  zh-CN: 会话模式
+workbench.ledger.commands:
+  en: Slash commands
+  zh-CN: 斜杠命令
+workbench.ledger.tui:
+  en: Interactive CLI
+  zh-CN: 交互式 CLI
+workbench.ledger.account:
+  en: Account / quota
+  zh-CN: 账户 / 配额
+workbench.ledger.observed:
+  en: Observed
+  zh-CN: 已观测
+workbench.ledger.declared:
+  en: Declared
+  zh-CN: 已声明
+workbench.ledger.available:
+  en: Available
+  zh-CN: 可用
+workbench.ledger.unverified:
+  en: Unverified
+  zh-CN: 未验证
+workbench.ledger.unsupported:
+  en: Unsupported
+  zh-CN: 不支持
+workbench.ledger.sessionDeclared:
+  en: Session capabilities observed
+  zh-CN: 已观测到会话能力
+workbench.ledger.notObserved:
+  en: Not observed yet
+  zh-CN: 尚未观测
+workbench.ledger.notDeclared:
+  en: Not declared
+  zh-CN: 未声明
+workbench.ledger.countDeclared:
+  en: "%{count} declared"
+  zh-CN: "已声明 %{count} 项"
+workbench.ledger.unsupportedDetail:
+  en: Host did not resolve an interactive executable
+  zh-CN: 宿主未解析到交互式可执行文件
+workbench.ledger.accountDetail:
+  en: Login, plan and quota are not exposed by ACP
+  zh-CN: ACP 未暴露登录、套餐与配额信息
+settings.storage.exportHome:
+  en: Home bundle
+  zh-CN: Home 备份
+settings.storage.export:
+  en: Export
+  zh-CN: 导出
+settings.storage.importHome:
+  en: Import Home
+  zh-CN: 导入 Home
+settings.storage.import:
+  en: Import
+  zh-CN: 导入
+settings.storage.exported:
+  en: Exported bundle
+  zh-CN: 已导出备份
+settings.storage.importDone:
+  en: Home bundle imported
+  zh-CN: 已导入 Home 备份
+settings.storage.exportFailed:
+  en: "Export failed: %{message}"
+  zh-CN: "导出失败：%{message}"
+settings.storage.importFailed:
+  en: "Import failed: %{message}"
+  zh-CN: "导入失败：%{message}"
+attention.openDecision:
+  en: Open
+  zh-CN: 查看
+terminal.split:
+  en: Split
+  zh-CN: 分屏
+terminal.unsplit:
+  en: Unsplit
+  zh-CN: 取消分屏
+workspace.tabPreview:
+  en: Preview
+  zh-CN: 预览
+preview.url:
+  en: Preview URL
+  zh-CN: 预览地址
+preview.open:
+  en: Open
+  zh-CN: 打开
+preview.reload:
+  en: Reload preview
+  zh-CN: 刷新预览
+preview.empty:
+  en: Enter a local development URL to preview it here
+  zh-CN: 输入本地开发地址即可在这里预览
+preview.invalidUrl:
+  en: Enter a valid http or https URL
+  zh-CN: 请输入有效的 http 或 https 地址
+workspace.stageHunk:
+  en: Stage hunk
+  zh-CN: 暂存该 hunk
+workspace.revertHunk:
+  en: Revert hunk
+  zh-CN: 还原该 hunk
+workspace.confirmRevertHunk:
+  en: Confirm revert
+  zh-CN: 确认还原
+workspace.compareWorking:
+  en: Compare working tree
+  zh-CN: 对比工作区
+workspace.showCommit:
+  en: Show commit
+  zh-CN: 查看提交
+store.failed.gitDiff:
+  en: "Could not read Git diff: %{message}"
+  zh-CN: "读取 Git Diff 失败：%{message}"
+settings.storage.exportAs:
+  en: Export as…
+  zh-CN: 另存为…
+workspace.split:
+  en: Split panel
+  zh-CN: 分屏面板
+workspace.diagnostics:
+  en: Diagnostics
+  zh-CN: 诊断
+attention.receipts:
+  en: Receipts
+  zh-CN: 回执
+composer.agentCount:
+  en: "%{count} available"
+  zh-CN: "%{count} 个可用"
+composer.searchAgents:
+  en: Search agents
+  zh-CN: 搜索 Agent
+composer.noMatchingAgents:
+  en: No matching agents
+  zh-CN: 没有匹配的 Agent
+composer.agentCapabilities:
+  en: "%{commands} commands · %{modes} modes"
+  zh-CN: "%{commands} 命令 · %{modes} 模式"
+workbench.ledger.skills:
+  en: Skills
+  zh-CN: Skills
+workbench.ledger.mcp:
+  en: MCP servers
+  zh-CN: MCP 服务
+workbench.ledger.integrationsDetail:
+  en: "%{mcp} MCP servers · %{skills} skills from system configuration"
+  zh-CN: "系统配置中的 %{mcp} 个 MCP 服务 · %{skills} 个 Skills"
+workbench.ledger.integrationsPending:
+  en: Not scanned
+  zh-CN: 尚未扫描
+workbench.ledger.integrationsUnsupported:
+  en: No native configuration adapter for this Agent
+  zh-CN: 该 Agent 没有原生配置适配器

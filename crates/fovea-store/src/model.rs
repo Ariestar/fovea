@@ -154,6 +154,10 @@ pub struct AgentProfile {
     pub created_at: String,
 }
 
+fn is_initial_generation(value: &u32) -> bool {
+    *value == 0
+}
+
 /// Per-conversation execution binding: project, worktree, and agent overrides.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -162,9 +166,24 @@ pub struct ConversationScope {
     pub project_id: Option<String>,
     pub worktree_path: Option<String>,
     pub worktree_branch: Option<String>,
+    /// Monotonically changes when the workspace binding changes, including A → B → A.
+    #[serde(default, skip_serializing_if = "is_initial_generation")]
+    pub workspace_generation: u32,
     pub agent_id: Option<String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
+}
+
+/// One durable daemon-owned queued prompt. `request_json` freezes the target.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedPromptRecord {
+    pub id: String,
+    pub line_id: String,
+    pub request_json: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub created_at: String,
 }
 
 /// Persisted ACP session id for one `(conversation, agent, cwd)` triple.

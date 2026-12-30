@@ -8,7 +8,7 @@ Fovea 的本地存储闭环库：Home 协调、无项目创作线与消息、事
 <data_root>/
   catalog.json                     # Home 列表 + 默认 Home（version 1）
   homes/<home_id>/
-    home.db                        # 每个 Home 独立的 SQLite 数据库（rusqlite bundled，schema user_version 2）
+    home.db                        # 每个 Home 独立的 SQLite 数据库（rusqlite bundled，schema user_version 4）
     credentials.json               # 预留给本地凭据；库不创建、不读取、不迁移
 ```
 
@@ -17,7 +17,7 @@ Fovea 的本地存储闭环库：Home 协调、无项目创作线与消息、事
 - 所有记录类型均可 serde 序列化；时间戳为 UTC RFC 3339（毫秒）。
 - 所有数据访问都显式传 `home_id`；每个 Home 一个数据库文件，跨 Home 访问返回 not found。
 - 消息在行内 `seq` 从 1 连续递增。
-- 每个 Home 数据库使用 `PRAGMA user_version` 记录 schema 版本：新库直接创建为版本 2；打开版本 1 的旧库时自动事务迁移到 2（只新增 `merges` 表及索引，不修改既有行与消息）；其他版本（如未来版本）返回 `CorruptHome`，不自动改写。
+- 每个 Home 数据库使用 `PRAGMA user_version` 记录 schema 版本：新库直接创建为版本 4；旧库按顺序事务迁移（v1 增加 `merges`，v2 增加执行配置表，v3 增加工作区绑定版本与 `run_chunks` 增量表），不修改既有行与消息；未知的新版本返回 `CorruptHome`，不自动改写。
 
 ## 创作线与分行
 
@@ -62,7 +62,7 @@ pub struct MergeRecord {
   - 只追加 `merges` 行：不修改 source/target，不改写、不搬移、不删除任何消息或创作线；失败不写任何内容；
   - source 与 target 的父子关系不设限（可反向、可任意两线）；同一 source 可多次合入，每次生成独立的 `merge_` UUID 记录。
 - `list_merges(home_id, conversation_id)`：不传 `conversation_id` 返回该 Home 全部记录；传入时返回该创作线作为 source 或 target 参与的全部记录，均按创建顺序；不存在的 ID 返回空列表。Home 之间严格隔离。
-- schema 版本 2 新增 `merges` 表（`source_line_id` / `target_line_id` 外键引用 `lines`，`CHECK (source_line_id <> target_line_id)`）与 `idx_merges_source` / `idx_merges_target` 索引；版本 1 的 Home 库在 `Store::open` / 打开连接时自动迁移到 2，既有数据无损。
+- schema 版本 2 曾新增 `merges` 表（`source_line_id` / `target_line_id` 外键引用 `lines`，`CHECK (source_line_id <> target_line_id)`）与 `idx_merges_source` / `idx_merges_target` 索引；版本 1 的 Home 库在 `Store::open` / 打开连接时自动迁移到 2，既有数据无损。
 - 不提供删除、更新或自动改写消息的方法；合流记录只是手动采纳结论的持久化凭据。
 
 ## 离线迁移
@@ -72,19 +72,19 @@ pub struct MergeRecord {
 ```json
 {
   "format": "fovea.home.bundle",
-  "format_version": 2,
+  "format_version": 3,
   "exported_at": "...",
   "checksum": { "algorithm": "sha256", "digest": "<64 hex>" },
-  "payload": { "home": {}, "lines": [], "messages": [], "merges": [] }
+  "payload": { "home": {}, "lines": [], "messages": [], "merges": [], "projects": [], "agents": [], "scopes": [], "runs": [] }
 }
 ```
 
-`lines` 中保留 `parent_line_id` / `selected_message_ids`，`messages` 保留全部行内消息，`merges` 保留全部手动合流记录（含 `message_ids` 数组）。校验和按 `payload` 的紧凑 JSON 字段顺序（`home, lines, messages, merges`）计算；导出前同样校验合流记录，被篡改的库会以 `CorruptHome` 拒绝导出且不留下输出文件。
+`lines` 中保留 `parent_line_id` / `selected_message_ids`，`messages` 保留全部行内消息，`merges` 保留全部手动合流记录（含 `message_ids` 数组）。校验和按 `payload` 的紧凑 JSON 字段顺序（`home, lines, messages, merges, projects, agents, scopes, runs`）计算；导出前同样校验合流记录，被篡改的库会以 `CorruptHome` 拒绝导出且不留下输出文件。
 
 `Store::import_home(data_root, bundle_path)` 是关联函数（不要求先 `open`）：
 
 - 先完整解析并校验：JSON 结构、format / format_version、SHA-256 校验和、ID 格式、消息归属与连续 `seq`、分行父线存在且无环、选中上下文属于父线、合流记录 ID 唯一且 source/target 存在且不同、`message_ids` 属于 source 线、无重复 ID 等；校验阶段不触碰目标目录。
-- 当前版本（`format_version = 2`）严格拒绝未知字段；旧版 `format_version = 1` bundle（payload 仅 `home / lines / messages`，校验和按旧字段顺序计算）仍可导入，`merges` 为空；version 1 若夹带 `merges` 字段会被拒绝，不静默丢弃数据；未知/更新版本返回 `IncompatibleBundle`。
+- 当前版本（`format_version = 3`）严格拒绝未知字段；旧版 `format_version = 1/2` bundle（payload 仅 `home / lines / messages`，校验和按旧字段顺序计算）仍可导入，`merges` 为空；version 1 若夹带 `merges` 字段会被拒绝，不静默丢弃数据；未知/更新版本返回 `IncompatibleBundle`。
 - 目标已有同 ID Home 或同名目录 → `HomeConflict`，不覆盖、不修改目标。
 - 先在 `<data_root>/.home-*.tmp/` 建库并校验（外键延迟到提交检查，行顺序无关），再原子改名为 `homes/<home_id>`，最后原子写 `catalog.json`；若最后一步失败则回滚已发布的 Home 目录并清理空目录。
 - 导入到空数据目录时，导入的 Home 成为默认 Home；已初始化的数据目录保留原默认 Home，只追加导入的 Home。

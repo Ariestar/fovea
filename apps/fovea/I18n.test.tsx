@@ -31,6 +31,16 @@ test("language selector switches the interface between Chinese and English", asy
   expect(joined(app)).toContain("Settings");
   expect(written(app)).not.toContain("主题");
 
+  await app.press("id:settings-close");
+  await app.waitFor("id:sidebar-search");
+  expect(app.texts("id:sidebar-search").join(" ")).toContain("Search commands");
+  expect(app.texts("id:top-stash").join(" ")).toContain("Park a thought");
+  await app.press("id:sidebar-search");
+  await app.waitFor("id:command-toggle-workspace");
+  expect(app.texts("id:command-toggle-workspace").join(" ")).toContain("Toggle workspace");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:command-palette", { state: "gone" });
+  await openLanguage(app);
   await choose(app, "zh-CN");
   await app.waitUntil(() => joined(app).includes("语言"));
   expect(written(app)).toContain("主题");

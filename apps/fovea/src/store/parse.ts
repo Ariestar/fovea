@@ -12,7 +12,7 @@ import type {
   ProjectInfo,
   Run,
 } from "../model";
-import type { DetectedAgent, AgentProbe } from "./types";
+import type { DetectedAgent, AgentProbe, AgentIntegrations } from "./types";
 
 export function parseHomes(raw: unknown): HomeInfo[] {
   return Array.isArray(raw)
@@ -93,6 +93,19 @@ export function toAgentProbe(raw: unknown, agentId: string): AgentProbe {
     ok: record.ok === true,
     version: text(record.version),
     detail: text(record.detail),
+  };
+}
+
+export function toAgentIntegrations(raw: unknown, agentId: string): AgentIntegrations {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const names = (value: unknown) =>
+    Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  return {
+    agentId: typeof record.agentId === "string" && record.agentId.length > 0 ? record.agentId : agentId,
+    adapter: typeof record.adapter === "string" && record.adapter.length > 0 ? record.adapter : null,
+    mcpServers: names(record.mcpServers),
+    skills: names(record.skills),
+    detail: null,
   };
 }
 

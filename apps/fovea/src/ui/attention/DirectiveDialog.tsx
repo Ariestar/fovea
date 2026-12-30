@@ -1,5 +1,5 @@
 import { signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
+
 import { t } from "nsh/i18n";
 import { PageDialog } from "../PageDialog";
 import { Glyph, Press } from "../atoms";
@@ -12,6 +12,7 @@ import {
 } from "../dialogParts";
 import { criteriaFromLines } from "../../model";
 import type { FoveaStore } from "../../store";
+import { Input, Textarea } from "nsh-ui";
 
 /** Minimal conditional-directive composer; authority and acceptance stay with fovead. */
 export function DirectiveDialog(props: { store: FoveaStore; onClose: () => void }) {
@@ -94,16 +95,14 @@ export function DirectiveDialog(props: { store: FoveaStore; onClose: () => void 
         />
       </Labeled>
       <Labeled label={t("dialog.directive.criteria").toUpperCase()}>
-        <Input
+        <Textarea
           testID="directive-criteria"
           accessibilityLabel={t("a11y.directiveCriteria")}
           value={criteria()}
           onChange={(event) => criteria.set(event.value)}
           placeholder={t("dialog.directive.criteriaPlaceholder")}
-          multiline
           submitBehavior="newline"
           class={`${areaClass} min-h-[64px] max-h-[120px]`}
-          scrollbar={false}
         />
       </Labeled>
       <View class="flex-row items-start gap-[8px]">

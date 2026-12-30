@@ -1,6 +1,6 @@
 //! Resolves stored agent profiles and the working directory of a conversation.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use fovea_acp::PermissionMode;
@@ -59,12 +59,14 @@ pub(crate) fn workspace_root(
 /// Converts a stored agent profile into a runtime agent for ACP prompts.
 pub(crate) fn runtime_agent(agent: &AgentProfile, cwd: PathBuf) -> Result<crate::sessions::Agent> {
     ensure!(
-        std::path::Path::new(&agent.executable).is_absolute(),
+        Path::new(&agent.executable).is_absolute(),
         "agent executable must be absolute"
     );
+    let mcp_servers = crate::agent_integrations::mcp_servers_for_agent(agent, &cwd)?;
     Ok(crate::sessions::Agent {
         executable: PathBuf::from(&agent.executable),
         args: agent.args.clone(),
         cwd,
+        mcp_servers,
     })
 }

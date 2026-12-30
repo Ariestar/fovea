@@ -653,6 +653,7 @@ async fn missing_executable_returns_spawn_error() {
         dir.path().join("definitely-missing-agent"),
         Vec::new(),
         dir.path().to_path_buf(),
+        Vec::new(),
         command_rx,
         event_tx,
     )
@@ -674,6 +675,7 @@ async fn relative_cwd_is_rejected() {
         PathBuf::from("agent"),
         Vec::new(),
         PathBuf::from("relative/path"),
+        Vec::new(),
         command_rx,
         event_tx,
     )

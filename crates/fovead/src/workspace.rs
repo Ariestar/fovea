@@ -4,25 +4,33 @@
 //! configuration. Clients never pass filesystem roots; relative paths are
 //! confined to that canonical directory.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub(crate) mod exec;
+mod scan;
+
 const MAX_ENTRIES: usize = 1000;
 const MAX_FILE_BYTES: usize = 512 * 1024;
 const MAX_WRITE_BYTES: usize = 512 * 1024;
 const MAX_DIFF_BYTES: usize = 512 * 1024;
+const MAX_GIT_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CLI_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_COMMIT_MESSAGE_BYTES: usize = 4000;
+const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
+const CLI_TIMEOUT: Duration = Duration::from_secs(120);
 const SKIPPED_DIRS: [&str; 3] = [".git", "node_modules", "target"];
 fn is_skipped_dir(name: &str) -> bool {
     name.starts_with('.') || SKIPPED_DIRS.contains(&name)
 }
-const MAX_INDEX_FILES: usize = 2000;
 const MAX_INDEX_DEPTH: usize = 32;
 const MAX_SEARCH_RESULTS: usize = 50;
 const MAX_SEARCH_FILE_BYTES: u64 = 256 * 1024;
@@ -66,8 +74,43 @@ struct LogParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IndexParams {
+    #[serde(default)]
+    offset: Option<usize>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BranchCreateParams {
     name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BranchRenameParams {
+    #[serde(default)]
+    from: Option<String>,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HunkParams {
+    path: String,
+    side: String,
+    start: u32,
+    end: u32,
+    action: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BranchDeleteParams {
+    name: String,
+    #[serde(default)]
+    force: Option<bool>,
 }
 
 /// Runs one workspace RPC against the already-resolved workspace directory.
@@ -84,6 +127,10 @@ pub(crate) fn call(root: &Path, method: &str, params: Value) -> Result<Value> {
         fields.remove(key);
     }
     match method {
+        "workspace.diagnostics" => {
+            ensure!(fields.is_empty(), "unexpected workspace.diagnostics params");
+            workspace_diagnostics(&root)
+        }
         "workspace.files" => {
             let path = take_path(&mut fields)?;
             let relative = path.unwrap_or_default();
@@ -98,12 +145,19 @@ pub(crate) fn call(root: &Path, method: &str, params: Value) -> Result<Value> {
             }))
         }
         "workspace.index" => {
-            ensure!(fields.is_empty(), "unexpected workspace.index params");
-            workspace_index(&root)
+            let params: IndexParams = serde_json::from_value(Value::Object(fields))?;
+            let offset = params.offset.unwrap_or(0);
+            let limit = params.limit.unwrap_or(500).clamp(1, 500);
+            let index = scan::index(&root, offset, limit)?;
+            Ok(json!({
+                "files": index.files, "truncated": index.truncated,
+                "offset": offset, "nextOffset": (offset + limit <= index.total).then_some(offset + limit),
+                "total": index.total,
+            }))
         }
         "workspace.stamp" => {
             ensure!(fields.is_empty(), "unexpected workspace.stamp params");
-            Ok(json!({ "stamp": workspace_stamp(&root) }))
+            Ok(json!({ "stamp": scan::stamp(&root) }))
         }
         "workspace.search" => {
             let query = fields
@@ -223,32 +277,34 @@ pub(crate) fn call(root: &Path, method: &str, params: Value) -> Result<Value> {
             );
             let body = params.body.unwrap_or_default();
             ensure!(body.len() <= 100_000, "pull request body is too long");
-            let mut command = Command::new("cafe");
-            command.current_dir(&root);
-            command.args([
+            let mut args: Vec<OsString> = [
                 "pr",
                 "create",
                 "--title",
                 title,
                 "--body",
-                &body,
+                body.as_str(),
                 "--no-input",
                 "--yes",
                 "--no-browser",
                 "--no-update-check",
                 "--format",
                 "json",
-            ]);
+            ]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
             if let Some(base) = params
                 .base
                 .as_deref()
                 .map(str::trim)
                 .filter(|b| !b.is_empty())
             {
-                command.args(["--base", base]);
+                args.push("--base".into());
+                args.push(base.into());
             }
             if params.draft {
-                command.arg("--draft");
+                args.push("--draft".into());
             }
             if let Some(key) = params
                 .submission_key
@@ -257,25 +313,38 @@ pub(crate) fn call(root: &Path, method: &str, params: Value) -> Result<Value> {
                 .filter(|key| !key.is_empty())
             {
                 ensure!(key.len() <= 200, "submission key is too long");
-                command.args(["--submission-key", key]);
+                args.push("--submission-key".into());
+                args.push(key.into());
             }
-            let output = command.output().context(
-                "failed to run the cafe CLI; install GitCafe CLI to create pull requests",
-            )?;
-            ensure!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
+            let output = exec::run(exec::ExecRequest {
+                program: "cafe",
+                args,
+                cwd: Some(&root),
+                env: &[],
+                output_limit: MAX_CLI_OUTPUT_BYTES,
+                timeout: CLI_TIMEOUT,
+                cancel: None,
+                label: "cafe",
+            })
+            .context("failed to run the cafe CLI; install GitCafe CLI to create pull requests")?;
+            ensure!(output.success(), "{}", output.failure_message("cafe"));
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let parsed: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
+            ensure!(
+                !output.truncated(),
+                "cafe response truncated; verify PR status before retrying"
+            );
+            let parsed: Value = serde_json::from_str(&stdout)
+                .context("invalid cafe response; verify PR status before retrying")?;
             let url = parsed
                 .get("url")
                 .and_then(Value::as_str)
                 .or_else(|| parsed.get("html_url").and_then(Value::as_str))
                 .or_else(|| parsed.pointer("/pr/url").and_then(Value::as_str))
                 .map(str::to_owned);
-            Ok(json!({ "url": url, "output": stdout.trim() }))
+            Ok(json!({
+                "url": url,
+                "truncated": output.stdout_truncated,
+            }))
         }
         "git.log" => {
             let params: LogParams =
@@ -299,16 +368,64 @@ pub(crate) fn call(root: &Path, method: &str, params: Value) -> Result<Value> {
             let check = run_git(&root, &["check-ref-format", "--branch", name])?;
             ensure!(check.status.success(), "invalid branch name '{}'", name);
             let switched = run_git(&root, &["switch", "-c", name])?;
-            ensure!(
-                switched.status.success(),
-                "{}",
-                String::from_utf8_lossy(&switched.stderr).trim()
-            );
+            ensure!(switched.status.success(), "{}", git_error(&switched));
+            scan::invalidate(&root);
             Ok(json!({ "branch": name }))
+        }
+        "git.branch.rename" => {
+            let params: BranchRenameParams = serde_json::from_value(Value::Object(fields))
+                .context("invalid git.branch.rename params")?;
+            let name = params.name.trim();
+            ensure!(!name.is_empty(), "branch name must not be empty");
+            ensure!(name.chars().count() <= 200, "branch name is too long");
+            validate_branch_name(&root, name)?;
+            let mut args: Vec<String> = vec!["branch".into(), "-m".into()];
+            if let Some(from) = params
+                .from
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                validate_branch_name(&root, from)?;
+                args.push(from.into());
+            }
+            args.push(name.into());
+            let moved = run_git(&root, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+            ensure!(moved.status.success(), "{}", git_error(&moved));
+            scan::invalidate(&root);
+            Ok(json!({ "branch": name }))
+        }
+        "git.branch.delete" => {
+            let params: BranchDeleteParams = serde_json::from_value(Value::Object(fields))
+                .context("invalid git.branch.delete params")?;
+            let name = params.name.trim();
+            validate_branch_name(&root, name)?;
+            let head = run_git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+            ensure!(
+                !(head.status.success() && String::from_utf8_lossy(&head.stdout).trim() == name),
+                "cannot delete the checked-out branch"
+            );
+            let flag = if params.force == Some(true) {
+                "-D"
+            } else {
+                "-d"
+            };
+            let deleted = run_git(&root, &["branch", flag, name])?;
+            ensure!(deleted.status.success(), "{}", git_error(&deleted));
+            scan::invalidate(&root);
+            Ok(json!({ "deleted": name }))
         }
         "git.branches" => {
             ensure!(fields.is_empty(), "unexpected git.branches params");
             git_branches(&root)
+        }
+        "git.worktrees" => {
+            ensure!(fields.is_empty(), "unexpected git.worktrees params");
+            git_worktrees(&root)
+        }
+        "git.worktree.prune" => {
+            ensure!(fields.is_empty(), "unexpected git.worktree.prune params");
+            git_worktree_prune(&root)
         }
         "git.switch" => {
             let branch = fields
@@ -317,6 +434,27 @@ pub(crate) fn call(root: &Path, method: &str, params: Value) -> Result<Value> {
                 .context("branch must be a string")?;
             ensure!(fields.is_empty(), "unexpected git.switch params");
             git_switch(&root, &branch)
+        }
+        "git.snapshot" => {
+            ensure!(fields.is_empty(), "unexpected git.snapshot params");
+            git_snapshot(&root)
+        }
+        "git.diff_ref" => {
+            let hash = fields
+                .remove("hash")
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .context("hash must be a string")?;
+            ensure!(fields.is_empty(), "unexpected git.diff_ref params");
+            git_diff_ref(&root, &hash)
+        }
+        "git.pr.status" => {
+            ensure!(fields.is_empty(), "unexpected git.pr.status params");
+            git_pr_status(&root)
+        }
+        "git.hunk" => {
+            let params: HunkParams =
+                serde_json::from_value(Value::Object(fields)).context("invalid git.hunk params")?;
+            git_apply_hunk(&root, params)
         }
         _ => bail!("unknown workspace method"),
     }
@@ -361,71 +499,6 @@ fn resolve_existing(root: &Path, relative: &str) -> Result<PathBuf> {
 struct Entries {
     entries: Vec<Value>,
     truncated: bool,
-}
-
-fn workspace_stamp(root: &Path) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    use std::time::UNIX_EPOCH;
-
-    fn walk(dir: &Path, depth: usize, hasher: &mut DefaultHasher, count: &mut usize) {
-        if depth > MAX_INDEX_DEPTH || *count >= MAX_INDEX_FILES {
-            return;
-        }
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if *count >= MAX_INDEX_FILES {
-                break;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let path = entry.path();
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
-            if metadata.is_dir() {
-                if is_skipped_dir(&name) {
-                    continue;
-                }
-                path.to_string_lossy().hash(hasher);
-                metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_nanos())
-                    .hash(hasher);
-                walk(&path, depth + 1, hasher, count);
-            } else if metadata.is_file() {
-                *count += 1;
-                path.to_string_lossy().hash(hasher);
-                metadata.len().hash(hasher);
-                metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_nanos())
-                    .hash(hasher);
-            }
-        }
-    }
-
-    let mut hasher = DefaultHasher::new();
-    let mut count = 0;
-    walk(root, 0, &mut hasher, &mut count);
-    for name in [".git/index", ".git/HEAD"] {
-        if let Ok(metadata) = fs::metadata(root.join(name)) {
-            name.hash(&mut hasher);
-            metadata.len().hash(&mut hasher);
-            metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .hash(&mut hasher);
-        }
-    }
-    format!("{:016x}", hasher.finish())
 }
 
 fn list_dir(dir: &Path, relative: &str) -> Result<Entries> {
@@ -575,58 +648,6 @@ fn search_dir(
     Ok(())
 }
 
-fn workspace_index(root: &Path) -> Result<Value> {
-    let mut files = Vec::new();
-    let mut truncated = false;
-    index_dir(root, "", 0, &mut files, &mut truncated)?;
-    Ok(json!({ "files": files, "truncated": truncated }))
-}
-
-fn index_dir(
-    dir: &Path,
-    relative: &str,
-    depth: usize,
-    files: &mut Vec<Value>,
-    truncated: &mut bool,
-) -> Result<()> {
-    if depth >= MAX_INDEX_DEPTH {
-        *truncated = true;
-        return Ok(());
-    }
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .with_context(|| format!("reading directory: {relative}"))?
-        .filter_map(std::result::Result::ok)
-        .collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        if *truncated {
-            break;
-        }
-        let name = entry.file_name().to_string_lossy().to_string();
-        if is_skipped_dir(&name) {
-            continue;
-        }
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let path = if relative.is_empty() {
-            name.clone()
-        } else {
-            format!("{relative}/{name}")
-        };
-        if file_type.is_dir() {
-            let _ = index_dir(&entry.path(), &path, depth + 1, files, truncated);
-        } else if file_type.is_file() {
-            if files.len() >= MAX_INDEX_FILES {
-                *truncated = true;
-                break;
-            }
-            files.push(json!({ "name": name, "path": path, "kind": "file" }));
-        }
-    }
-    Ok(())
-}
-
 fn read_text_file(path: &Path) -> Result<TextFile> {
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut bytes = Vec::new();
@@ -708,6 +729,7 @@ fn write_text_file(root: &Path, relative: &str, text: &str, base_revision: &str)
         let _ = fs::remove_file(&temp);
     }
     result?;
+    scan::invalidate(root);
     Ok(json!({
         "path": relative,
         "text": text,
@@ -746,6 +768,7 @@ fn create_text_file(root: &Path, relative: &str) -> Result<Value> {
     options
         .open(&file)
         .with_context(|| format!("creating {relative}"))?;
+    scan::invalidate(root);
     let content = read_text_file(&file)?;
     Ok(json!({
         "path": relative,
@@ -755,36 +778,54 @@ fn create_text_file(root: &Path, relative: &str) -> Result<Value> {
     }))
 }
 
-fn run_git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
-    Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .arg("-c")
-        .arg("core.quotepath=false")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(args)
-        .output()
-        .context("failed to run git")
+fn run_git(root: &Path, args: &[&str]) -> Result<exec::CommandOutput> {
+    let output = run_git_with(root, args, MAX_GIT_OUTPUT_BYTES, GIT_TIMEOUT)?;
+    ensure!(
+        !output.timed_out && !output.cancelled && !output.truncated(),
+        "{}",
+        output.failure_message("git")
+    );
+    Ok(output)
+}
+
+fn run_git_with(
+    root: &Path,
+    args: &[&str],
+    output_limit: usize,
+    timeout: Duration,
+) -> Result<exec::CommandOutput> {
+    let mut full_args: Vec<OsString> = vec![
+        "-C".into(),
+        root.as_os_str().to_owned(),
+        "-c".into(),
+        "core.quotepath=false".into(),
+    ];
+    full_args.extend(args.iter().map(OsString::from));
+    exec::run(exec::ExecRequest {
+        program: "git",
+        args: full_args,
+        cwd: None,
+        env: &[("GIT_TERMINAL_PROMPT", "0")],
+        output_limit,
+        timeout,
+        cancel: None,
+        label: "git",
+    })
 }
 
 fn git_repo(root: &Path) -> Result<bool> {
     let output = run_git(root, &["rev-parse", "--is-inside-work-tree"])?;
+    if output.timed_out || output.cancelled {
+        bail!("{}", git_error(&output));
+    }
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim() == "true");
     }
     Ok(false)
 }
 
-fn git_error(output: &std::process::Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !stderr.is_empty() {
-        return stderr;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !stdout.is_empty() {
-        return stdout;
-    }
-    format!("git failed with {}", output.status)
+fn git_error(output: &exec::CommandOutput) -> String {
+    output.failure_message("git")
 }
 
 fn rename_workspace_entry(root: &Path, from: &str, to: &str) -> Result<Value> {
@@ -839,6 +880,7 @@ fn rename_workspace_entry(root: &Path, from: &str, to: &str) -> Result<Value> {
         "cannot move a path inside itself"
     );
     fs::rename(&source, &destination).with_context(|| format!("renaming {from} to {to}"))?;
+    scan::invalidate(root);
     Ok(json!({ "from": from, "to": to }))
 }
 
@@ -861,6 +903,7 @@ fn delete_workspace_entry(root: &Path, relative: &str) -> Result<Value> {
     } else {
         fs::remove_file(&target).with_context(|| format!("deleting {relative}"))?;
     }
+    scan::invalidate(root);
     Ok(json!({ "path": relative }))
 }
 
@@ -870,6 +913,7 @@ fn git_stage_all(root: &Path) -> Result<Value> {
     if !output.status.success() {
         bail!("{}", git_error(&output));
     }
+    scan::invalidate(root);
     git_status(root)
 }
 
@@ -882,6 +926,7 @@ fn git_unstage_all(root: &Path) -> Result<Value> {
             bail!("{}", git_error(&cached));
         }
     }
+    scan::invalidate(root);
     git_status(root)
 }
 
@@ -891,6 +936,7 @@ fn git_stage(root: &Path, path: &str) -> Result<Value> {
     if !output.status.success() {
         bail!("{}", git_error(&output));
     }
+    scan::invalidate(root);
     git_status(root)
 }
 
@@ -903,6 +949,7 @@ fn git_unstage(root: &Path, path: &str) -> Result<Value> {
             bail!("{}", git_error(&cached));
         }
     }
+    scan::invalidate(root);
     git_status(root)
 }
 
@@ -912,13 +959,15 @@ fn git_commit(root: &Path, message: &str) -> Result<Value> {
     if !output.status.success() {
         bail!("{}", git_error(&output));
     }
+    scan::invalidate(root);
     git_status(root)
 }
 
 fn git_push(root: &Path) -> Result<Value> {
     ensure!(git_repo(root)?, "workspace is not a git repository");
-    let output = run_git(root, &["push"])?;
+    let output = run_git_with(root, &["push"], MAX_GIT_OUTPUT_BYTES, GIT_NETWORK_TIMEOUT)?;
     if output.status.success() {
+        scan::invalidate(root);
         return git_status(root);
     }
     let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
@@ -934,10 +983,16 @@ fn git_push(root: &Path) -> Result<Value> {
             validate_branch_name(root, &branch)?;
             let origin = run_git(root, &["remote", "get-url", "origin"])?;
             if origin.status.success() {
-                let pushed = run_git(root, &["push", "--set-upstream", "origin", &branch])?;
+                let pushed = run_git_with(
+                    root,
+                    &["push", "--set-upstream", "origin", &branch],
+                    MAX_GIT_OUTPUT_BYTES,
+                    GIT_NETWORK_TIMEOUT,
+                )?;
                 if !pushed.status.success() {
                     bail!("{}", git_error(&pushed));
                 }
+                scan::invalidate(root);
                 return git_status(root);
             }
         }
@@ -977,6 +1032,10 @@ fn git_branches(root: &Path) -> Result<Value> {
     if !output.status.success() {
         bail!("{}", git_error(&output));
     }
+    ensure!(
+        !output.truncated(),
+        "git branches output exceeded the capture limit"
+    );
     let mut branches = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         let Some((head, name)) = line.split_once('\x1f') else {
@@ -994,6 +1053,456 @@ fn git_branches(root: &Path) -> Result<Value> {
     Ok(json!({ "branches": branches }))
 }
 
+fn git_pr_provider(root: &Path) -> &'static str {
+    if let Ok(output) = run_git(root, &["remote", "get-url", "cafe"])
+        && output.status.success()
+    {
+        return "gitcafe";
+    }
+    if let Ok(output) = run_git(root, &["remote", "get-url", "origin"]) {
+        let url = String::from_utf8_lossy(&output.stdout).to_lowercase();
+        if url.contains("github.com") {
+            return "github";
+        }
+    }
+    "gitcafe"
+}
+
+fn count_checks(entries: &[Value]) -> (u32, u32, u32, u32, u32, Vec<Value>) {
+    let (mut pending, mut failing, mut successful, mut skipped) = (0, 0, 0, 0);
+    let mut contexts = Vec::new();
+    for item in entries {
+        let Some(object) = item.as_object() else {
+            continue;
+        };
+        let name = object
+            .get("name")
+            .or_else(|| object.get("context"))
+            .and_then(Value::as_str)
+            .unwrap_or("check");
+        let raw = object
+            .get("bucket")
+            .or_else(|| object.get("conclusion"))
+            .or_else(|| object.get("state"))
+            .or_else(|| object.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("pending");
+        let normalized = raw.to_ascii_uppercase();
+        let bucket = if matches!(
+            normalized.as_str(),
+            "SUCCESS" | "PASS" | "PASSED" | "NEUTRAL"
+        ) {
+            successful += 1;
+            "successful"
+        } else if matches!(normalized.as_str(), "SKIPPED" | "SKIPPING") {
+            skipped += 1;
+            "skipped"
+        } else if matches!(
+            normalized.as_str(),
+            "FAILURE"
+                | "FAILED"
+                | "ERROR"
+                | "CANCELLED"
+                | "TIMED_OUT"
+                | "ACTION_REQUIRED"
+                | "STARTUP_FAILURE"
+                | "FAIL"
+        ) {
+            failing += 1;
+            "failing"
+        } else {
+            pending += 1;
+            "pending"
+        };
+        contexts.push(json!({ "name": name, "state": bucket, "raw": raw }));
+    }
+    (
+        pending,
+        failing,
+        successful,
+        skipped,
+        pending + failing + successful + skipped,
+        contexts,
+    )
+}
+
+fn git_pr_status(root: &Path) -> Result<Value> {
+    ensure!(git_repo(root)?, "workspace is not a git repository");
+    let provider = git_pr_provider(root);
+    let (program, args): (&str, Vec<OsString>) = if provider == "github" {
+        (
+            "gh",
+            [
+                "pr",
+                "view",
+                "--json",
+                "number,title,state,url,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,headRefName",
+            ]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+        )
+    } else {
+        (
+            "cafe",
+            [
+                "pr",
+                "status",
+                "--format",
+                "json",
+                "--agent",
+                "--no-input",
+                "--no-browser",
+                "--no-update-check",
+            ]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+        )
+    };
+    let output = match exec::run(exec::ExecRequest {
+        program,
+        args,
+        cwd: Some(root),
+        env: &[],
+        output_limit: MAX_CLI_OUTPUT_BYTES,
+        timeout: CLI_TIMEOUT,
+        cancel: None,
+        label: "forge read-only query",
+    }) {
+        Ok(output) => output,
+        Err(error) => {
+            return Ok(json!({
+                "available": false,
+                "provider": provider,
+                "detail": format!("{error:#}"),
+            }));
+        }
+    };
+    if !output.success() {
+        return Ok(json!({
+            "available": false,
+            "provider": provider,
+            "detail": output.failure_message("forge").trim().to_owned(),
+        }));
+    }
+    ensure!(!output.truncated(), "forge response truncated");
+    let payload: Value =
+        serde_json::from_slice(&output.stdout).context("forge returned invalid JSON")?;
+    if provider == "github" {
+        let object = payload
+            .as_object()
+            .context("unexpected GitHub PR status shape")?;
+        let rollup = object
+            .get("statusCheckRollup")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let (pending, failing, successful, skipped, total, contexts) = count_checks(rollup);
+        return Ok(json!({
+            "available": true,
+            "provider": provider,
+            "repository": Value::Null,
+            "branch": object.get("headRefName").cloned().unwrap_or(Value::Null),
+            "number": object.get("number").cloned().unwrap_or(Value::Null),
+            "title": object.get("title").cloned().unwrap_or(Value::Null),
+            "url": object.get("url").cloned().unwrap_or(Value::Null),
+            "mergeState": object
+                .get("mergeStateStatus")
+                .or_else(|| object.get("state"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown"),
+            "mergeable": object.get("mergeable").cloned().unwrap_or(Value::Null),
+            "reviewDecision": object.get("reviewDecision").cloned().unwrap_or(Value::Null),
+            "reasons": [],
+            "headOid": Value::Null,
+            "checks": {
+                "pending": pending, "failing": failing, "successful": successful,
+                "skipped": skipped, "total": total, "contexts": contexts,
+            },
+        }));
+    }
+    let data = payload.get("data").unwrap_or(&payload);
+    let merge = data.get("merge").unwrap_or(data);
+    let checks = data.get("checks");
+    let contexts = checks
+        .and_then(|value| value.get("contexts"))
+        .or_else(|| checks.and_then(|value| value.get("items")))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let (pending, failing, successful, skipped, total, normalized_contexts) =
+        count_checks(contexts);
+    let reasons: Vec<Value> = merge
+        .get("reasons")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    if let Some(text) = item.as_str() {
+                        json!({ "code": text, "message": text })
+                    } else {
+                        json!({
+                            "code": item.get("code").and_then(Value::as_str).unwrap_or("reason"),
+                            "message": item.get("message").and_then(Value::as_str).unwrap_or(""),
+                        })
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let context = payload.get("context");
+    Ok(json!({
+        "available": true,
+        "provider": provider,
+        "repository": context.and_then(|value| value.get("repository")).cloned().unwrap_or(Value::Null),
+        "branch": context.and_then(|value| value.get("branch")).cloned().unwrap_or(Value::Null),
+        "number": Value::Null,
+        "title": Value::Null,
+        "url": Value::Null,
+        "mergeState": merge.get("state").and_then(Value::as_str).unwrap_or("unknown"),
+        "mergeable": merge.get("permitted").cloned().unwrap_or(Value::Null),
+        "reviewDecision": Value::Null,
+        "reasons": reasons,
+        "headOid": data.get("headOid").cloned().unwrap_or(Value::Null),
+        "checks": {
+            "pending": pending, "failing": failing, "successful": successful,
+            "skipped": skipped, "total": total, "contexts": normalized_contexts,
+        },
+    }))
+}
+
+fn parse_hunk_range(header: &str) -> Option<((u32, u32), (u32, u32))> {
+    let mut parts = header.split_whitespace();
+    if parts.next()? != "@@" {
+        return None;
+    }
+    let old = parts.next()?.trim_start_matches('-');
+    let new = parts.next()?.trim_start_matches('+');
+    let parse = |value: &str| -> Option<(u32, u32)> {
+        let mut split = value.split(',');
+        let start: u32 = split.next()?.parse().ok()?;
+        let count: u32 = match split.next() {
+            Some(text) => text.parse().ok()?,
+            None => 1,
+        };
+        Some((start, count))
+    };
+    Some((parse(old)?, parse(new)?))
+}
+
+fn git_apply_hunk(root: &Path, params: HunkParams) -> Result<Value> {
+    ensure!(git_repo(root)?, "workspace is not a git repository");
+    validate_relative(&params.path)?;
+    ensure!(!params.path.is_empty(), "path must not be empty");
+    ensure!(
+        matches!(params.side.as_str(), "old" | "new"),
+        "side must be old or new"
+    );
+    ensure!(
+        matches!(params.action.as_str(), "stage" | "revert"),
+        "action must be stage or revert"
+    );
+    ensure!(params.start <= params.end, "invalid line range");
+    let output = run_git_with(
+        root,
+        &["diff", "--no-ext-diff", "--no-color", "--", &params.path],
+        MAX_DIFF_BYTES,
+        GIT_TIMEOUT,
+    )?;
+    if output.timed_out || output.cancelled {
+        bail!("{}", git_error(&output));
+    }
+    ensure!(output.status.success(), "{}", git_error(&output));
+    ensure!(
+        !output.stdout_truncated,
+        "git diff output exceeded the capture limit"
+    );
+    let diff = String::from_utf8_lossy(&output.stdout);
+    let mut header: Vec<&str> = Vec::new();
+    let mut hunks: Vec<Vec<&str>> = Vec::new();
+    let mut current: Option<Vec<&str>> = None;
+    for line in diff.lines() {
+        if line.starts_with("@@ ") {
+            if let Some(hunk) = current.take() {
+                hunks.push(hunk);
+            }
+            current = Some(vec![line]);
+        } else if let Some(hunk) = current.as_mut() {
+            hunk.push(line);
+        } else {
+            header.push(line);
+        }
+    }
+    if let Some(hunk) = current.take() {
+        hunks.push(hunk);
+    }
+    ensure!(!hunks.is_empty(), "no unstaged hunk for this file");
+    let mut selected: Vec<&[&str]> = Vec::new();
+    for hunk in &hunks {
+        let Some(((old_start, old_count), (new_start, new_count))) =
+            hunk.first().and_then(|line| parse_hunk_range(line))
+        else {
+            continue;
+        };
+        let (start_line, count) = if params.side == "old" {
+            (old_start, old_count)
+        } else {
+            (new_start, new_count)
+        };
+        if count == 0 {
+            continue;
+        }
+        let first = start_line.saturating_sub(1);
+        let last = first.saturating_add(count.saturating_sub(1));
+        if params.start <= last && params.end >= first {
+            selected.push(hunk.as_slice());
+        }
+    }
+    ensure!(!selected.is_empty(), "selection is outside changed hunks");
+    let mut patch = header.join("\n");
+    patch.push('\n');
+    for hunk in selected {
+        patch.push_str(&hunk.join("\n"));
+        patch.push('\n');
+    }
+    let patch_path = std::env::temp_dir().join(format!(
+        "fovea-hunk-{}.patch",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::write(&patch_path, patch.as_bytes())?;
+    let path_text = patch_path
+        .to_str()
+        .context("patch path is not UTF-8")?
+        .to_owned();
+    let mut args: Vec<&str> = vec!["apply", "--check"];
+    if params.action == "revert" {
+        args.push("--reverse");
+    } else {
+        args.push("--cached");
+    }
+    args.extend(["--whitespace=nowarn", path_text.as_str()]);
+    let check = run_git(root, &args);
+    if !check.as_ref().is_ok_and(|result| result.status.success()) {
+        let _ = fs::remove_file(&patch_path);
+        ensure!(
+            false,
+            "{}",
+            check
+                .map(|result| git_error(&result))
+                .unwrap_or_else(|error| error.to_string())
+        );
+    }
+    let mut apply_args: Vec<&str> = vec!["apply"];
+    if params.action == "revert" {
+        apply_args.push("--reverse");
+    } else {
+        apply_args.push("--cached");
+    }
+    apply_args.extend(["--whitespace=nowarn", path_text.as_str()]);
+    let apply = run_git(root, &apply_args);
+    let _ = fs::remove_file(&patch_path);
+    let apply = apply?;
+    ensure!(apply.status.success(), "{}", git_error(&apply));
+    scan::invalidate(root);
+    git_status(root)
+}
+
+fn git_worktrees(root: &Path) -> Result<Value> {
+    if !git_repo(root)? {
+        return Ok(json!({ "worktrees": [] }));
+    }
+    let output = run_git(root, &["worktree", "list", "--porcelain"])?;
+    if !output.status.success() {
+        bail!("{}", git_error(&output));
+    }
+    ensure!(
+        !output.truncated(),
+        "git worktree output exceeded the capture limit"
+    );
+    let mut worktrees = Vec::new();
+    let mut path: Option<String> = None;
+    let mut head: Option<String> = None;
+    let mut branch: Option<String> = None;
+    let mut detached = false;
+    let push_entry = |worktrees: &mut Vec<Value>,
+                      path: &mut Option<String>,
+                      head: &mut Option<String>,
+                      branch: &mut Option<String>,
+                      detached: &mut bool| {
+        if let Some(path_value) = path.take() {
+            let is_main = worktrees.is_empty();
+            worktrees.push(json!({
+                "path": path_value,
+                "head": head.take(),
+                "branch": branch.take(),
+                "detached": *detached,
+                "main": is_main,
+                "current": false,
+            }));
+        }
+        *head = None;
+        *branch = None;
+        *detached = false;
+    };
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if line.trim().is_empty() {
+            push_entry(
+                &mut worktrees,
+                &mut path,
+                &mut head,
+                &mut branch,
+                &mut detached,
+            );
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("worktree ") {
+            push_entry(
+                &mut worktrees,
+                &mut path,
+                &mut head,
+                &mut branch,
+                &mut detached,
+            );
+            path = Some(value.trim().to_owned());
+        } else if let Some(value) = line.strip_prefix("HEAD ") {
+            head = Some(value.trim().to_owned());
+        } else if let Some(value) = line.strip_prefix("branch ") {
+            branch = Some(value.trim().trim_start_matches("refs/heads/").to_owned());
+        } else if line.trim() == "detached" {
+            detached = true;
+        }
+    }
+    push_entry(
+        &mut worktrees,
+        &mut path,
+        &mut head,
+        &mut branch,
+        &mut detached,
+    );
+    if let Ok(canonical_root) = root.canonicalize() {
+        for worktree in &mut worktrees {
+            if let Some(path) = worktree.get("path").and_then(Value::as_str)
+                && Path::new(path).canonicalize().ok().as_deref() == Some(canonical_root.as_path())
+                && let Some(object) = worktree.as_object_mut()
+            {
+                object.insert("current".into(), Value::Bool(true));
+            }
+        }
+    }
+    Ok(json!({ "worktrees": worktrees }))
+}
+
+fn git_worktree_prune(root: &Path) -> Result<Value> {
+    ensure!(git_repo(root)?, "workspace is not a git repository");
+    let output = run_git(root, &["worktree", "prune", "--expire", "now"])?;
+    if !output.status.success() {
+        bail!("{}", git_error(&output));
+    }
+    git_worktrees(root)
+}
+
 fn git_switch(root: &Path, branch: &str) -> Result<Value> {
     ensure!(git_repo(root)?, "workspace is not a git repository");
     validate_branch_name(root, branch)?;
@@ -1002,6 +1511,10 @@ fn git_switch(root: &Path, branch: &str) -> Result<Value> {
         bail!("{}", git_error(&status));
     }
     ensure!(
+        !status.truncated(),
+        "git status output exceeded the capture limit"
+    );
+    ensure!(
         status.stdout.is_empty(),
         "working tree has uncommitted changes; commit them before switching branches"
     );
@@ -1009,6 +1522,7 @@ fn git_switch(root: &Path, branch: &str) -> Result<Value> {
     if !output.status.success() {
         bail!("{}", git_error(&output));
     }
+    scan::invalidate(root);
     git_status(root)
 }
 
@@ -1026,6 +1540,9 @@ fn git_log(root: &Path, limit: u32) -> Result<Value> {
             "--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI",
         ],
     )?;
+    if output.timed_out || output.cancelled {
+        bail!("{}", git_error(&output));
+    }
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
         let lowered = message.to_lowercase();
@@ -1035,8 +1552,12 @@ fn git_log(root: &Path, limit: u32) -> Result<Value> {
         {
             return Ok(json!({ "commits": [] }));
         }
-        bail!("{}", message.trim());
+        bail!("{}", git_error(&output));
     }
+    ensure!(
+        !output.truncated(),
+        "git log output exceeded the capture limit"
+    );
     let mut commits = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         let parts: Vec<&str> = line.split('\x1f').collect();
@@ -1060,7 +1581,7 @@ fn git_show(root: &Path, hash: &str) -> Result<Value> {
         !hash.is_empty() && hash.len() <= 40 && hash.chars().all(|ch| ch.is_ascii_hexdigit()),
         "invalid commit hash"
     );
-    let output = run_git(
+    let output = run_git_with(
         root,
         &[
             "show",
@@ -1070,24 +1591,133 @@ fn git_show(root: &Path, hash: &str) -> Result<Value> {
             "--patch",
             hash,
         ],
+        MAX_DIFF_BYTES,
+        GIT_TIMEOUT,
     )?;
+    if output.timed_out || output.cancelled {
+        bail!("{}", git_error(&output));
+    }
     if !output.status.success() {
         bail!("{}", git_error(&output));
     }
-    let mut bytes = output.stdout;
-    let truncated = bytes.len() > MAX_DIFF_BYTES;
-    if truncated {
-        bytes.truncate(MAX_DIFF_BYTES);
-        while std::str::from_utf8(&bytes).is_err() && !bytes.is_empty() {
-            bytes.pop();
-        }
-    }
-    let patch = String::from_utf8_lossy(&bytes);
+    let patch = String::from_utf8_lossy(&output.stdout);
     let patch = patch.trim_start_matches(['\r', '\n']).to_owned();
     Ok(json!({
         "hash": hash,
         "patch": patch,
-        "truncated": truncated,
+        "truncated": output.stdout_truncated,
+    }))
+}
+
+fn workspace_diagnostics(root: &Path) -> Result<Value> {
+    let root_text = root.to_string_lossy().into_owned();
+    let output = exec::run(exec::ExecRequest {
+        program: "rust-analyzer",
+        args: vec![OsString::from("diagnostics"), OsString::from(&root_text)],
+        cwd: Some(root),
+        env: &[],
+        output_limit: 4 * 1024 * 1024,
+        timeout: std::time::Duration::from_secs(60),
+        cancel: None,
+        label: "rust-analyzer diagnostics",
+    })
+    .context("failed to run rust-analyzer diagnostics")?;
+    if output.timed_out {
+        bail!("rust-analyzer diagnostics timed out");
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut diagnostics = Vec::new();
+    let mut truncated = output.stdout_truncated;
+    for line in stdout.lines() {
+        if diagnostics.len() >= 200 {
+            truncated = true;
+            break;
+        }
+        let Some(rest) = line.strip_prefix("at crate ") else {
+            continue;
+        };
+        let Some((_, file_part)) = rest.split_once(", file ") else {
+            continue;
+        };
+        let Some((file, detail)) = file_part.rsplit_once(": ") else {
+            continue;
+        };
+        let severity = if detail.starts_with("Error ") {
+            "error"
+        } else if detail.starts_with("Warning ") {
+            "warning"
+        } else if detail.starts_with("WeakWarning ") {
+            "weak"
+        } else {
+            continue;
+        };
+        let Some((_, pos_part)) = detail.split_once("from LineCol { line: ") else {
+            continue;
+        };
+        let Some((line_text, after_line)) = pos_part.split_once(", col: ") else {
+            continue;
+        };
+        let Some((col_text, _)) = after_line.split_once(" }") else {
+            continue;
+        };
+        let Ok(line_no) = line_text.parse::<u32>() else {
+            continue;
+        };
+        let Ok(col_no) = col_text.parse::<u32>() else {
+            continue;
+        };
+        let message = detail
+            .split_once("}: ")
+            .map(|(_, text)| text.to_owned())
+            .unwrap_or_default();
+        diagnostics.push(json!({
+            "path": file,
+            "line": line_no,
+            "column": col_no,
+            "severity": severity,
+            "message": message,
+        }));
+    }
+    Ok(json!({ "diagnostics": diagnostics, "truncated": truncated }))
+}
+
+fn git_snapshot(root: &Path) -> Result<Value> {
+    ensure!(git_repo(root)?, "workspace is not a git repository");
+    let stash = run_git(root, &["stash", "create"])?;
+    ensure!(stash.status.success(), "{}", git_error(&stash));
+    let mut rev = String::from_utf8_lossy(&stash.stdout).trim().to_owned();
+    if rev.is_empty() {
+        let head = run_git(root, &["rev-parse", "HEAD"])?;
+        ensure!(head.status.success(), "{}", git_error(&head));
+        rev = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    }
+    ensure!(!rev.is_empty(), "workspace has no snapshot revision");
+    Ok(json!({ "rev": rev }))
+}
+
+fn git_diff_ref(root: &Path, hash: &str) -> Result<Value> {
+    ensure!(git_repo(root)?, "workspace is not a git repository");
+    ensure!(
+        !hash.is_empty() && hash.len() <= 40 && hash.chars().all(|ch| ch.is_ascii_hexdigit()),
+        "invalid commit hash"
+    );
+    let output = run_git_with(
+        root,
+        &["diff", "--no-ext-diff", "--no-color", hash, "--"],
+        MAX_DIFF_BYTES,
+        GIT_TIMEOUT,
+    )?;
+    if output.timed_out || output.cancelled {
+        bail!("{}", git_error(&output));
+    }
+    if !output.status.success() {
+        bail!("{}", git_error(&output));
+    }
+    let patch = String::from_utf8_lossy(&output.stdout);
+    Ok(json!({
+        "hash": hash,
+        "patch": patch.trim_start_matches(['\r', '\n']).to_owned(),
+        "truncated": output.stdout_truncated,
     }))
 }
 
@@ -1112,8 +1742,12 @@ fn git_status(root: &Path) -> Result<Value> {
         ],
     )?;
     if !output.status.success() {
-        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+        bail!("{}", git_error(&output));
     }
+    ensure!(
+        !output.truncated(),
+        "git status output exceeded the capture limit"
+    );
     let text = String::from_utf8_lossy(&output.stdout);
     let mut branch: Option<String> = None;
     let mut has_upstream = false;
@@ -1194,14 +1828,14 @@ fn git_diff(root: &Path, path: Option<&str>) -> Result<Value> {
     if let Some(path) = path {
         args.push(path);
     }
-    let mut output = run_git(root, &args)?;
+    let mut output = run_git_with(root, &args, MAX_DIFF_BYTES, GIT_TIMEOUT)?;
     // `git diff` omits untracked files; synthesize their patch with --no-index.
     if let Some(path) = path {
         let tracked = run_git(root, &["ls-files", "--error-unmatch", "--", path])
             .map(|output| output.status.success())
             .unwrap_or(false);
         if !tracked {
-            let untracked = run_git(
+            let untracked = run_git_with(
                 root,
                 &[
                     "diff",
@@ -1212,27 +1846,27 @@ fn git_diff(root: &Path, path: Option<&str>) -> Result<Value> {
                     "/dev/null",
                     path,
                 ],
+                MAX_DIFF_BYTES,
+                GIT_TIMEOUT,
             )?;
+            if untracked.timed_out || untracked.cancelled {
+                bail!("{}", git_error(&untracked));
+            }
             if untracked.status.success() || untracked.status.code() == Some(1) {
                 output = untracked;
             }
         }
     }
-    if !output.status.success() && output.status.code() != Some(1) {
-        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    if output.timed_out || output.cancelled {
+        bail!("{}", git_error(&output));
     }
-    let mut bytes = output.stdout;
-    let truncated = bytes.len() > MAX_DIFF_BYTES;
-    if truncated {
-        bytes.truncate(MAX_DIFF_BYTES);
-        while std::str::from_utf8(&bytes).is_err() && !bytes.is_empty() {
-            bytes.pop();
-        }
+    if !output.status.success() && output.status.code() != Some(1) {
+        bail!("{}", git_error(&output));
     }
     Ok(json!({
         "path": path,
-        "patch": String::from_utf8_lossy(&bytes),
-        "truncated": truncated,
+        "patch": String::from_utf8_lossy(&output.stdout),
+        "truncated": output.stdout_truncated,
     }))
 }
 
@@ -1284,50 +1918,11 @@ pub(crate) fn create_worktree(
     Ok(())
 }
 
-/// Removes a Fovea-created worktree and its branch; retries on Windows while
-/// a just-closed agent process releases its working directory handle.
-pub(crate) fn remove_worktree(
-    project_path: &Path,
-    worktree_path: &Path,
-    branch: &str,
-) -> Result<()> {
-    let project = project_path.canonicalize().with_context(|| {
-        format!(
-            "project directory is not available: {}",
-            project_path.display()
-        )
-    })?;
-    ensure!(git_repo(&project)?, "project is not a Git repository");
-    let path_text = worktree_path
-        .to_str()
-        .context("worktree path is not UTF-8")?;
-    let mut last_error = String::new();
-    let mut removed = false;
-    for attempt in 0..40 {
-        let output = run_git(&project, &["worktree", "remove", "--force", path_text])?;
-        if output.status.success() || !worktree_path.exists() {
-            removed = true;
-            break;
-        }
-        last_error = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if attempt < 39 {
-            std::thread::sleep(std::time::Duration::from_millis(75));
-        }
-    }
-    if !removed {
-        bail!("{last_error}");
-    }
-    let _ = run_git(&project, &["worktree", "prune"]);
-    if !branch.is_empty() {
-        let _ = run_git(&project, &["branch", "-D", branch]);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    use std::process::Command;
     use tempfile::tempdir;
 
     fn git(root: &Path, args: &[&str]) -> String {
@@ -1535,6 +2130,137 @@ mod tests {
                 json!({"homeId":"home-1","agentId":"a","name":"-bad"})
             )
             .is_err()
+        );
+        let renamed = call(
+            root,
+            "git.branch.rename",
+            json!({"homeId":"home-1","agentId":"a","name":"feature/renamed"}),
+        )
+        .unwrap();
+        assert_eq!(renamed["branch"], "feature/renamed");
+        let branches = call(
+            root,
+            "git.branches",
+            json!({"homeId":"home-1","agentId":"a"}),
+        )
+        .unwrap();
+        let names: Vec<&str> = branches["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["name"].as_str())
+            .collect();
+        assert!(names.contains(&"feature/renamed"));
+        assert!(
+            call(
+                root,
+                "git.branch.delete",
+                json!({"homeId":"home-1","agentId":"a","name":"feature/renamed"})
+            )
+            .is_err()
+        );
+        call(
+            root,
+            "git.branch.create",
+            json!({"homeId":"home-1","agentId":"a","name":"feature/delete-me"}),
+        )
+        .unwrap();
+        // Delete the non-current branch safely.
+        run_git(root, &["switch", "-q", "feature/renamed"]).unwrap();
+        call(
+            root,
+            "git.branch.delete",
+            json!({"homeId":"home-1","agentId":"a","name":"feature/delete-me"}),
+        )
+        .unwrap();
+        let worktrees = call(
+            root,
+            "git.worktrees",
+            json!({"homeId":"home-1","agentId":"a"}),
+        )
+        .unwrap();
+        assert!(
+            worktrees["worktrees"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["main"] == true && item["current"] == true)
+        );
+        call(
+            root,
+            "git.worktree.prune",
+            json!({"homeId":"home-1","agentId":"a"}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn stages_and_reverts_selected_hunks_safely() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+        git(root, &["add", "a.txt"]);
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-qm",
+                "init",
+            ],
+        );
+        fs::write(root.join("a.txt"), "two\n").unwrap();
+        let staged = call(
+            root,
+            "git.hunk",
+            json!({"path":"a.txt","side":"new","start":0,"end":0,"action":"stage"}),
+        )
+        .unwrap();
+        assert!(staged["files"][0]["staged"] == true);
+        let cached = run_git(root, &["diff", "--cached", "--", "a.txt"]).unwrap();
+        assert!(String::from_utf8_lossy(&cached.stdout).contains("+two"));
+        let reverted = call(
+            root,
+            "git.hunk",
+            json!({"path":"a.txt","side":"new","start":0,"end":0,"action":"revert"}),
+        );
+        // The single change is already staged; there is no unstaged hunk left to revert.
+        assert!(reverted.is_err());
+    }
+
+    #[test]
+    fn reverts_an_unstaged_hunk_without_touching_other_lines() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        fs::write(root.join("a.txt"), "one\nkeep\n").unwrap();
+        git(root, &["add", "a.txt"]);
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-qm",
+                "init",
+            ],
+        );
+        fs::write(root.join("a.txt"), "two\nkeep\n").unwrap();
+        call(
+            root,
+            "git.hunk",
+            json!({"path":"a.txt","side":"new","start":1,"end":1,"action":"revert"}),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("a.txt")).unwrap(),
+            "one\nkeep\n"
         );
     }
 

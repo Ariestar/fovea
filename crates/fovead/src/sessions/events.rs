@@ -41,7 +41,14 @@ pub(super) fn encode(event: Event, seq: u64) -> Value {
         Event::Commands { id, commands } => {
             let commands: Vec<Value> = commands
                 .into_iter()
-                .map(|command| json!({"name": command.name, "description": command.description}))
+                .map(|command| {
+                    let mut value =
+                        json!({"name": command.name, "description": command.description});
+                    if let Some(hint) = command.input_hint {
+                        value["inputHint"] = json!(hint);
+                    }
+                    value
+                })
                 .collect();
             json!({
                 "type": "commands",
@@ -177,7 +184,12 @@ pub(super) fn encode(event: Event, seq: u64) -> Value {
         }
         Event::Done { id } => json!({"type": "done", "id": id, "seq": seq}),
         Event::Error { id, message } => {
-            json!({"type": "error", "id": id, "message": message, "seq": seq})
+            let code = if message == "cancelled" {
+                "RUN_CANCELLED"
+            } else {
+                "RUN_FAILED"
+            };
+            json!({"type": "error", "id": id, "code": code, "message": message, "seq": seq})
         }
     }
 }
@@ -272,6 +284,7 @@ mod tests {
             commands: vec![fovea_acp::AgentCommand {
                 name: "compact".to_owned(),
                 description: "Compact context".to_owned(),
+                input_hint: None,
             }],
         };
         assert_eq!(id(&commands), "run-1");

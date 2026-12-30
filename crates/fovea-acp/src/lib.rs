@@ -115,6 +115,8 @@ pub struct AgentMode {
 pub struct AgentCommand {
     pub name: String,
     pub description: String,
+    /// Optional argument hint advertised by the agent for this command.
+    pub input_hint: Option<String>,
 }
 
 /// One selectable model advertised by an ACP session config option.
@@ -253,22 +255,35 @@ pub async fn run(
     executable: PathBuf,
     args: Vec<String>,
     cwd: PathBuf,
+    mcp_servers: Vec<serde_json::Value>,
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) -> anyhow::Result<()> {
-    bridge::run(executable, args, cwd, None, None, commands, events).await
+    bridge::run(
+        executable,
+        args,
+        cwd,
+        None,
+        None,
+        mcp_servers,
+        commands,
+        events,
+    )
+    .await
 }
 
 /// Like [`run`], but tries ACP `session/load` with `resume_session` first.
 ///
 /// When the agent does not advertise `loadSession` or refuses the stored id,
 /// the bridge opens a fresh session and reports its id through `on_session`.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_resume(
     executable: PathBuf,
     args: Vec<String>,
     cwd: PathBuf,
     resume_session: Option<String>,
     on_session: Option<SessionNotice>,
+    mcp_servers: Vec<serde_json::Value>,
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) -> anyhow::Result<()> {
@@ -278,6 +293,7 @@ pub async fn run_resume(
         cwd,
         resume_session,
         on_session,
+        mcp_servers,
         commands,
         events,
     )

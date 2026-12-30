@@ -36,6 +36,7 @@ pub(super) fn spawn_acp(
             agent.cwd,
             resume_session,
             Some(notice),
+            agent.mcp_servers,
             commands,
             events,
         )

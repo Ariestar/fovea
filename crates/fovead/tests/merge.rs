@@ -151,14 +151,14 @@ fn rpc_merge_records_and_lists_merges_with_camel_case_wire_fields() {
         json!({"homeId": home, "conversationId": source["id"]}),
     )
     .unwrap();
-    assert_eq!(source_messages, json!([m1, m2]));
+    assert_eq!(source_messages["items"], json!([m1, m2]));
     let target_messages = rpc(
         &mut store,
         "messages.list",
         json!({"homeId": home, "conversationId": target["id"]}),
     )
     .unwrap();
-    assert_eq!(target_messages, json!([t1]));
+    assert_eq!(target_messages["items"], json!([t1]));
 }
 
 #[test]

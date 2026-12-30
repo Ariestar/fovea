@@ -242,6 +242,9 @@ class StoreTransport implements TransportLike {
         this.reply(request.id, (this.messages.get(conversationId) ?? []).map((m) => ({ ...m })));
         return;
       }
+      case "queue.list":
+        this.reply(request.id, { items: [] });
+        return;
       case "attention.list":
         this.attentionCalls += 1;
         if (this.attentionFailure) {
@@ -448,8 +451,8 @@ test("online Send without an Agent keeps the draft and never records or fakes a 
   expect(store.currentRun()).toBe(null);
   expect(transport.prompts.length).toBe(0);
   expect(transport.sent.some((request) => request.type === "rpc" && request.method === "messages.add")).toBe(false);
-  expect(store.notice() ?? "").toContain("Park");
-  expect(store.notice() ?? "").not.toContain("暂存");
+  expect(store.notice() ?? "").toContain("暂存");
+  expect(store.notice() ?? "").not.toContain("Park");
 });
 
 test("offline Send parks locally and clears the draft without a fake reply", async () => {
@@ -462,8 +465,8 @@ test("offline Send parks locally and clears the draft without a fake reply", asy
   expect(store.stash().length).toBe(1);
   expect(store.stash()[0].text).toBe("离线想法");
   expect(store.currentRun()).toBe(null);
-  expect(store.notice() ?? "").toContain("Park");
-  expect(store.notice() ?? "").not.toContain("暂存");
+  expect(store.notice() ?? "").toContain("暂存");
+  expect(store.notice() ?? "").not.toContain("Park");
 });
 
 test("beginBranch(messageId) keeps the parent draft and creates the child on first Send", async () => {
@@ -895,25 +898,25 @@ test("workspace files save with the loaded revision and reject stale edits", asy
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
-  await store.openWorkspaceFile("README.md");
-  expect(store.workspaceFile()?.revision).toBeTruthy();
-  expect(await store.saveWorkspaceFile("# Updated\n")).toBe(true);
-  expect(store.workspaceFile()?.text).toBe("# Updated\n");
-  expect(store.workspaceError()).toBeNull();
-  store.workspaceFile.set({ ...store.workspaceFile()!, revision: "stale" });
-  expect(await store.saveWorkspaceFile("# Lost\n")).toBe(false);
-  expect(store.workspaceConflict()?.path).toBe("README.md");
-  expect(store.workspaceConflict()?.localText).toBe("# Lost\n");
-  expect(store.workspaceFile()?.text).toBe("# Updated\n");
-  store.resolveWorkspaceConflictUseDisk();
-  expect(store.workspaceConflict()).toBeNull();
-  expect(store.workspaceFile()?.text).toBe("# Updated\n");
-  store.workspaceFile.set({ ...store.workspaceFile()!, revision: "stale-again" });
-  expect(await store.saveWorkspaceFile("# Keep mine\n")).toBe(false);
-  expect(store.workspaceConflict()?.localText).toBe("# Keep mine\n");
-  expect(await store.resolveWorkspaceConflictKeepLocal()).toBe(true);
-  expect(store.workspaceFile()?.text).toBe("# Keep mine\n");
-  expect(store.workspaceConflict()).toBeNull();
+  await store.workbench.openWorkspaceFile("README.md");
+  expect(store.workbench.workspaceFile()?.revision).toBeTruthy();
+  expect(await store.workbench.saveWorkspaceFile("# Updated\n")).toBe(true);
+  expect(store.workbench.workspaceFile()?.text).toBe("# Updated\n");
+  expect(store.workbench.workspaceError()).toBeNull();
+  store.workbench.workspaceFile.set({ ...store.workbench.workspaceFile()!, revision: "stale" });
+  expect(await store.workbench.saveWorkspaceFile("# Lost\n")).toBe(false);
+  expect(store.workbench.workspaceConflict()?.path).toBe("README.md");
+  expect(store.workbench.workspaceConflict()?.localText).toBe("# Lost\n");
+  expect(store.workbench.workspaceFile()?.text).toBe("# Updated\n");
+  store.workbench.resolveWorkspaceConflictUseDisk();
+  expect(store.workbench.workspaceConflict()).toBeNull();
+  expect(store.workbench.workspaceFile()?.text).toBe("# Updated\n");
+  store.workbench.workspaceFile.set({ ...store.workbench.workspaceFile()!, revision: "stale-again" });
+  expect(await store.workbench.saveWorkspaceFile("# Keep mine\n")).toBe(false);
+  expect(store.workbench.workspaceConflict()?.localText).toBe("# Keep mine\n");
+  expect(await store.workbench.resolveWorkspaceConflictKeepLocal()).toBe(true);
+  expect(store.workbench.workspaceFile()?.text).toBe("# Keep mine\n");
+  expect(store.workbench.workspaceConflict()).toBeNull();
   store.disconnect();
 });
 
@@ -925,17 +928,17 @@ test("unsaved workspace edits survive a workspace refresh", async () => {
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
-  await store.openWorkspaceFile("README.md");
-  store.beginWorkspaceEdit();
-  store.setWorkspaceDraft("# Unsaved draft\n");
-  expect(store.workspaceDirty()).toBe(true);
-  await store.refreshWorkspace();
-  expect(store.workspaceFile()?.path).toBe("README.md");
-  expect(store.workspaceEditing()).toBe(true);
-  expect(store.workspaceDraft()).toBe("# Unsaved draft\n");
-  expect(await store.saveWorkspaceFile()).toBe(true);
-  expect(store.workspaceEditing()).toBe(false);
-  expect(store.workspaceFile()?.text).toBe("# Unsaved draft\n");
+  await store.workbench.openWorkspaceFile("README.md");
+  store.workbench.beginWorkspaceEdit();
+  store.workbench.setWorkspaceDraft("# Unsaved draft\n");
+  expect(store.workbench.workspaceDirty()).toBe(true);
+  await store.workbench.refreshWorkspace();
+  expect(store.workbench.workspaceFile()?.path).toBe("README.md");
+  expect(store.workbench.workspaceEditing()).toBe(true);
+  expect(store.workbench.workspaceDraft()).toBe("# Unsaved draft\n");
+  expect(await store.workbench.saveWorkspaceFile()).toBe(true);
+  expect(store.workbench.workspaceEditing()).toBe(false);
+  expect(store.workbench.workspaceFile()?.text).toBe("# Unsaved draft\n");
   store.disconnect();
 });
 
@@ -1031,8 +1034,7 @@ test("active runs and persisted run history are loaded for the open conversation
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
   await new Promise((resolve) => setTimeout(resolve, 10));
-  const key = "home_studio:line_attention";
-  const active = store.runs()[key];
+  const active = store.runs()["run-active-1"];
   expect(active?.id).toBe("run-active-1");
   expect(active?.text).toBe("partial reply");
   expect(active?.tools[0]?.title).toBe("Read file");
@@ -1180,15 +1182,15 @@ test("open workspace files stay as tabs and closing the active tab selects a nei
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64))).toBe(true);
-  await store.openWorkspaceFile("README.md");
-  await store.openWorkspaceFile("src/main.ts");
-  expect(store.workspaceTabs()).toEqual(["README.md", "src/main.ts"]);
-  await store.closeWorkspaceTab("src/main.ts");
-  expect(store.workspaceTabs()).toEqual(["README.md"]);
-  expect(store.workspaceFile()?.path).toBe("README.md");
-  await store.closeWorkspaceTab("README.md");
-  expect(store.workspaceTabs()).toEqual([]);
-  expect(store.workspaceFile()).toBeNull();
+  await store.workbench.openWorkspaceFile("README.md");
+  await store.workbench.openWorkspaceFile("src/main.ts");
+  expect(store.workbench.workspaceTabs()).toEqual(["README.md", "src/main.ts"]);
+  await store.workbench.closeWorkspaceTab("src/main.ts");
+  expect(store.workbench.workspaceTabs()).toEqual(["README.md"]);
+  expect(store.workbench.workspaceFile()?.path).toBe("README.md");
+  await store.workbench.closeWorkspaceTab("README.md");
+  expect(store.workbench.workspaceTabs()).toEqual([]);
+  expect(store.workbench.workspaceFile()).toBeNull();
   store.disconnect();
 });
 

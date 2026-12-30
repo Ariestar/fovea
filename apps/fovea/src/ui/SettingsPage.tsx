@@ -1,73 +1,35 @@
-import { appInfo, createMotion, effect, keymap, reduceMotion, Scroll, Text, View } from "nsh";
+import { appInfo, reduceMotion, signal, windowSize, Scroll, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import type { JSX } from "nsh";
-import { Switch } from "nsh/base";
+import { Switch, Tabs, TabsList, TabsTrigger } from "nsh-ui";
+import { FileDialog } from "nsh/desktop";
 import { Glyph, Press } from "./atoms";
 import { Appearance } from "./Appearance";
+import { SettingChoice } from "./controls";
+import { ShortcutList } from "./KeyboardShortcuts";
 import { WorkbenchSettings } from "./WorkbenchSettings";
-import { branchTransition, motionSpec, transitionStyle } from "./motion";
+import { MorphSource, openMorphPage } from "./Morph";
+import { createKeyedMotion, transitionStyle, sharedBoundsProps } from "./motion";
 import type { FoveaStore } from "../store";
 
-export type SettingsSection =
-  | "appearance"
-  | "conversation"
-  | "notifications"
-  | "shortcuts"
-  | "workspace"
-  | "connection"
-  | "storage"
-  | "about";
+const sections = [
+  { id: "appearance", mark: "◧", group: "preferences" },
+  { id: "conversation", mark: "message", group: null },
+  { id: "notifications", mark: "bell", group: null },
+  { id: "shortcuts", mark: "⌨", group: null },
+  { id: "workspace", mark: "⑃", group: "workspace" },
+  { id: "connection", mark: "⌂", group: "system" },
+  { id: "storage", mark: "◷", group: null },
+  { id: "about", mark: "◇", group: null },
+] as const;
 
-function NavItem(props: {
-  testID: string;
-  label: string;
-  mark: string;
-  badge?: string;
-  selected: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Press
-      testID={props.testID}
-      label={props.label}
-      onPress={props.onPress}
-      selected={props.selected}
-      class={`h-[36px] px-[10px] gap-[9px] justify-start rounded-(--radius-control) ${
-        props.selected ? "bg-sidebar-accent" : "hover:bg-hover/50"
-      }`}
-      style={transitionStyle("background-color", "fast")}
-    >
-      <Glyph mark={props.mark} class={props.selected ? "text-ink" : "text-subtle"} />
-      <Text
-        class={`flex-1 text-(--size-label) ${
-          props.selected ? "font-medium text-ink" : "text-muted-foreground"
-        }`}
-      >
-        {props.label}
-      </Text>
-      <If when={props.badge}>
-        <Text class="text-(--size-caption) text-subtle">{props.badge ?? ""}</Text>
-      </If>
-    </Press>
-  );
-}
+export type SettingsSection = (typeof sections)[number]["id"];
+
 
 function NavGroup(props: { label: string }) {
   return (
     <Text class="px-[10px] pt-[10px] pb-[4px] text-(--size-caption) font-medium text-subtle">
       {props.label}
     </Text>
-  );
-}
-
-function SettingsCard(props: { children?: JSX.Element }) {
-  return (
-    <View
-      class="flex-col overflow-hidden rounded-(--radius-panel) border border-rule-soft bg-card px-[18px]"
-      style={transitionStyle("background-color, border-color", "normal")}
-    >
-      {props.children}
-    </View>
   );
 }
 
@@ -78,17 +40,14 @@ function ToggleRow(props: {
   onChange: (next: boolean) => void;
 }) {
   return (
-    <View class="min-h-[52px] flex-row items-center justify-between gap-[24px] py-[12px] border-b border-rule-soft last:border-b-0">
+    <View class="min-h-[52px] flex-row items-center justify-between gap-[12px] py-[12px] border-b border-rule-soft last:border-b-0">
       <Text class="flex-1 min-w-0 text-(--size-body) text-ink">{props.label}</Text>
       <Switch
         testID={props.testID}
         accessibilityLabel={props.label}
         checked={props.checked}
+        size="sm"
         onChange={(event) => props.onChange(event.checked)}
-        trackClass={`w-[42px] h-[24px] shrink-0 rounded-full p-[3px] transition-colors ${
-          props.checked ? "bg-ink" : "bg-surface-2"
-        }`}
-        thumbClass="w-[18px] h-[18px] rounded-full bg-background transition-transform"
       />
     </View>
   );
@@ -114,24 +73,34 @@ function ActionRow(props: {
   action: string;
   disabled?: boolean;
   tone?: "plain" | "danger";
+  morphKey?: string;
   onPress: () => void;
 }) {
-  return (
-    <View class="min-h-[52px] flex-row items-center justify-between gap-[24px] py-[12px] border-b border-rule-soft last:border-b-0">
-      <Text class="flex-1 min-w-0 text-(--size-body) text-ink">{props.label}</Text>
-      <Press
-        testID={props.testID}
-        label={props.label}
-        onPress={props.onPress}
-        disabled={props.disabled}
-        class="h-[32px] px-[12px] shrink-0 rounded-(--radius-control) border border-rule-soft"
+  const button = (onPress: () => void) => (
+    <Press
+      testID={props.testID}
+      label={props.label}
+      onPress={onPress}
+      disabled={props.disabled}
+      class="h-[32px] px-[12px] shrink-0 rounded-(--radius-control) border border-rule-soft"
+    >
+      <Text
+        class={`text-(--size-label) ${props.tone === "danger" ? "text-danger" : "text-ink"} ${props.disabled ? "opacity-50" : ""}`}
       >
-        <Text
-          class={`text-(--size-label) ${props.tone === "danger" ? "text-danger" : "text-ink"} ${props.disabled ? "opacity-50" : ""}`}
-        >
-          {props.action}
-        </Text>
-      </Press>
+        {props.action}
+      </Text>
+    </Press>
+  );
+  return (
+    <View class="min-h-[52px] flex-row items-center justify-between gap-[12px] py-[12px] border-b border-rule-soft last:border-b-0">
+      <Text class="flex-1 min-w-0 text-(--size-body) text-ink">{props.label}</Text>
+      {props.morphKey
+        ? (
+          <MorphSource id={props.morphKey} class="shrink-0 flex-row items-center">
+            {button(() => openMorphPage(props.morphKey!, props.onPress))}
+          </MorphSource>
+        )
+        : button(props.onPress)}
     </View>
   );
 }
@@ -182,46 +151,6 @@ function NotificationSettings(props: { store: FoveaStore }) {
   );
 }
 
-function ShortcutsSettings() {
-  const rows = [
-    { id: "command-palette", keys: [keymap.label("mod+k")], label: t("settings.shortcuts.palette") },
-    { id: "branch", keys: ["P"], label: t("settings.shortcuts.park") },
-    { id: "contemplate", keys: ["T"], label: t("settings.shortcuts.contemplate") },
-    { id: "spotlight", keys: ["F"], label: t("settings.shortcuts.spotlight") },
-    { id: "shortcuts", keys: ["?", keymap.label("ctrl+/")], label: t("settings.shortcuts.shortcuts") },
-    { id: "message-menu", keys: ["Shift+F10"], label: t("settings.shortcuts.messageMenu") },
-    { id: "workspace-find", keys: [keymap.label("mod+f")], label: t("settings.shortcuts.workspaceFind") },
-    { id: "workspace-save", keys: [keymap.label("mod+s")], label: t("settings.shortcuts.workspaceSave") },
-    { id: "agent-tui", keys: [keymap.label("mod+k")], label: t("settings.shortcuts.agentTui") },
-    { id: "close", keys: ["Esc"], label: t("settings.shortcuts.close") },
-  ];
-  return (
-    <View class="flex-col">
-      <Each of={rows} key={(row) => row.id}>
-        {(row) => (
-          <View
-            testID={`shortcut-${row().id}`}
-            class="min-h-[48px] flex-row items-center gap-[12px] border-b border-rule-soft py-[10px]"
-          >
-            <View class="w-[150px] shrink-0 flex-row items-center gap-[4px]">
-              <Each of={row().keys} key="index">
-                {(key) => (
-                  <View class="h-[22px] min-w-[22px] px-[6px] rounded-(--radius-control) bg-surface items-center justify-center">
-                    <Text class="text-(--size-caption) font-mono text-muted-foreground">
-                      {key()}
-                    </Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-            <Text class="flex-1 text-(--size-label) text-ink">{row().label}</Text>
-          </View>
-        )}
-      </Each>
-    </View>
-  );
-}
-
 function ConnectionSettings(props: {
   store: FoveaStore;
   onOpenConnect: () => void;
@@ -266,7 +195,7 @@ function ConnectionSettings(props: {
             {(home) => (
               <Press
                 testID={`settings-home-${home().id}`}
-                label={`切换到 Home ${home().name}`}
+                label={`${t("a11y.switchHome")} · ${home().name}`}
                 disabled={home().id === store.homeId()}
                 onPress={() => void store.selectHome(home().id)}
                 class={`h-[36px] px-[10px] justify-start gap-[8px] rounded-(--radius-control) ${
@@ -286,12 +215,14 @@ function ConnectionSettings(props: {
       </If>
       <ActionRow
         testID="settings-open-connect"
+        morphKey="settings:connect"
         label={t("settings.connection.manage")}
         action={t("settings.connection.open")}
         onPress={props.onOpenConnect}
       />
       <ActionRow
         testID="settings-open-home"
+        morphKey="settings:home"
         label={t("settings.connection.homeRow")}
         action={t("settings.connection.switch")}
         onPress={props.onOpenHome}
@@ -303,7 +234,56 @@ function ConnectionSettings(props: {
 
 function StorageSettings(props: { store: FoveaStore }) {
   const store = props.store;
+  const exportPath = signal<string | null>(null);
+  const backupBusy = signal(false);
   const drafts = () => Object.values(store.drafts()).filter((value) => value.trim().length > 0).length;
+  const exportBundle = async () => {
+    if (backupBusy()) return;
+    backupBusy.set(true);
+    const summary = await store.exportHomeBundle();
+    backupBusy.set(false);
+    if (summary) {
+      exportPath.set(summary.path);
+      store.showNotice(t("settings.storage.exported"));
+    }
+  };
+  const exportBundleAs = async () => {
+    if (backupBusy()) return;
+    try {
+      const path = await FileDialog.saveFile({
+        title: t("settings.storage.exportHome"),
+        fileName: "fovea-home.fovea.json",
+        filters: [{ name: "Fovea bundle", extensions: ["json"] }],
+      });
+      if (!path) return;
+      backupBusy.set(true);
+      const summary = await store.exportHomeBundle(path);
+      backupBusy.set(false);
+      if (summary) {
+        exportPath.set(summary.path);
+        store.showNotice(t("settings.storage.exported"));
+      }
+    } catch (error) {
+      backupBusy.set(false);
+      store.showNotice(t("settings.storage.exportFailed", { message: String(error) }));
+    }
+  };
+  const importBundle = async () => {
+    if (backupBusy()) return;
+    try {
+      const path = await FileDialog.openFile({
+        title: t("settings.storage.importHome"),
+        filters: [{ name: "Fovea bundle", extensions: ["json"] }],
+      });
+      if (!path) return;
+      backupBusy.set(true);
+      await store.importHomeBundle(path);
+      backupBusy.set(false);
+    } catch (error) {
+      backupBusy.set(false);
+      store.showNotice(t("settings.storage.importFailed", { message: String(error) }));
+    }
+  };
   return (
     <View class="flex-col">
       <InfoRow label={t("settings.storage.drafts")} value={String(drafts())} />
@@ -311,6 +291,30 @@ function StorageSettings(props: { store: FoveaStore }) {
       <InfoRow label={t("settings.storage.reading")} value={t("settings.storage.unit.conversations", { count: store.readingPositionCount() })} />
       <InfoRow label={t("settings.storage.returnNotes")} value={t("settings.storage.unit.conversations", { count: Object.keys(store.returnNotes()).length })} />
       <InfoRow label={t("settings.storage.snoozed")} value={String(store.snoozed().length)} />
+      <ActionRow
+        testID="settings-export-home"
+        label={t("settings.storage.exportHome")}
+        action={backupBusy() ? "…" : t("settings.storage.export")}
+        disabled={backupBusy() || store.connection() !== "online"}
+        onPress={() => void exportBundle()}
+      />
+      <ActionRow
+        testID="settings-export-home-as"
+        label={t("settings.storage.exportHome")}
+        action={t("settings.storage.exportAs")}
+        disabled={backupBusy() || store.connection() !== "online"}
+        onPress={() => void exportBundleAs()}
+      />
+      <ActionRow
+        testID="settings-import-home"
+        label={t("settings.storage.importHome")}
+        action={backupBusy() ? "…" : t("settings.storage.import")}
+        disabled={backupBusy() || store.connection() !== "online"}
+        onPress={() => void importBundle()}
+      />
+      <If when={exportPath()}>
+        <InfoRow label={t("settings.storage.exported")} value={exportPath() ?? ""} mono />
+      </If>
       <ActionRow
         testID="settings-clear-reading"
         label={t("settings.storage.reading")}
@@ -355,58 +359,37 @@ function SettingsSectionBody(props: {
   onOpenConnect: () => void;
   onOpenHome: () => void;
 }) {
-  const motion = createMotion({ initial: { opacity: 1, translateY: 0 } });
   const section = props.section;
-  let shown = section();
-  effect(() => {
-    const next = section();
-    if (next === shown) return;
-    shown = next;
-    void motion.play(motionSpec("rise", "normal", true));
-  });
+  const motion = createKeyedMotion(section, { intent: "rise", speed: "normal" });
   return (
-    <View class="flex-col" style={motion.style}>
+    <View class="flex-col rounded-(--radius-panel) border border-rule-soft bg-card px-[16px] py-[4px]" style={motion.style}>
       <If when={section() === "appearance"}>
-        <SettingsCard>
-          <Appearance store={props.store} />
-        </SettingsCard>
+        <Appearance store={props.store} />
       </If>
       <If when={section() === "conversation"}>
-        <SettingsCard>
-          <ConversationSettings store={props.store} />
-        </SettingsCard>
+        <ConversationSettings store={props.store} />
       </If>
       <If when={section() === "notifications"}>
-        <SettingsCard>
-          <NotificationSettings store={props.store} />
-        </SettingsCard>
+        <NotificationSettings store={props.store} />
       </If>
       <If when={section() === "shortcuts"}>
-        <SettingsCard>
-          <ShortcutsSettings />
-        </SettingsCard>
+        <ShortcutList />
       </If>
       <If when={section() === "workspace"}>
         <WorkbenchSettings store={props.store} />
       </If>
       <If when={section() === "connection"}>
-        <SettingsCard>
-          <ConnectionSettings
-            store={props.store}
-            onOpenConnect={props.onOpenConnect}
-            onOpenHome={props.onOpenHome}
-          />
-        </SettingsCard>
+        <ConnectionSettings
+          store={props.store}
+          onOpenConnect={props.onOpenConnect}
+          onOpenHome={props.onOpenHome}
+        />
       </If>
       <If when={section() === "storage"}>
-        <SettingsCard>
-          <StorageSettings store={props.store} />
-        </SettingsCard>
+        <StorageSettings store={props.store} />
       </If>
       <If when={section() === "about"}>
-        <SettingsCard>
-          <AboutSettings />
-        </SettingsCard>
+        <AboutSettings />
       </If>
     </View>
   );
@@ -419,136 +402,84 @@ export function SettingsPage(props: {
   onSection: (section: SettingsSection) => void;
   onOpenConnect: () => void;
   onOpenHome: () => void;
-  onClose: () => void;
 }) {
   const store = props.store;
   const section = () => props.section;
-  const group = () =>
-    ({
-      appearance: "settings.group.preferences",
-      conversation: "settings.group.preferences",
-      notifications: "settings.group.preferences",
-      shortcuts: "settings.group.preferences",
-      workspace: "settings.group.workspace",
-      connection: "settings.group.system",
-      storage: "settings.group.system",
-      about: "settings.group.system",
-    } as const)[section()];
-  const heading = () =>
-    t(`settings.nav.${section()}` as "settings.nav.appearance");
+  const narrow = () => windowSize().width < 720;
+  const heading = (id: SettingsSection) => t(`settings.nav.${id}` as const);
   return (
     <View
       testID="settings-page"
-      sharedBounds={reduceMotion() ? undefined : "settings-page"}
-      sharedResize="clip"
-      sharedTransition={branchTransition.enter}
+      {...sharedBoundsProps("settings-page")}
       class="flex-1 flex-row bg-background"
       style={transitionStyle("background-color", "normal")}
     >
-      <View class="w-[236px] shrink-0 flex-col bg-sidebar border-r border-rule-soft px-[14px] pt-[16px] pb-[16px]">
-        <View class="flex-row items-center gap-[8px] px-[8px] pb-[14px]">
-          <Text class="flex-1 text-(--size-title) font-semibold tracking-[-0.02em] text-ink">
-            {t("settings.title")}
-          </Text>
-          <Press
-            testID="settings-close"
-            onPress={props.onClose}
-            label={t("settings.nav.back")}
-            class="w-[30px] h-[30px] rounded-full"
+      <If when={!narrow()}>
+        <Scroll class="shrink-0 bg-sidebar border-r border-rule-soft" style={{ width: store.sidebarWidth() }}
+          contentClass="px-[10px] pt-[10px] pb-[16px]">
+          <Tabs
+            value={section()}
+            onChange={({ value }) => props.onSection(value as SettingsSection)}
+            orientation="vertical"
           >
-            <Glyph mark="×" />
-          </Press>
-        </View>
-
-        <NavGroup label={t("settings.group.preferences")} />
-        <View class="flex-col gap-[1px]">
-          <NavItem
-            testID="settings-tab-appearance"
-            label={t("settings.nav.appearance")}
-            mark="◧"
-            selected={section() === "appearance"}
-            onPress={() => props.onSection("appearance")}
-          />
-          <NavItem
-            testID="settings-tab-conversation"
-            label={t("settings.nav.conversation")}
-            mark="◫"
-            selected={section() === "conversation"}
-            onPress={() => props.onSection("conversation")}
-          />
-          <NavItem
-            testID="settings-tab-notifications"
-            label={t("settings.nav.notifications")}
-            mark="✧"
-            selected={section() === "notifications"}
-            onPress={() => props.onSection("notifications")}
-          />
-          <NavItem
-            testID="settings-tab-shortcuts"
-            label={t("settings.nav.shortcuts")}
-            mark="⌨"
-            selected={section() === "shortcuts"}
-            onPress={() => props.onSection("shortcuts")}
-          />
-        </View>
-
-        <NavGroup label={t("settings.group.workspace")} />
-        <NavItem
-          testID="open-workbench"
-          label={t("settings.nav.workspace")}
-          mark="⑃"
-          badge={`${store.projects().length + store.agents().length}`}
-          selected={section() === "workspace"}
-          onPress={() => props.onSection("workspace")}
-        />
-
-        <NavGroup label={t("settings.group.system")} />
-        <View class="flex-col gap-[1px]">
-          <NavItem
-            testID="settings-tab-connection"
-            label={t("settings.nav.connection")}
-            mark="⌂"
-            selected={section() === "connection"}
-            onPress={() => props.onSection("connection")}
-          />
-          <NavItem
-            testID="settings-tab-storage"
-            label={t("settings.nav.storage")}
-            mark="◷"
-            selected={section() === "storage"}
-            onPress={() => props.onSection("storage")}
-          />
-          <NavItem
-            testID="settings-tab-about"
-            label={t("settings.nav.about")}
-            mark="◇"
-            selected={section() === "about"}
-            onPress={() => props.onSection("about")}
-          />
-        </View>
-
-        <View class="flex-1" />
-        <View class="border-t border-rule-soft pt-[12px] px-[8px] flex-col gap-[3px]">
-          <Text class="text-(--size-caption) font-medium text-muted-foreground" style={{ numberOfLines: 1 }}>
-            {store.home()?.name ?? t("settings.home.disconnected")}
-          </Text>
-        </View>
-      </View>
-
-      <Scroll class="flex-1 min-w-0">
-        <View class="w-full max-w-[860px] flex-col gap-[24px] px-[44px] pt-[36px] pb-[52px]">
-          <View class="flex-col gap-[7px]">
-            <Text class="text-(--size-micro) font-mono uppercase tracking-[0.12em] text-subtle">
-              {t("settings.title")} / {t(group())}
-            </Text>
-            <Text
-              role="header"
-              accessibilityLevel={1}
-              class="text-(--size-display) font-semibold tracking-[-0.035em] text-ink"
+            <TabsList
+              variant="default"
+              size="md"
+              accessibilityLabel={t("settings.title")}
+              class="w-full bg-transparent p-0 gap-[2px]"
             >
-              {heading()}
+              <Each of={sections} key={(item) => item.id}>
+                {(item) => (
+                  <View class="gap-[2px]">
+                    <If when={item().group}>
+                      <NavGroup label={t(`settings.group.${item().group!}` as const)} />
+                    </If>
+                    <TabsTrigger
+                      value={item().id}
+                      testID={item().id === "workspace" ? "open-workbench" : `settings-tab-${item().id}`}
+                      class="w-full h-[36px] px-[10px] justify-start rounded-(--radius-control)"
+                    >
+                      <View class="flex-1 min-w-0 flex-row items-center gap-[9px]">
+                        <Glyph mark={item().mark} class={section() === item().id ? "text-ink" : "text-subtle"} />
+                        <Text
+                          class={`flex-1 text-(--size-label) ${
+                            section() === item().id ? "font-medium text-ink" : "text-muted-foreground"
+                          }`}
+                        >
+                          {heading(item().id)}
+                        </Text>
+                        <If when={item().id === "workspace"}>
+                          <Text class="text-(--size-caption) text-subtle">
+                            {String(store.projects().length + store.agents().length)}
+                          </Text>
+                        </If>
+                      </View>
+                    </TabsTrigger>
+                  </View>
+                )}
+              </Each>
+            </TabsList>
+          </Tabs>
+        </Scroll>
+      </If>
+      <Scroll class="flex-1 min-w-0" contentClass="items-center">
+        <View class={`w-full max-w-[820px] flex-col pb-[48px] ${narrow() ? "px-[16px] gap-[8px]" : "px-[36px] pt-[36px] gap-[20px]"}`}>
+          <If when={narrow()} else={
+            <Text role="header" accessibilityLevel={1} class="text-(--size-heading) font-semibold tracking-[-0.02em] text-ink pb-[16px] border-b border-rule-soft">
+              {heading(section())}
             </Text>
-          </View>
+          }>
+            <SettingChoice
+              testID="settings-section"
+              label={t("settings.title")}
+              value={section()}
+              items={sections.map(({ id }) => ({ value: id, title: heading(id) }))}
+              onChange={(value) => {
+                const next = sections.find((item) => item.id === value);
+                if (next) props.onSection(next.id);
+              }}
+            />
+          </If>
           <SettingsSectionBody
             store={store}
             section={section}

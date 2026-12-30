@@ -121,6 +121,7 @@ impl Harness {
                 cwd,
                 resume_session,
                 Some(notice),
+                Vec::new(),
                 command_rx,
                 event_tx,
             )

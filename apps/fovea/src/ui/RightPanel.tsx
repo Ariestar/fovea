@@ -1,12 +1,13 @@
 import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Tab, Tabs } from "nsh/base";
+import { ResizablePanel, ResizablePanelGroup, Select, Tabs, TabsList, TabsTrigger } from "nsh-ui";
 import { currentWindow } from "nsh/desktop";
-import { Glyph, Press } from "./atoms";
+import { Glyph, IconButton, Press } from "./atoms";
 import { transitionStyle } from "./motion";
 import { FilesTab } from "./workspace/FilesTab";
 import { GitTab } from "./workspace/GitTab";
 import { TerminalTab } from "./TerminalPanel";
+import { PreviewTab } from "./workspace/PreviewTab";
 import type { FoveaStore } from "../store";
 
 export interface RightPanelProps {
@@ -19,100 +20,143 @@ export interface RightPanelProps {
 export function RightPanel(props: RightPanelProps) {
   const store = props.store;
   const tab = () => store.rightTab();
-  const setTab = (next: "files" | "git" | "terminal") => store.rightTab.set(next);
-  effect(() => {
-    store.key();
-  });
+  const setTab = (next: "files" | "git" | "terminal" | "preview") => store.rightTab.set(next);
   const visible = () => props.open !== false;
+  const split = signal(false);
+  const secondary = signal<"files" | "git" | "terminal" | "preview" | null>(null);
+  const splitTab = () =>
+    secondary() && secondary() !== tab()
+      ? secondary()!
+      : tab() === "terminal"
+        ? "preview"
+        : "terminal";
+  const tabLabel = (value: string) =>
+    value === "files"
+      ? t("workspace.tabFiles")
+      : value === "git"
+        ? t("workspace.tabGit")
+        : value === "terminal"
+          ? t("workspace.tabTerminal")
+          : t("workspace.tabPreview");
+  const content = (name: string) => {
+    if (name === "files") return <FilesTab store={store} active={visible} />;
+    if (name === "git") return <GitTab store={store} />;
+    if (name === "terminal") return <TerminalTab store={store} />;
+    return <PreviewTab />;
+  };
   effect(() => {
     if (!visible() || store.connection() !== "online") return;
-    void store.pollWorkspaceChanges();
-    const timer = setInterval(() => void store.pollWorkspaceChanges(), 4000);
+    const scope = store.terminalScopeKey();
+    const pane = tab();
+    if (!scope || pane === "terminal" || pane === "preview") return;
+    // Do not subscribe this effect to mutable editor state read by the refresh itself.
+    let disposed = false;
+    void Promise.resolve().then(() => {
+      if (disposed) return;
+      void store.workbench.refreshWorkspace();
+      void store.workbench.pollWorkspaceChanges();
+    });
+    const timer = setInterval(() => void store.workbench.pollWorkspaceChanges(), 4000);
     const stopFocus = currentWindow()?.on("focusChange", ({ focused }) => {
       if (!focused) return;
-      void store.pollWorkspaceChanges();
+      void store.workbench.pollWorkspaceChanges();
       void store.refreshAttention();
     });
     return () => {
+      disposed = true;
       clearInterval(timer);
       stopFocus?.();
     };
   });
 
-  const tabClass = "flex-1 h-[30px] px-[8px] items-center justify-center rounded-(--radius-control)";
-
   return (
     <View
-      class="flex-1 min-h-0 flex-col bg-background border-l border-rule-soft"
+      class="flex-1 min-h-0 flex-col bg-canvas"
       style={transitionStyle("background-color, border-color", "normal")}
     >
-      <View class="h-[54px] flex-row items-center gap-[7px] px-[16px]">
-        <Glyph mark="◫" class="text-ink" />
-        <Text class="text-(--size-subtitle) font-semibold tracking-[-0.01em] text-ink">Workspace</Text>
-        <Text
-          class="flex-1 min-w-0 text-(--size-caption) font-mono text-subtle"
-          style={{ numberOfLines: 1 }}
-        >
-          {store.agent()?.workspace?.name ?? ""}
-        </Text>
-        <If when={store.gitStatus()?.isGit}>
-          <Text
-            testID="right-branch"
-            class="shrink-0 max-w-[34%] text-(--size-caption) font-mono text-muted-foreground"
-            style={{ numberOfLines: 1 }}
-          >
-            {store.gitStatus()?.branch ?? "HEAD"}
-          </Text>
+      <View class="h-[46px] flex-row items-center gap-[8px] px-(--space-panel)">
+        <Text class="text-(--size-body) font-semibold text-ink">{t("workspace.title")}</Text>
+        <View class="flex-1 min-w-0 flex-row items-center gap-[5px] justify-end">
+          <If when={store.workbench.gitStatus()?.isGit}>
+            <Glyph mark="⑂" />
+            <Text testID="right-branch" class="shrink min-w-0 text-(--size-caption) font-mono text-muted-foreground"
+              style={{ numberOfLines: 1 }}>
+              {store.workbench.gitStatus()?.branch ?? "HEAD"}
+            </Text>
+          </If>
+        </View>
+        <If when={split()}>
+          <Select
+            triggerTestID="right-split-tab"
+            accessibilityLabel={t("workspace.split")}
+            items={(["files", "git", "terminal", "preview"] as const).map((value) => ({
+              value,
+              title: tabLabel(value),
+            }))}
+            value={splitTab()}
+            size="sm"
+            class="w-[92px]"
+            onChange={({ value }) => {
+              if (value) secondary.set(value as "files" | "git" | "terminal" | "preview");
+            }}
+          />
         </If>
-        <Press onPress={props.onClose} label={t("common.close")} class="w-[28px] h-[28px] rounded-full">
-          <Glyph mark="×" />
-        </Press>
-      </View>
-
-      <View class="px-[14px] pb-[10px]">
-        <Tabs
-          class="flex-row gap-[2px] w-full p-[2px] rounded-(--radius-inner) bg-surface"
-          orientation="horizontal"
-          indicatorClass="inset-y-0 rounded-(--radius-control) bg-card border border-rule-soft"
-          accessibilityLabel={t("a11y.rightTabs")}
+        <Press
+          testID="right-split-toggle"
+          label={t("workspace.split")}
+          selected={split()}
+          onPress={() => split.set(!split())}
+          class="h-[26px] px-[6px]"
         >
-          <Tab
-            testID="right-tab-files"
-            selected={tab() === "files"}
-            onPress={() => setTab("files")}
-            class={tabClass}
-          >
-            <Text class="text-(--size-label) text-ink">{t("workspace.tabFiles")}</Text>
-          </Tab>
-          <Tab
-            testID="right-tab-git"
-            selected={tab() === "git"}
-            onPress={() => setTab("git")}
-            class={tabClass}
-          >
-            <Text class="text-(--size-label) text-ink">{t("workspace.tabGit")}</Text>
-          </Tab>
-          <Tab
-            testID="right-tab-terminal"
-            selected={tab() === "terminal"}
-            onPress={() => setTab("terminal")}
-            class={tabClass}
-          >
-            <Text class="text-(--size-label) text-ink">{t("workspace.tabTerminal")}</Text>
-          </Tab>
+          <Glyph mark="◫" />
+        </Press>
+        <IconButton small onPress={props.onClose} label={t("common.close")} mark="×" />
+      </View>
+      <View class="px-(--space-panel) pb-[8px] border-b border-rule-soft">
+        <Tabs value={tab()} onChange={({ value }) => setTab(value as "files" | "git" | "terminal" | "preview")}>
+          <TabsList size="sm" accessibilityLabel={t("a11y.rightTabs")} class="w-full">
+            <TabsTrigger value="files" testID="right-tab-files" class="flex-1">
+              <View class="flex-row items-center justify-center gap-[5px]">
+                <Glyph mark="folder" />
+                <Text class="text-(--size-label)">{t("workspace.tabFiles")}</Text>
+              </View>
+            </TabsTrigger>
+            <TabsTrigger value="git" testID="right-tab-git" class="flex-1">
+              <View class="flex-row items-center justify-center gap-[5px]">
+                <Glyph mark="⑃" />
+                <Text class="text-(--size-label)">{t("workspace.tabGit")}</Text>
+              </View>
+            </TabsTrigger>
+            <TabsTrigger value="terminal" testID="right-tab-terminal" class="flex-1">
+              <View class="flex-row items-center justify-center gap-[5px]">
+                <Glyph mark=">_" />
+                <Text class="text-(--size-label)">{t("workspace.tabTerminal")}</Text>
+              </View>
+            </TabsTrigger>
+            <TabsTrigger value="preview" testID="right-tab-preview" class="flex-1">
+              <View class="flex-row items-center justify-center gap-[5px]">
+                <Glyph mark="▣" />
+                <Text class="text-(--size-label)">{t("workspace.tabPreview")}</Text>
+              </View>
+            </TabsTrigger>
+          </TabsList>
         </Tabs>
       </View>
 
-      <If when={tab() === "files"}>
-        <FilesTab store={store} active={visible} />
-      </If>
-
-      <If when={tab() === "git"}>
-        <GitTab store={store} />
-      </If>
-
-      <If when={tab() === "terminal"}>
-        <TerminalTab store={store} />
+      <If
+        when={split()}
+        else={<View class="flex-1 min-h-0">{content(tab())}</View>}
+      >
+        <View testID="right-split" class="flex-1 min-h-0">
+          <ResizablePanelGroup axis="vertical" class="flex-1 min-h-0" handleAccessibilityLabel={t("workspace.split")}>
+            <ResizablePanel minSize={80}>
+              <View class="flex-1 min-h-0">{content(tab())}</View>
+            </ResizablePanel>
+            <ResizablePanel minSize={80}>
+              <View class="flex-1 min-h-0">{content(splitTab())}</View>
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </View>
       </If>
     </View>
   );

@@ -36,12 +36,14 @@ const FINAL_REAP_TIMEOUT: Duration = Duration::from_secs(5);
 /// the agent's stdin.
 const STDIN_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     executable: PathBuf,
     args: Vec<String>,
     cwd: PathBuf,
     resume_session: Option<String>,
     on_session: Option<SessionNotice>,
+    mcp_servers: Vec<Value>,
     mut commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) -> Result<()> {
@@ -88,6 +90,7 @@ pub(crate) async fn run(
         modes_advertised: false,
         available_commands: Vec::new(),
         commands_advertised: false,
+        mcp_servers,
     };
 
     let mut pending_commands = VecDeque::new();
@@ -251,6 +254,7 @@ struct Session {
     modes_advertised: bool,
     available_commands: Vec<AgentCommand>,
     commands_advertised: bool,
+    mcp_servers: Vec<Value>,
 }
 
 #[derive(Clone)]
@@ -538,7 +542,7 @@ impl Session {
             let load_id = self
                 .send_request(
                     "session/load",
-                    json!({ "sessionId": resume, "cwd": cwd, "mcpServers": [] }),
+                    json!({ "sessionId": resume, "cwd": cwd, "mcpServers": self.mcp_servers }),
                 )
                 .await?;
             let Some(response) = self
@@ -558,7 +562,10 @@ impl Session {
             return Ok(true);
         }
         let session_new_id = self
-            .send_request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+            .send_request(
+                "session/new",
+                json!({ "cwd": cwd, "mcpServers": self.mcp_servers }),
+            )
             .await?;
         let Some(session_new) = self
             .wait_for_response(session_new_id, deadline, "session/new", commands, pending)
@@ -1531,6 +1538,7 @@ fn parse_commands_update(message: &Value, session_id: &str) -> Option<Vec<AgentC
             .get("name")
             .and_then(Value::as_str)
             .map(str::trim)
+            .map(|name| name.strip_prefix('/').unwrap_or(name))
             .filter(|name| !name.is_empty())?;
         if commands.iter().any(|command| command.name == name) {
             continue;
@@ -1541,9 +1549,18 @@ fn parse_commands_update(message: &Value, session_id: &str) -> Option<Vec<AgentC
             .map(str::trim)
             .unwrap_or_default()
             .to_owned();
+        let input_hint = item
+            .get("input")
+            .and_then(|value| value.get("hint"))
+            .or_else(|| item.get("inputHint"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|hint| !hint.is_empty())
+            .map(str::to_owned);
         commands.push(AgentCommand {
             name: name.to_owned(),
             description,
+            input_hint,
         });
     }
     Some(commands)

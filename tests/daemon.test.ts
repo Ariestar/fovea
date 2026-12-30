@@ -30,9 +30,12 @@ async function startupUrl(reader: ReadableStreamDefaultReader<Uint8Array>, timeo
 
 // Resolve the binary from Cargo, including when the developer shares target directories.
 test('client transport authenticates to fovead and forks selected context', async () => {
-  const meta = Bun.spawnSync(['cargo', 'metadata', '--no-deps', '--format-version', '1']);
-  if (!meta.success) throw Error(meta.stderr.toString());
-  const bin = join(JSON.parse(meta.stdout.toString()).target_directory, 'debug', process.platform === 'win32' ? 'fovead.exe' : 'fovead');
+  let bin = process.env.FOVEAD_BIN;
+  if (!bin) {
+    const meta = Bun.spawnSync(['cargo', 'metadata', '--no-deps', '--format-version', '1']);
+    if (!meta.success) throw Error(meta.stderr.toString());
+    bin = join(JSON.parse(meta.stdout.toString()).target_directory, 'debug', process.platform === 'win32' ? 'fovead.exe' : 'fovead');
+  }
   const dir = await mkdtemp(join(tmpdir(), 'fovea-rpc-'));
   const token = crypto.randomUUID();
   const config = join(dir, 'config.json');
@@ -60,6 +63,8 @@ test('client transport authenticates to fovead and forks selected context', asyn
     const homes = await rpc<{id:string;isDefault:boolean}[]>('homes.list');
     expect(homes).toHaveLength(1);
     expect(homes[0].isDefault).toBe(true);
+    expect(client.protocolVersion).toBe(1);
+    expect(client.capabilities).toContain('workspaceGeneration');
     const homeId = homes[0].id;
     const parent = await rpc<{id:string}>('conversations.create',{homeId,title:'原话'});
     const message = await rpc<{id:string}>('messages.add',{homeId,conversationId:parent.id,text:'独立创作'});
@@ -72,7 +77,8 @@ test('client transport authenticates to fovead and forks selected context', asyn
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({conversationId:parent.id,messageId:message.id,title:'改名后的原话',snippet:'独立创作'});
     const fork = await rpc<{id:string}>('conversations.create',{homeId,parentId:parent.id,messageIds:[message.id],title:'分支'});
-    expect(await rpc('messages.list',{homeId,conversationId:fork.id})).toEqual([{id:message.id,role:'user',text:'独立创作'}]);
+    const forkPage = await rpc<{items:Array<{id:string;role:string;text:string}>}>('messages.list',{homeId,conversationId:fork.id});
+    expect(forkPage.items).toEqual([{id:message.id,role:'user',text:'独立创作'}]);
     expect(await rpc('agents.list',{homeId})).toEqual([]);
     const created = await rpc<{id:string}>('agents.create',{homeId,name:'Probe Agent',executable:process.execPath,args:[],projectId:null,model:null,permissionMode:'ask'});
     const probe = await rpc<{ok:boolean;exists:boolean;version:string|null;detail:string|null}>('agents.probe',{homeId,agentId:created.id});
@@ -80,6 +86,8 @@ test('client transport authenticates to fovead and forks selected context', asyn
     expect(probe.ok).toBe(true);
     expect(probe.detail).toBe(null);
     expect(probe.version).toMatch(/\d+\.\d+/);
+    const integrations = await rpc<{agentId:string;adapter:string|null;mcpServers:string[];skills:string[]}>('agents.integrations',{homeId,agentId:created.id});
+    expect(integrations).toEqual({agentId:created.id,adapter:null,mcpServers:[],skills:[]});
   } finally {
     transport?.close();
     if (daemon) { daemon.kill(); await daemon.exited; }

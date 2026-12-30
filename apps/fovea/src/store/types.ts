@@ -33,9 +33,42 @@ import type { ReconnectOptions } from "../connection";
 
 export type SendOutcome = "prompted" | "queued" | "stashed" | "busy" | "no-agent" | "ignored";
 
+/** Execution target and settings frozen when a prompt enters the queue. */
+export interface QueuedPromptTarget {
+  homeId: string;
+  conversationId: string;
+  agentId: string;
+  agentName: string;
+  permissionMode: PermissionMode | null;
+  model: string | null;
+  config: { id: string; value: string }[];
+  mode: string | null;
+  projectId: string | null;
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  workspaceGeneration: number | null;
+}
+
 export interface QueuedPrompt {
   id: string;
   text: string;
+  /** Frozen target; automatic dispatch never re-reads the current UI selection. */
+  target: QueuedPromptTarget;
+  /** Set when scope or settings changed after enqueue, blocking automatic send. */
+  paused: boolean;
+  pausedReason: string | null;
+}
+
+/** One permission request with its full cross-Home identity. */
+export interface PendingPermissionRequest {
+  homeId: string;
+  conversationId: string;
+  conversationTitle: string;
+  runId: string;
+  agentId: string;
+  agentName: string;
+  requestId: string;
+  title: string;
 }
 
 export interface BranchContext {
@@ -94,6 +127,7 @@ export const TERMINAL_TRIM_CHARS = 128 * 1024;
 export interface AgentCommand {
   name: string;
   description: string;
+  inputHint?: string;
 }
 
 export interface ProjectProbe {
@@ -118,6 +152,14 @@ export interface AgentProbe {
   exists: boolean;
   ok: boolean;
   version: string | null;
+  detail: string | null;
+}
+
+export interface AgentIntegrations {
+  agentId: string;
+  adapter: string | null;
+  mcpServers: string[];
+  skills: string[];
   detail: string | null;
 }
 

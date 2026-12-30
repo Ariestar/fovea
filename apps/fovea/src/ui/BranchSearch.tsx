@@ -1,8 +1,9 @@
 import { View } from "nsh";
-import { Input } from "nsh/base";
+
 import { Glyph, Press } from "./atoms";
 import { createPresence, transitionStyle } from "./motion";
 import { t } from "nsh/i18n";
+import { Input } from "nsh-ui";
 
 /** The branch search field: a native input with a clear button while it holds text. */
 export function BranchSearch(props: {
@@ -19,11 +20,13 @@ export function BranchSearch(props: {
   });
   return (
     <View
-      class="flex-row items-center gap-[4px] h-[32px] px-[8px] rounded-(--radius-inner) bg-surface focus-within:bg-card"
+      class="flex-row items-center gap-[7px] h-[32px] px-[8px] rounded-(--radius-control) border border-rule-soft bg-card focus-within:border-ring"
       style={transitionStyle("background-color", "fast")}
     >
+      <Glyph mark="⌕" />
       <Input
         testID="branch-search"
+        variant="unstyled"
         accessibilityLabel={t("a11y.searchBranches")}
         value={props.query()}
         onChange={(event) => props.onChange(event.value)}

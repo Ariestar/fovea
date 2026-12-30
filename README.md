@@ -10,7 +10,7 @@ The name comes from the fovea, the small part of the retina where detail is shar
 
 - **Start anywhere.** Write without choosing a working directory. Keep a thought locally or start a conversation in a Home.
 - **Branch deliberately.** Pick context from a conversation without copying an entire transcript. A branch does not grant execution permissions.
-- **Leave the window.** The Rust daemon owns agent processes. Closing a client does not cancel a run. Recent events can be replayed while the daemon is running.
+- **Leave the window.** The Rust daemon owns agent processes. In the default local mode, closing the window hides Fovea to the system tray and keeps the app-owned daemon running; an explicit Quit from the tray or the platform quit key stops the daemon and exits. Recent events can be replayed while the daemon is running.
 - **Bring your own machines.** Connect to a running daemon through an SSH tunnel or Tailscale Serve. Homes keep separate conversation histories.
 
 **Development status:** Early implementation, not a packaged release. The desktop and phone layouts share an NSH client. The Rust daemon hosts ACP agents with text streaming, tool and plan updates, permission requests, explicit permission policy, selected-context injection, and resumable event streams while it is running. Live run events are not yet fully persisted across daemon restarts. End-to-end unattended scheduling, real Git/PR evidence, and physical-device testing are still in progress.
@@ -44,5 +44,5 @@ GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs Rus
 
 - [Product design notes (中文)](docs/DESIGN.md) · [Interaction prototype](docs/prototypes/attention-first-ade.html)
 - [Native client](apps/fovea/README.md) · [SSH and Tailscale](crates/fovea-connect/README.md)
-- [Home storage and offline migration](crates/fovea-store/README.md) · [Conditional instructions](crates/fovea-scheduler/src/lib.rs)
+- [Home storage and offline migration](crates/fovea-store/README.md) · [Execution ownership and safety](docs/ADR-execution-ownership.md) · [Conditional instructions](crates/fovea-scheduler/src/lib.rs) · [Daemon workers](crates/fovead/README.md)
 - [Development and verification](AGENTS.md)

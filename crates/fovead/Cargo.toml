@@ -11,11 +11,14 @@ fovea-acp = { path = "../fovea-acp" }
 fovea-scheduler = { path = "../fovea-scheduler" }
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
+json5 = "1"
 portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml_ng = "0.10"
 subtle = "2"
 tokio = { version = "1", features = ["full"] }
+toml = "1"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

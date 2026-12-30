@@ -30,6 +30,7 @@
 mod actor;
 pub(crate) mod events;
 mod runs;
+pub(crate) use runs::ReplayExpired;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -44,6 +45,7 @@ use state::{Inner, State};
 #[derive(Clone)]
 pub struct Sessions {
     inner: Arc<Inner>,
+    bindings: Arc<BindingLocks>,
 }
 
 impl Default for Sessions {
@@ -80,9 +82,34 @@ pub struct ActiveRunSnapshot {
     pub permissions: Vec<serde_json::Value>,
 }
 
+type BindingLocks =
+    Mutex<std::collections::HashMap<(String, String), std::sync::Weak<tokio::sync::Mutex<()>>>>;
+
 impl Sessions {
+    /// Serialize rebinding with prompt admission for one Home and conversation only.
+    pub(crate) async fn binding_guard(
+        &self,
+        home: &str,
+        conversation: &str,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = {
+            let mut bindings = lock(&self.bindings);
+            bindings.retain(|_, gate| gate.strong_count() != 0);
+            let entry = bindings
+                .entry((home.to_owned(), conversation.to_owned()))
+                .or_default();
+            entry.upgrade().unwrap_or_else(|| {
+                let gate = Arc::new(tokio::sync::Mutex::new(()));
+                *entry = Arc::downgrade(&gate);
+                gate
+            })
+        };
+        gate.lock_owned().await
+    }
+
     fn with_runner(config: Config, runner: Runner) -> Self {
         Self {
+            bindings: Arc::default(),
             inner: Arc::new(Inner {
                 runner,
                 state: Mutex::new(State::new(config)),
@@ -95,6 +122,7 @@ impl Sessions {
     pub fn with_session_sink(sink: SessionSink) -> Self {
         let runner: Runner = Arc::new(actor::spawn_acp);
         Self {
+            bindings: Arc::default(),
             inner: Arc::new(Inner {
                 runner,
                 state: Mutex::new(State::new(Config::default())),
@@ -110,6 +138,7 @@ pub struct Agent {
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    pub mcp_servers: Vec<serde_json::Value>,
 }
 
 /// Resource limits for one [`Sessions`] handle.

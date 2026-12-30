@@ -1,7 +1,8 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Collapsible } from "nsh/base";
+import { DiffView } from "nsh/base";
+import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger } from "nsh-ui";
 import { Dot, Glyph, Press } from "../atoms";
-import { enterMotion, motionSpring, transitionStyle } from "../motion";
+import { enterMotion, transitionStyle } from "../motion";
 import { MessageBody } from "../MessageBody";
 import type { PersistedRun, PlanEntry, Run, ToolCall } from "../../model";
 import type { FoveaStore } from "../../store";
@@ -21,17 +22,15 @@ function PlanCard(props: { plan: () => PlanEntry[] }) {
   return (
     <View
       testID="plan"
-      class="mb-[8px] flex-col gap-[5px] rounded-(--radius-control) border border-rule-soft bg-surface px-[10px] py-[8px]"
+      class="my-[6px] flex-col gap-[6px] border-y border-rule-soft py-[10px]"
     >
-      <Text class="text-(--size-caption) font-mono text-subtle">Plan</Text>
+      <Text class="text-(--size-caption) font-medium text-subtle">{t("run.plan")}</Text>
       <Each of={props.plan()} key="index">
         {(entry) => {
           const status = () => planStatus(entry().status);
           return (
             <View class="flex-row items-start gap-[6px]">
-              <Text class={`w-[12px] text-(--size-label) ${status().className}`}>
-                {status().mark}
-              </Text>
+              <Glyph mark={status().mark} class={status().className} />
               <Text class="flex-1 text-(--size-label) leading-[1.5] text-ink">
                 {entry().content}
               </Text>
@@ -73,69 +72,61 @@ function ToolRow(props: {
   const open = () => props.expanded() && hasDetails();
   const status = () => toolStatus(props.tool().status);
   return (
-    <Collapsible
-      open={open()}
-      reveal
-      revealSpring={motionSpring("reveal")}
-      class="flex-col"
-      content={
-        <View class="px-[6px] pb-[6px]">
-          <View class="rounded-(--radius-control) border border-rule-soft bg-surface px-[9px] py-[7px]">
-            <Scroll class="max-h-[220px]" contentClass="gap-[2px]">
-              <View selectable>
-                <Text class="font-mono text-(--size-caption) leading-[1.55] text-muted-foreground">
-                  {details()}
-                </Text>
-              </View>
-            </Scroll>
-          </View>
-        </View>
-      }
+    <Accordion
+      value={open() ? ["tool"] : []}
+      onChange={({ value }) => {
+        if (hasDetails() && value.includes("tool") !== open()) props.onToggle();
+      }}
     >
-      <Press
-        testID={`tool-${props.tool().callId}`}
-        label={props.tool().title}
-        expanded={hasDetails() ? open() : undefined}
-        onPress={() => {
-          if (hasDetails()) props.onToggle();
-        }}
-        class="min-h-[30px] px-[6px] py-[4px] justify-start gap-[7px]"
-      >
-        <Dot tone={status().tone} />
-        <Text
-          class="shrink min-w-0 text-(--size-label) text-ink"
-          style={{ numberOfLines: 1 }}
+      <AccordionItem value="tool" class="border-b-0" disabled={!hasDetails()}>
+        <AccordionTrigger
+          testID={`tool-${props.tool().callId}`}
+          accessibilityLabel={props.tool().title}
+          class="min-h-[30px] px-[6px] py-[4px] justify-start gap-[7px]"
+          iconClass="hidden"
         >
-          {props.tool().title}
-        </Text>
-        <If when={props.tool().kind}>
-          <Text
-            class="shrink text-(--size-caption) font-mono text-subtle"
-            style={{ numberOfLines: 1 }}
-          >
-            {props.tool().kind ?? ""}
-          </Text>
-        </If>
-        <If when={status().label}>
-          <Text
-            class="shrink text-(--size-caption) text-muted-foreground"
-            style={{ numberOfLines: 1 }}
-          >
-            {status().label}
-          </Text>
-        </If>
-        <View class="flex-1" />
-        <If when={hasDetails()}>
-          <Glyph
-            mark="›"
-            style={{
-              transform: open() ? "rotate(90deg)" : "rotate(0deg)",
-              ...transitionStyle("transform", "normal", "standard"),
-            }}
-          />
-        </If>
-      </Press>
-    </Collapsible>
+          <View class="flex-1 min-w-0 flex-row items-center gap-[7px]">
+            <Dot tone={status().tone} />
+            <Text class="shrink min-w-0 text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
+              {props.tool().title}
+            </Text>
+            <If when={props.tool().kind}>
+              <Text class="shrink text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
+                {props.tool().kind ?? ""}
+              </Text>
+            </If>
+            <If when={status().label}>
+              <Text class="shrink text-(--size-caption) text-muted-foreground" style={{ numberOfLines: 1 }}>
+                {status().label}
+              </Text>
+            </If>
+            <View class="flex-1" />
+            <If when={hasDetails()}>
+              <Glyph
+                mark="›"
+                style={{
+                  transform: open() ? "rotate(90deg)" : "rotate(0deg)",
+                  ...transitionStyle("transform", "normal", "standard"),
+                }}
+              />
+            </If>
+          </View>
+        </AccordionTrigger>
+        <AccordionPanel class="p-0">
+          <View class="px-[6px] pb-[6px]">
+            <View class="rounded-(--radius-control) border border-rule-soft bg-surface px-[9px] py-[7px]">
+              <Scroll class="max-h-[220px]" contentClass="gap-[2px]">
+                <View selectable>
+                  <Text class="font-mono text-(--size-caption) leading-[1.55] text-muted-foreground">
+                    {details()}
+                  </Text>
+                </View>
+              </Scroll>
+            </View>
+          </View>
+        </AccordionPanel>
+      </AccordionItem>
+    </Accordion>
   );
 }
 
@@ -151,61 +142,85 @@ export function RunBlock(props: {
   const motion = enterMotion("rise", "normal");
   return (
     <View class="flex-col py-[8px]" style={motion.style}>
-      <View class="flex-row items-center gap-[8px] mb-[4px]">
+      <View class="flex-row items-center gap-[8px] mb-[8px]">
         <Dot tone="run" />
         <Text class="text-(--size-caption) font-medium text-muted-foreground">{run().agentName}</Text>
         <Text class="text-(--size-caption) text-subtle">
           {run().status === "cancelling" ? t("conversation.cancelling") : t("conversation.agentWriting")}
         </Text>
         <View class="flex-1" />
+        <If when={props.store.runDiffReady()[run().id]}>
+          <Press
+            testID={`run-diff-${run().id}`}
+            label={t("workspace.viewDiff", { path: "run" })}
+            onPress={() => void props.store.loadRunDiff(run().id)}
+            class="h-[24px] px-[8px] border border-rule-soft"
+          >
+            <Text class="text-(--size-caption) text-muted-foreground">Diff</Text>
+          </Press>
+        </If>
         <Press
-          onPress={() => props.store.cancelRun()}
+          onPress={() => props.store.cancelRun(run().id)}
           label={t("conversation.cancelReply")}
           class="h-[24px] px-[8px] border border-rule-soft"
         >
           <Text class="text-(--size-caption) text-muted-foreground">{t("common.stop")}</Text>
         </Press>
       </View>
+      <If when={props.store.runDiffReady()[run().id] && props.store.runDiffs()[run().id] !== undefined}>
+        <View testID={`run-diff-view-${run().id}`} class="mb-[8px] rounded-(--radius-control) border border-rule-soft bg-card overflow-hidden" style={{ height: 180 }}>
+          <DiffView
+            patch={props.store.runDiffs()[run().id] ?? ""}
+            layout={props.store.gitDiffLayout()}
+            ignoreWhitespace={props.store.gitIgnoreWhitespace()}
+            fontSize={12}
+            lineHeight={18}
+          />
+        </View>
+      </If>
       <If when={run().thoughts.length > 0}>
         <View
           testID="run-thoughts"
           class="mb-[8px] rounded-(--radius-control) border border-rule-soft bg-surface px-[8px]"
         >
-          <Press
-            testID="toggle-thoughts"
-            label={thoughtOpen() ? t("conversation.hideThinking") : t("conversation.showThinking")}
-            expanded={thoughtOpen()}
-            onPress={() => thoughtOpen.set(!thoughtOpen())}
-            class="min-h-[30px] flex-row items-center gap-[6px] py-[4px]"
+          <Accordion
+            value={thoughtOpen() ? ["thoughts"] : []}
+            onChange={({ value }) => thoughtOpen.set(value.includes("thoughts"))}
           >
-            <Glyph mark="✳" />
-            <Text class="flex-1 text-(--size-caption) font-medium text-muted-foreground">
-              {t("conversation.thinking", { count: run().thoughts.length })}
-            </Text>
-            <Glyph
-              mark="›"
-              style={{
-                transform: thoughtOpen() ? "rotate(90deg)" : "rotate(0deg)",
-                ...transitionStyle("transform", "normal", "standard"),
-              }}
-            />
-          </Press>
-          <Collapsible
-            open={thoughtOpen()}
-            reveal
-            revealSpring={motionSpring("reveal")}
-            content={
-              <View class="pb-[7px]">
-                <Scroll class="max-h-[180px]" contentClass="pr-[4px]">
-                  <View selectable>
-                    <Text class="text-(--size-caption) leading-[1.6] text-muted-foreground">
-                      {run().thoughts}
-                    </Text>
-                  </View>
-                </Scroll>
-              </View>
-            }
-          />
+            <AccordionItem value="thoughts" class="border-b-0">
+              <AccordionTrigger
+                testID="toggle-thoughts"
+                accessibilityLabel={thoughtOpen() ? t("conversation.hideThinking") : t("conversation.showThinking")}
+                class="min-h-[30px] flex-row items-center gap-[6px] py-[4px]"
+                iconClass="hidden"
+              >
+                <View class="flex-1 min-w-0 flex-row items-center gap-[6px]">
+                  <Glyph mark="✳" />
+                  <Text class="flex-1 text-(--size-caption) font-medium text-muted-foreground">
+                    {t("conversation.thinking", { count: run().thoughts.length })}
+                  </Text>
+                  <Glyph
+                    mark="›"
+                    style={{
+                      transform: thoughtOpen() ? "rotate(90deg)" : "rotate(0deg)",
+                      ...transitionStyle("transform", "normal", "standard"),
+                    }}
+                  />
+                </View>
+              </AccordionTrigger>
+              <AccordionPanel class="p-0">
+                <View class="pb-[7px]">
+                  <Scroll class="max-h-[180px]" contentClass="pr-[4px]">
+                    <View selectable>
+                      <Text class="text-(--size-caption) leading-[1.6] text-muted-foreground">
+                        {run().thoughts}
+                      </Text>
+                    </View>
+                  </Scroll>
+                </View>
+              </AccordionPanel>
+            </AccordionItem>
+          </Accordion>
         </View>
       </If>
       <If when={(run().plan?.length ?? 0) > 0}>
@@ -236,12 +251,33 @@ export function RunBlock(props: {
 
 
 /** Plan and folded tool calls restored from a persisted run (shown above its reply). */
-export function PersistedRunMeta(props: { run: () => PersistedRun }) {
+export function PersistedRunMeta(props: { run: () => PersistedRun; store?: FoveaStore }) {
   const expanded = signal<Record<string, boolean>>({});
   const run = () => props.run();
   return (
     <If when={(run().plan?.length ?? 0) > 0 || run().tools.length > 0}>
       <View testID={`persisted-run-meta-${run().id}`} class="mb-[6px] flex-col gap-[3px]">
+        <If when={props.store?.runDiffReady()[run().id]}>
+          <Press
+            testID={`persisted-run-diff-${run().id}`}
+            label="Diff"
+            onPress={() => void props.store?.loadRunDiff(run().id)}
+            class="self-start h-[24px] px-[8px] border border-rule-soft rounded-(--radius-control)"
+          >
+            <Text class="text-(--size-caption) text-muted-foreground">Diff</Text>
+          </Press>
+        </If>
+        <If when={props.store?.runDiffReady()[run().id] && props.store?.runDiffs()[run().id] !== undefined}>
+          <View testID={`persisted-run-diff-view-${run().id}`} class="rounded-(--radius-control) border border-rule-soft bg-card overflow-hidden" style={{ height: 160 }}>
+            <DiffView
+              patch={props.store?.runDiffs()[run().id] ?? ""}
+              layout={props.store?.gitDiffLayout() ?? "unified"}
+              ignoreWhitespace={props.store?.gitIgnoreWhitespace() ?? false}
+              fontSize={12}
+              lineHeight={18}
+            />
+          </View>
+        </If>
         <If when={(run().plan?.length ?? 0) > 0}>
           <PlanCard plan={() => run().plan ?? []} />
         </If>
@@ -277,17 +313,17 @@ function persistedStatus(status: PersistedRun["status"]): { tone: "idle" | "run"
 }
 
 /** A persisted run without a stored assistant message (failed/cancelled/interrupted). */
-export function PersistedRunRow(props: { run: () => PersistedRun }) {
+export function PersistedRunRow(props: { run: () => PersistedRun; store?: FoveaStore }) {
   const run = () => props.run();
   const status = () => persistedStatus(run().status);
   return (
     <View testID={`persisted-run-${run().id}`} class="flex-col py-[8px]">
-      <View class="flex-row items-center gap-[8px] mb-[4px]">
+      <View class="flex-row items-center gap-[8px] mb-[8px]">
         <Dot tone={status().tone} />
         <Text class="text-(--size-caption) text-muted-foreground">{status().label}</Text>
         <View class="flex-1" />
       </View>
-      <PersistedRunMeta run={run} />
+      <PersistedRunMeta run={run} store={props.store} />
       <If when={run().text.length > 0}>
         <MessageBody text={() => run().text} />
       </If>

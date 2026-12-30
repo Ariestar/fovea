@@ -204,6 +204,7 @@ pub fn start(
     home_id: &str,
     agent_id: &str,
     root: &std::path::Path,
+    interactive: Option<&std::path::Path>,
     params: Value,
 ) -> Result<(Value, u64)> {
     let params: StartParams =
@@ -228,9 +229,14 @@ pub fn start(
     let pair = pty_system
         .openpty(pty_size)
         .context("failed to open a terminal")?;
-    let (program, args) = shell();
-    let mut command = portable_pty::CommandBuilder::new(program);
-    command.args(args);
+    let mut command = if let Some(path) = interactive {
+        portable_pty::CommandBuilder::new(path)
+    } else {
+        let (program, args) = shell();
+        let mut command = portable_pty::CommandBuilder::new(program);
+        command.args(args);
+        command
+    };
     command.cwd(root);
     #[cfg(not(windows))]
     command.env("TERM", "xterm-256color");
@@ -535,6 +541,7 @@ mod tests {
                 "home-1",
                 "a",
                 dir.path(),
+                None,
                 json!({"homeId":"home-1","agentId":"a","terminalId":"../x","cols":80,"rows":24})
             )
             .is_err()
@@ -545,6 +552,7 @@ mod tests {
                 "home-1",
                 "a",
                 dir.path(),
+                None,
                 json!({"homeId":"home-1","agentId":"a","terminalId":"ok","cols":0,"rows":24})
             )
             .is_err()
@@ -555,6 +563,7 @@ mod tests {
                 "home-1",
                 "a",
                 dir.path(),
+                None,
                 json!({"homeId":"other","agentId":"a","terminalId":"ok","cols":80,"rows":24})
             )
             .is_err()
@@ -580,6 +589,7 @@ mod tests {
             "home-1",
             "a",
             dir.path(),
+            None,
             json!({
                 "homeId":"home-1",
                 "agentId":"a",

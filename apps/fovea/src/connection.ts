@@ -384,7 +384,7 @@ export class ConnectionRuntime {
     if (
       event.type === "error" &&
       event.seq === undefined &&
-      event.message.startsWith("offline:")
+      isOfflineError(event)
     ) {
       if (this.reportOffline(event.message)) return;
     }
@@ -394,7 +394,15 @@ export class ConnectionRuntime {
       return;
     }
     if (event.type === "error" && event.seq === undefined) {
-      if (event.message.startsWith("offline:")) return;
+      if (isOfflineError(event)) return;
+      if (event.code === "SUBSCRIBER_LAGGED") {
+        // Backpressure is a subscription failure, not a run failure: the run
+        // may still be executing on fovead, so replay from our cursor instead
+        // of settling it. The bridge keeps the run open on control errors.
+        cursor.pendingResume = false;
+        this.sendResume(cursor);
+        return;
+      }
       if (isGapError(event)) {
         // The bridge closed the gap and dropped its resume state; replay
         // explicitly from the cursor instead of guessing the missing seqs.
@@ -402,7 +410,7 @@ export class ConnectionRuntime {
         this.sendResume(cursor);
         return;
       }
-      if (cursor.pendingResume) {
+      if (event.code === "REPLAY_EXPIRED" || cursor.pendingResume) {
         this.cursors.delete(event.id);
         this.host.onResumeRejected(event.id, event.message);
         return;
@@ -432,8 +440,15 @@ export class ConnectionRuntime {
   }
 }
 
+function isOfflineError(
+  event: Extract<RunEvent, { type: "error" }>,
+): boolean {
+  if (event.code === "TRANSPORT_OFFLINE") return true;
+  return event.code === undefined && event.message.startsWith("offline:");
+}
+
 function isGapError(event: Extract<RunEvent, { type: "error" }>): boolean {
-  return event.reason === "sequence-gap" || event.message.includes("sequence gap");
+  return event.code === "SEQUENCE_GAP" || event.reason === "sequence-gap";
 }
 
 function messageOf(error: unknown): string {

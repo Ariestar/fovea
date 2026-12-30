@@ -3,8 +3,11 @@
   "id": "io.github.ariestar.fovea",
   "version": "0.1.0",
   "build": 1,
+  "singleInstance": true,
   "capabilities": {
+    "application": true,
     "clipboard": true,
+    "picker": true,
     "notifications": true,
     "process": {
       "execute": [
@@ -62,6 +65,13 @@
           ]
         }
       ]
+    },
+    "webview": {
+      "hosts": [
+        "localhost",
+        "127.0.0.1"
+      ],
+      "input": true
     }
   },
   "window": {
@@ -77,7 +87,8 @@
     "titleBar": {
       "style": "hidden",
       "height": 48
-    }
+    },
+    "closeOnPress": false
   },
   "theme": {
     "cssVars": {
@@ -97,6 +108,7 @@
         "radius-control": "8px",
         "radius-inner": "10px",
         "radius-panel": "14px",
+        "radius-composer": "18px",
         "radius-pill": "999px",
         "space-1": "4px",
         "space-2": "8px",
@@ -108,8 +120,8 @@
         "space-panel": "12px"
       },
       "light": {
-        "background": "#FFFEFC",
-        "foreground": "#1F1D19",
+        "background": "#FFFFFF",
+        "foreground": "#202223",
         "card": "#FFFFFF",
         "card-foreground": "var(--foreground)",
         "popover": "#FFFFFF",
@@ -118,26 +130,26 @@
         "primary-foreground": "#FFFFFF",
         "secondary": "var(--muted)",
         "secondary-foreground": "var(--foreground)",
-        "muted": "#F5F3EF",
-        "muted-foreground": "#585349",
+        "muted": "#F2F3F3",
+        "muted-foreground": "#50565A",
         "accent": "var(--hover)",
         "accent-foreground": "var(--foreground)",
         "destructive": "#B42318",
-        "border": "#DDD9D1",
+        "border": "#DADDE0",
         "input": "var(--border)",
-        "ring": "#3F6DB5",
-        "sidebar": "#F4F2ED",
+        "ring": "#336DAB",
+        "sidebar": "#F5F6F6",
         "sidebar-foreground": "var(--foreground)",
-        "sidebar-accent": "#EAE6DD",
+        "sidebar-accent": "#E2E6E8",
         "sidebar-accent-foreground": "var(--foreground)",
         "sidebar-border": "var(--border)",
-        "canvas": "#F9F7F2",
+        "canvas": "#FAFAFA",
         "surface": "var(--muted)",
-        "surface-2": "#EDEAE4",
-        "hover": "#ECE8E1",
-        "bubble": "#F0EEE8",
+        "surface-2": "#E9EBEC",
+        "hover": "#E9EBED",
+        "bubble": "#EFF1F2",
         "rule": "var(--border)",
-        "rule-soft": "#E9E5DD",
+        "rule-soft": "#E9EBED",
         "ink": "var(--foreground)",
         "verified": "#2F6B4F",
         "verified-bg": "#EAF3EE",
@@ -148,39 +160,40 @@
         "terminal-bg": "#171716",
         "terminal-ink": "#ECECE8",
         "terminal-dim": "#9D9D96",
-        "subtle": "#6B645A"
+        "subtle": "#5E656A",
+        "input-background": "var(--card)"
       },
       "dark": {
-        "background": "#171615",
-        "foreground": "#F2EFE9",
-        "card": "#1F1D1B",
+        "background": "#191A1C",
+        "foreground": "#ECEDEF",
+        "card": "#232528",
         "card-foreground": "var(--foreground)",
-        "popover": "#23211E",
+        "popover": "#26282B",
         "popover-foreground": "var(--foreground)",
         "primary": "var(--foreground)",
-        "primary-foreground": "#171615",
+        "primary-foreground": "var(--background)",
         "secondary": "var(--muted)",
         "secondary-foreground": "var(--foreground)",
-        "muted": "#252320",
-        "muted-foreground": "#CFC8BB",
+        "muted": "#25272A",
+        "muted-foreground": "#BCC0C5",
         "accent": "var(--hover)",
         "accent-foreground": "var(--foreground)",
         "destructive": "#F28B82",
-        "border": "#36332E",
+        "border": "#3B3E43",
         "input": "var(--border)",
-        "ring": "#93B4F2",
-        "sidebar": "#1B1917",
+        "ring": "#91B8EF",
+        "sidebar": "#151618",
         "sidebar-foreground": "var(--foreground)",
-        "sidebar-accent": "#282521",
+        "sidebar-accent": "#303337",
         "sidebar-accent-foreground": "var(--foreground)",
         "sidebar-border": "var(--border)",
-        "canvas": "#121110",
+        "canvas": "#1D1F21",
         "surface": "var(--muted)",
-        "surface-2": "#2D2A26",
-        "hover": "#2A2723",
-        "bubble": "#282522",
+        "surface-2": "#32353A",
+        "hover": "#2C2E32",
+        "bubble": "#292C30",
         "rule": "var(--border)",
-        "rule-soft": "#2A2723",
+        "rule-soft": "#303236",
         "ink": "var(--foreground)",
         "verified": "#7BB89B",
         "verified-bg": "#1D2B25",
@@ -191,8 +204,12 @@
         "terminal-bg": "#171716",
         "terminal-ink": "#ECECE8",
         "terminal-dim": "#9D9D96",
-        "subtle": "#A69E91"
+        "subtle": "#A6ACB3",
+        "input-background": "var(--card)"
       }
     }
+  },
+  "dependencies": {
+    "nsh-ui": "^0.2.1"
   }
 }

@@ -1,14 +1,21 @@
 import { nativeTheme } from "../theme";
-import { effect, setColorScheme, setTheme } from "nsh";
+import { effect, setColorScheme, setTheme, untracked } from "nsh";
 import { FoveaStore } from "../store";
 import type { UiPrefs } from "../persistence";
 import type { TransportConfig, TransportLike } from "../protocol";
 import { Shell } from "./Shell";
-import { lastLocalDaemonError, startLocalDaemon } from "../local-daemon";
-import type { LocalDaemonHandle } from "../local-daemon";
+import {
+  killLocalDaemonChild,
+  lastLocalDaemonError,
+  startLocalDaemon,
+  stopLocalDaemon,
+} from "../local-daemon";
+import type { LocalDaemonChild, LocalDaemonHandle } from "../local-daemon";
+import { installDesktopLifecycle } from "../desktop-lifecycle";
 import { t } from "nsh/i18n";
-import { currentWindow } from "nsh/desktop";
+import { Application, currentWindow, isAvailable as desktopAvailable, Tray } from "nsh/desktop";
 import { flushPrefs } from "../persistence";
+import foveaIcon from "./icons/fovea.svg";
 
 export function FoveaRoot(props: {
   prefs: UiPrefs;
@@ -16,13 +23,25 @@ export function FoveaRoot(props: {
   /** Test entries disable local daemon auto-start. */
   autoStartLocalDaemon?: boolean;
   /** Test seam: replaces the spawned local daemon with an in-process one. */
-  connectLocalDaemon?: () => Promise<LocalDaemonHandle | null>;
+  connectLocalDaemon?: (onSpawn?: (child: LocalDaemonChild) => void) => Promise<LocalDaemonHandle | null>;
 }) {
   const store = new FoveaStore({ connect: props.connect, prefs: props.prefs });
   const autoStart = props.autoStartLocalDaemon !== false;
   if (autoStart && store.localDaemon().state === "idle") {
     store.localDaemon.set({ state: "starting", detail: null });
   }
+  let localHandle: LocalDaemonHandle | null = null;
+  let pendingChild: LocalDaemonChild | null = null;
+  let shuttingDown = false;
+  const stopOwnedLocalDaemon = (): Promise<void> => {
+    shuttingDown = true;
+    const pending = pendingChild;
+    pendingChild = null;
+    if (pending) killLocalDaemonChild(pending);
+    const handle = localHandle;
+    localHandle = null;
+    return stopLocalDaemon(handle);
+  };
   let autoStarted = false;
   effect(() => {
     if (autoStarted || !autoStart) return;
@@ -31,39 +50,36 @@ export function FoveaRoot(props: {
     let failures = 0;
     let inFlight = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    let childRef: { on?: (event: string, handler: () => void) => void; kill?: () => void } | null = null;
     const retryDelay = () => Math.min(8000, 1000 * 2 ** Math.min(failures, 3));
     const scheduleRetry = (delay: number) => {
-      if (disposed || retryTimer !== undefined) return;
+      if (disposed || shuttingDown || retryTimer !== undefined) return;
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
         void connectLocal();
       }, delay) as unknown as ReturnType<typeof setTimeout>;
     };
     const connectLocal = async () => {
-      if (disposed || inFlight) return;
+      if (disposed || shuttingDown || inFlight) return;
       if (store.connection() === "online" || store.connection() === "connecting") return;
       inFlight = true;
       store.localDaemon.set({ state: "starting", detail: failures > 0 ? lastLocalDaemonError() : null });
-      const local = await (props.connectLocalDaemon ?? startLocalDaemon)();
-      if (disposed) {
-        inFlight = false;
-        try {
-          (local?.child as { kill?: () => void } | undefined)?.kill?.();
-        } catch {
-          // Already gone.
+      const local = await (props.connectLocalDaemon ?? startLocalDaemon)((child) => {
+        if (disposed || shuttingDown) {
+          killLocalDaemonChild(child);
+          return;
         }
+        pendingChild = child;
+      });
+      if (disposed || shuttingDown) {
+        inFlight = false;
+        pendingChild = null;
+        if (local) void stopLocalDaemon(local);
         return;
       }
+      pendingChild = null;
       if (store.connection() === "online" || store.connection() === "connecting") {
         inFlight = false;
-        if (local) {
-          try {
-            (local.child as { kill?: () => void }).kill?.();
-          } catch {
-            // Already gone.
-          }
-        }
+        if (local) void stopLocalDaemon(local);
         return;
       }
       if (!local) {
@@ -77,13 +93,14 @@ export function FoveaRoot(props: {
         return;
       }
       const connected = await store.connect(local.url, local.token);
+      if (disposed || shuttingDown) {
+        inFlight = false;
+        void stopLocalDaemon(local);
+        return;
+      }
       inFlight = false;
       if (!connected) {
-        try {
-          (local.child as { kill?: () => void }).kill?.();
-        } catch {
-          // Already gone.
-        }
+        void stopLocalDaemon(local);
         failures += 1;
         store.localDaemon.set({
           state: "failed",
@@ -92,12 +109,12 @@ export function FoveaRoot(props: {
         scheduleRetry(retryDelay());
         return;
       }
+      localHandle = local;
       failures = 0;
       store.localDaemon.set({ state: "online", detail: null });
-      const child = local.child as { on?: (event: string, handler: () => void) => void; kill?: () => void };
-      childRef = child;
-      child.on?.("exit", () => {
-        if (disposed || store.localDaemon().state !== "online") return;
+      local.child.on?.("exit", () => {
+        if (disposed || shuttingDown || store.localDaemon().state !== "online") return;
+        if (localHandle === local) localHandle = null;
         // Stop the socket reconnect loop against the dead local port before launching a replacement.
         store.disconnect();
         store.localDaemon.set({ state: "starting", detail: t("daemon.error.restarting") });
@@ -116,11 +133,12 @@ export function FoveaRoot(props: {
         clearTimeout(retryTimer);
         retryTimer = undefined;
       }
-      try {
-        childRef?.kill?.();
-      } catch {
-        // Already exited.
-      }
+      const pending = pendingChild;
+      pendingChild = null;
+      if (pending) killLocalDaemonChild(pending);
+      const handle = localHandle;
+      localHandle = null;
+      void stopLocalDaemon(handle);
     };
   });
   effect(() => {
@@ -135,6 +153,27 @@ export function FoveaRoot(props: {
       stopPress();
       stopClose();
     };
+  });
+  effect(() => {
+    if (!desktopAvailable) return;
+    const win = currentWindow();
+    if (!win) return;
+    const lifecycle = installDesktopLifecycle({
+      window: win,
+      application: Application,
+      tray: Tray,
+      icon: foveaIcon,
+      labels: () =>
+        untracked(() => ({
+          tooltip: t("tray.tooltip"),
+          show: t("tray.show"),
+          quit: t("tray.quit"),
+        })),
+      ownsLocalDaemon: autoStart,
+      canBackground: () => store.localDaemon().state === "online",
+      stopLocalDaemon: stopOwnedLocalDaemon,
+    });
+    return () => lifecycle.dispose();
   });
   effect(() => { setTheme(nativeTheme(store.styles())); });
   effect(() => {

@@ -1,11 +1,12 @@
 import { signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
+
 import { t } from "nsh/i18n";
 import { PageDialog } from "./PageDialog";
 import { Glyph, Press } from "./atoms";
 import { transitionStyle } from "./motion";
 import { areaClass, dialogActionClass } from "./dialogParts";
 import type { FoveaStore } from "../store";
+import { Textarea } from "nsh-ui";
 
 export interface MergeSeed {
   sourceId: string;
@@ -72,17 +73,15 @@ export function MergeDialog(props: { store: FoveaStore; seed: MergeSeed; onClose
 
       <View class="flex-col gap-[4px]">
         <Text class="text-(--size-caption) font-mono text-subtle">{t("dialog.merge.summary").toUpperCase()}</Text>
-        <Input
+        <Textarea
           testID="merge-summary"
           accessibilityLabel={t("a11y.mergeSummary")}
           value={summary()}
           onChange={(event) => summary.set(event.value)}
           placeholder={t("dialog.merge.placeholder")}
-          multiline
           submitBehavior="newline"
           autoFocus
           class={`${areaClass} min-h-[88px] max-h-[180px]`}
-          scrollbar={false}
         />
       </View>
 

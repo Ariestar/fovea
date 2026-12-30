@@ -481,7 +481,8 @@ async fn session_and_run_history_survive_daemon_restart() {
             json!({"homeId": home_id, "conversationId": conversation_id}),
         )
         .await;
-    assert_eq!(runs.as_array().unwrap().len(), 1);
+    let runs = runs["items"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
     assert_eq!(runs[0]["status"], "completed");
     assert_eq!(runs[0]["text"], "chunk-1chunk-2");
     assert!(runs[0]["assistantMessageId"].is_string());
@@ -515,7 +516,7 @@ async fn session_and_run_history_survive_daemon_restart() {
             json!({"homeId": home_id, "conversationId": conversation_id}),
         )
         .await;
-    assert_eq!(runs.as_array().unwrap().len(), 2);
+    assert_eq!(runs["items"].as_array().unwrap().len(), 2);
 
     client.close().await;
 }
@@ -550,7 +551,7 @@ async fn runs_persist_tool_calls_and_plans() {
             json!({"homeId": home_id, "conversationId": conversation_id}),
         )
         .await;
-    let run = &runs[0];
+    let run = &runs["items"][0];
     assert_eq!(run["status"], "completed");
     assert_eq!(run["text"], "finished");
     let tools = run["tools"].as_array().unwrap();
@@ -707,16 +708,16 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
         "branch in worktree: {git_status}"
     );
 
-    client
-        .send(prompt_frame(
-            "p-worktree",
-            &home_id,
-            &line_id,
-            &agent_id,
-            "run inside worktree",
-            None,
-        ))
-        .await;
+    let mut prompt = prompt_frame(
+        "p-worktree",
+        &home_id,
+        &line_id,
+        &agent_id,
+        "run inside worktree",
+        None,
+    );
+    prompt["workspaceGeneration"] = bound["workspaceGeneration"].clone();
+    client.send(prompt).await;
     let events = collect_terminal(&mut client).await;
     assert!(
         events.iter().any(|event| event["type"] == "done"),
@@ -735,14 +736,65 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
     assert_eq!(runs[0].permission_mode, "full_access");
     assert_eq!(runs[0].model.as_deref(), Some("model-2"));
 
-    let cleared = client
+    let old = Path::new(&worktree);
+    std::fs::write(old.join("a.txt"), "edited").unwrap();
+    std::fs::write(old.join("notes.txt"), "untracked").unwrap();
+    let detached = client
         .rpc(
-            "worktrees.remove",
-            json!({"homeId": home_id, "conversationId": line_id}),
+            "conversations.bindProject",
+            json!({
+                "homeId":home_id, "conversationId":line_id, "projectId":project_id, "isolate":false,
+                "workspaceGeneration":bound["workspaceGeneration"]
+            }),
         )
         .await;
-    assert!(cleared["worktreePath"].is_null());
-    assert!(!Path::new(&worktree).exists());
+    assert!(detached["worktreePath"].is_null());
+    assert_eq!(
+        std::fs::read_to_string(old.join("a.txt")).unwrap(),
+        "edited"
+    );
+    assert_eq!(
+        std::fs::read_to_string(old.join("notes.txt")).unwrap(),
+        "untracked"
+    );
+    git(
+        &project_dir,
+        &[
+            "show-ref",
+            "--verify",
+            &format!("refs/heads/fovea/{line_id}"),
+        ],
+    );
+    assert_eq!(detached["model"], "model-2");
+    assert!(
+        detached["workspaceGeneration"].as_u64().unwrap()
+            > bound["workspaceGeneration"].as_u64().unwrap()
+    );
+    client
+        .send(
+            json!({"type":"rpc","id":"stale","method":"workspace.create","params":{
+                "homeId":home_id,"conversationId":line_id,"agentId":agent_id,
+                "workspaceGeneration":bound["workspaceGeneration"], "path":"stale.txt"
+            }}),
+        )
+        .await;
+    let stale = client.next().await;
+    assert_eq!(stale["id"], "stale");
+    assert_eq!(stale["type"], "error");
+    assert!(stale.to_string().contains("SCOPE_CHANGED"), "{stale}");
+    assert!(!project_dir.join("stale.txt").exists());
+    let rebound = client
+        .rpc(
+            "conversations.bindProject",
+            json!({
+                "homeId":home_id, "conversationId":line_id,"projectId":project_id,"isolate":true,
+                "workspaceGeneration":detached["workspaceGeneration"]
+            }),
+        )
+        .await;
+    assert_ne!(rebound["worktreePath"], worktree);
+    assert!(Path::new(rebound["worktreePath"].as_str().unwrap()).is_dir());
+    assert!(old.join("notes.txt").exists());
 }
 
 #[tokio::test]
@@ -979,7 +1031,9 @@ async fn ask_mode_permission_allow_deny_cancel_and_recovery() {
         .await;
     assert_eq!(
         collect_terminal(&mut client).await,
-        vec![json!({"type":"error","id":"run-cancel","seq":2,"message":"cancelled"})]
+        vec![
+            json!({"type":"error","id":"run-cancel","seq":2,"code":"RUN_CANCELLED","message":"cancelled"})
+        ]
     );
     client.expect_silent(Duration::from_millis(100)).await;
 
@@ -1353,7 +1407,7 @@ CHILD_ORIGINAL";
             json!({"homeId":home_id,"conversationId":child_id}),
         )
         .await;
-    let messages = messages.as_array().unwrap();
+    let messages = messages["items"].as_array().unwrap();
     let texts: Vec<&str> = messages
         .iter()
         .map(|message| message["text"].as_str().unwrap())
@@ -1463,7 +1517,9 @@ async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected
     client.send(json!({"type":"cancel","id":"hold-a"})).await;
     assert_eq!(
         collect_terminal(&mut client).await,
-        vec![json!({"type":"error","id":"hold-a","seq":1,"message":"cancelled"})]
+        vec![
+            json!({"type":"error","id":"hold-a","seq":1,"code":"RUN_CANCELLED","message":"cancelled"})
+        ]
     );
     client.expect_silent(Duration::from_millis(100)).await;
 
@@ -1485,7 +1541,9 @@ async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected
     client.send(json!({"type":"cancel","id":"hold-b"})).await;
     assert_eq!(
         collect_terminal(&mut client).await,
-        vec![json!({"type":"error","id":"hold-b","seq":1,"message":"cancelled"})]
+        vec![
+            json!({"type":"error","id":"hold-b","seq":1,"code":"RUN_CANCELLED","message":"cancelled"})
+        ]
     );
 }
 
@@ -1554,7 +1612,7 @@ async fn rejected_prompts_do_not_persist_phantom_user_messages() {
             json!({"homeId":home_id,"conversationId":conversation}),
         )
         .await;
-    let texts: Vec<&str> = messages
+    let texts: Vec<&str> = messages["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -1565,7 +1623,9 @@ async fn rejected_prompts_do_not_persist_phantom_user_messages() {
     client.send(json!({"type":"cancel","id":"held"})).await;
     assert_eq!(
         collect_terminal(&mut client).await,
-        vec![json!({"type":"error","id":"held","seq":1,"message":"cancelled"})]
+        vec![
+            json!({"type":"error","id":"held","seq":1,"code":"RUN_CANCELLED","message":"cancelled"})
+        ]
     );
 }
 
@@ -1679,4 +1739,96 @@ async fn reset_session_clears_stored_acp_session_and_next_prompt_starts_fresh() 
     let events = collect_terminal(&mut client).await;
     assert_eq!(events.last().unwrap()["type"], "done");
     assert_eq!(daemon.prompt_texts("fresh"), vec!["first", "second"]);
+}
+
+#[tokio::test]
+async fn durable_queue_runs_after_the_client_disconnects_and_pauses_on_scope_drift() {
+    let env = Env::new();
+    let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation = new_line(&env, &home_id, "Queue without client");
+    let daemon = env
+        .start(vec![AgentSpec::new("basic", &home_id, "basic")])
+        .await;
+    let mut client = daemon.connect().await;
+    let queued = client
+        .rpc(
+            "queue.enqueue",
+            json!({
+                "id": "queued-follow-up",
+                "homeId": home_id,
+                "conversationId": conversation,
+                "agentId": "basic",
+                "text": "run while detached",
+                "permissionMode": "ask",
+                "workspaceGeneration": 0
+            }),
+        )
+        .await;
+    assert_eq!(queued["id"], "queued-follow-up");
+    // Enqueue is durable; no client prompt or completion is needed to start it.
+    drop(client);
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if daemon
+                .prompt_texts("basic")
+                .iter()
+                .any(|text| text == "run while detached")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("daemon-owned queued prompt did not execute after client departure");
+    let mut client = daemon.connect().await;
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let remaining = client.rpc("queue.list", json!({"homeId": home_id})).await;
+            if remaining["items"] == json!([]) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("completed queued prompt was not removed from durable queue");
+    let drift = client
+        .rpc(
+            "queue.enqueue",
+            json!({
+                "id": "drifted-queued",
+                "homeId": home_id,
+                "conversationId": conversation,
+                "agentId": "basic",
+                "text": "must pause",
+                "permissionMode": "ask",
+                "workspaceGeneration": 99
+            }),
+        )
+        .await;
+    assert_eq!(drift["id"], "drifted-queued");
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let listed = client.rpc("queue.list", json!({"homeId": home_id})).await;
+            if listed["items"][0]["paused"] == true {
+                assert!(
+                    listed["items"][0]["reason"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("workspaceGeneration")
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("drifted queued prompt was not paused");
+    assert!(
+        !daemon
+            .prompt_texts("basic")
+            .iter()
+            .any(|text| text == "must pause")
+    );
 }

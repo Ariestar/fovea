@@ -1,26 +1,33 @@
-import { Clipboard, effect, Scroll, signal, Text, View } from "nsh";
-import { DiffView, Input, Select } from "nsh/base";
+import { Clipboard, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { DiffView } from "nsh/base";
 import type { DiffAnnotation, DiffLineRange } from "nsh/base";
 import { t } from "nsh/i18n";
 import { Badge, Glyph, Press } from "../atoms";
 import { enterMotion, transitionStyle } from "../motion";
 import {
   addReviewNote,
+  diffFingerprint,
   formatReviewNotes,
+  isReviewNoteStale,
   notesForScope,
   removeReviewNote,
   reviewNotes,
   reviewStorageError,
 } from "../review";
 import type { FoveaStore } from "../../store";
+import { Input, Select, Textarea } from "nsh-ui";
 
 /** Git status, staging, commit and diff review for the selected workspace. */
 export function GitTab(props: { store: FoveaStore }) {
   const store = props.store;
-  const status = () => store.gitStatus();
-  const diff = () => store.gitDiff();
+  const status = () => store.workbench.gitStatus();
+  const diff = () => store.workbench.gitDiff();
+  const currentRevision = () => {
+    const current = diff();
+    return current ? diffFingerprint(current) : null;
+  };
   const branch = () => status()?.branch ?? "HEAD";
-  const scope = () => store.key() ?? `agent:${store.agent()?.id ?? "none"}`;
+  const scope = () => store.terminalScopeKey() ?? "";
   const notes = () =>
     diff()?.path ? notesForScope(scope(), diff()?.path ?? null) : notesForScope(scope());
   const stagedCount = () => (status()?.files ?? []).filter((change) => change.staged).length;
@@ -31,9 +38,14 @@ export function GitTab(props: { store: FoveaStore }) {
   const switching = signal(false);
   const reviewText = signal("");
   const lineRange = signal<DiffLineRange | null>(null);
+  const hunkBusy = signal(false);
+  const revertArm = signal(false);
+  const commitCompare = signal(false);
   const diffLayout = () => store.gitDiffLayout();
   const ignoreWhitespace = () => store.gitIgnoreWhitespace();
   const historyQuery = signal("");
+  const prStatus = () => store.workbench.gitPrStatus();
+  const prLoading = () => store.workbench.gitPrLoading();
   const prOpen = signal(false);
   const prTitle = signal("");
   const prBody = signal("");
@@ -44,38 +56,51 @@ export function GitTab(props: { store: FoveaStore }) {
   const prKey = signal<string | null>(null);
   const branchFormOpen = signal(false);
   const branchName = signal("");
+  const branchManageOpen = signal(false);
+  const branchRename = signal("");
+  const branchBusy = signal<string | null>(null);
+  const deleteArm = signal<string | null>(null);
   const historyCommits = () => {
     const needle = historyQuery().trim().toLowerCase();
-    if (!needle) return store.gitLog();
-    return store.gitLog().filter((commit) =>
+    if (!needle) return store.workbench.gitLog();
+    return store.workbench.gitLog().filter((commit) =>
       `${commit.short} ${commit.subject} ${commit.author}`.toLowerCase().includes(needle),
     );
   };
   effect(() => {
     diff()?.path;
     lineRange.set(null);
+    revertArm.set(false);
+  });
+  effect(() => {
+    lineRange();
+    revertArm.set(false);
+  });
+  effect(() => {
+    status()?.branch;
+    if (store.connection() === "online") untracked(() => void store.workbench.loadGitPrStatus());
   });
 
   const act = async (path: string, action: "stage" | "unstage") => {
     if (busy()) return;
     busy.set(path);
-    if (action === "stage") await store.stageGitFile(path);
-    else await store.unstageGitFile(path);
+    if (action === "stage") await store.workbench.stageGitFile(path);
+    else await store.workbench.unstageGitFile(path);
     busy.set(null);
   };
   const commit = async () => {
     const text = message().trim();
     if (!text || committing()) return;
     committing.set(true);
-    const ok = await store.commitGit(text);
+    const ok = await store.workbench.commitGit(text);
     committing.set(false);
     if (ok) message.set("");
   };
   const actAll = async (action: "stage" | "unstage") => {
     if (busy()) return;
     busy.set("*");
-    if (action === "stage") await store.stageAllGit();
-    else await store.unstageAllGit();
+    if (action === "stage") await store.workbench.stageAllGit();
+    else await store.workbench.unstageAllGit();
     busy.set(null);
   };
   const hasUnstaged = () =>
@@ -83,14 +108,51 @@ export function GitTab(props: { store: FoveaStore }) {
   const push = async () => {
     if (pushing()) return;
     pushing.set(true);
-    await store.pushGit();
+    await store.workbench.pushGit();
     pushing.set(false);
+  };
+  const renameCurrentBranch = async () => {
+    const from = branch();
+    const next = branchRename().trim();
+    if (!next || next === from || branchBusy()) return;
+    branchBusy.set(from);
+    const ok = await store.workbench.renameGitBranch(from, next);
+    branchBusy.set(null);
+    if (ok) {
+      branchRename.set(next);
+      deleteArm.set(null);
+    }
+  };
+  const removeBranch = async (name: string) => {
+    if (branchBusy()) return;
+    if (deleteArm() !== name) {
+      deleteArm.set(name);
+      return;
+    }
+    branchBusy.set(name);
+    const ok = await store.workbench.deleteGitBranch(name);
+    branchBusy.set(null);
+    if (ok) deleteArm.set(null);
   };
   const switchBranch = async (name: string) => {
     if (switching() || name === branch()) return;
     switching.set(true);
-    await store.switchGitBranch(name);
+    await store.workbench.switchGitBranch(name);
     switching.set(false);
+  };
+  const applyHunk = async (action: "stage" | "revert") => {
+    const range = lineRange();
+    const path = diff()?.path;
+    if (!range || !path || hunkBusy()) return;
+    if (action === "revert" && !revertArm()) {
+      revertArm.set(true);
+      return;
+    }
+    hunkBusy.set(true);
+    revertArm.set(false);
+    const ok = await store.workbench.applyGitHunk(path, range.side, range.start, range.end, action);
+    hunkBusy.set(false);
+    if (ok) lineRange.set(null);
   };
   const addNote = () => {
     const text = reviewText().trim();
@@ -104,6 +166,7 @@ export function GitTab(props: { store: FoveaStore }) {
       start: range?.start ?? 0,
       end: range?.end ?? 0,
       text,
+      revision: currentRevision(),
     });
     reviewText.set("");
   };
@@ -116,7 +179,7 @@ export function GitTab(props: { store: FoveaStore }) {
       return;
     }
     const existing = store.drafts()[key] ?? "";
-    const block = formatReviewNotes(current);
+    const block = formatReviewNotes(current, currentRevision());
     store.setDraft(key, existing ? `${existing}\n\n${block}` : block);
     for (const note of current) removeReviewNote(note.id);
     store.showNotice(t("workspace.notesAttached"));
@@ -129,20 +192,20 @@ export function GitTab(props: { store: FoveaStore }) {
     <Scroll class="flex-1" contentClass="px-(--space-panel) py-(--space-panel)" scrollbar style={motion.style}>
       <View class="flex-col gap-[12px]">
         <View class="flex-row items-center gap-[6px]">
-          <View class="flex-1" />
-          <Text class="text-(--size-caption) font-mono text-subtle">
+          <Text class="flex-1 text-(--size-caption) font-medium text-muted-foreground">
             {t("workspace.stagedCount", { count: stagedCount() })}
           </Text>
           <Press
             testID="git-pr-toggle"
             label={t("workspace.createPr")}
             expanded={prOpen()}
+            disclosure
             onPress={() => {
               const next = !prOpen();
               prOpen.set(next);
               if (next) prKey.set(`fovea-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
             }}
-            class="h-[26px] px-[8px] rounded-(--radius-control) border border-rule-soft"
+            class="h-[28px] px-[10px] rounded-(--radius-control) border border-rule bg-card"
           >
             <Text class="text-(--size-caption) text-ink">PR</Text>
           </Press>
@@ -157,7 +220,7 @@ export function GitTab(props: { store: FoveaStore }) {
               label={t("workspace.push")}
               disabled={pushing()}
               onPress={() => void push()}
-              class="h-[26px] px-[7px] rounded-(--radius-control) border border-rule-soft"
+              class="h-[28px] px-[10px] rounded-(--radius-control) border border-rule bg-card"
             >
               <Text class="text-(--size-caption) text-ink">
                 {pushing() ? t("workspace.pushing") : t("workspace.pushShort")}
@@ -167,20 +230,20 @@ export function GitTab(props: { store: FoveaStore }) {
           <Press
             testID="git-refresh"
             label={t("workspace.refreshGit")}
-            onPress={() => void store.refreshWorkspace()}
+            onPress={() => void store.workbench.refreshWorkspace()}
             class="h-[26px] px-[7px]"
           >
-            <Glyph mark="◷" />
+            <Glyph mark="refresh" />
           </Press>
         </View>
-        <If when={store.workspaceError()}>
+        <If when={store.workbench.workspaceError()}>
           <Text class="text-(--size-caption) text-danger" style={{ numberOfLines: 3 }}>
-            {store.workspaceError() ?? ""}
+            {store.workbench.workspaceError() ?? ""}
           </Text>
         </If>
         <If when={prOpen()}>
-          <View testID="git-pr-form" class="flex-col gap-[6px] rounded-(--radius-inner) border border-rule-soft bg-surface p-[8px]">
-            <Text class="text-(--size-caption) font-medium text-subtle">{t("workspace.createPr")}</Text>
+          <View testID="git-pr-form" class="flex-col gap-[8px] border-t border-rule-soft pt-[12px]">
+            <Text class="text-(--size-label) font-medium text-ink">{t("workspace.createPr")}</Text>
             <Input
               testID="git-pr-title"
               accessibilityLabel={t("workspace.prTitle")}
@@ -189,18 +252,17 @@ export function GitTab(props: { store: FoveaStore }) {
               placeholder={t("workspace.prTitle")}
               autoCapitalize="none"
               autoCorrect={false}
-              class="h-[30px] px-[8px] rounded-(--radius-control) bg-card text-(--size-label) text-ink placeholder:text-subtle"
+              size="sm"
+              class="w-full"
             />
-            <Input
+            <Textarea
               testID="git-pr-body"
               accessibilityLabel={t("workspace.prBody")}
               value={prBody()}
               onChange={(event) => prBody.set(event.value)}
               placeholder={t("workspace.prBody")}
-              multiline
               submitBehavior="newline"
-              class="w-full min-h-[50px] px-[8px] py-[6px] rounded-(--radius-control) bg-card text-(--size-caption) text-ink placeholder:text-subtle"
-              scrollbar={false}
+              class="w-full max-h-[140px]"
             />
             <Input
               testID="git-pr-base"
@@ -210,7 +272,8 @@ export function GitTab(props: { store: FoveaStore }) {
               placeholder={t("workspace.prBase")}
               autoCapitalize="none"
               autoCorrect={false}
-              class="h-[30px] px-[8px] rounded-(--radius-control) bg-card text-(--size-caption) text-ink placeholder:text-subtle"
+              size="sm"
+              class="w-full"
             />
             <View class="flex-row items-center gap-[6px]">
               <Press
@@ -239,7 +302,7 @@ export function GitTab(props: { store: FoveaStore }) {
                   if (prBusy() || !prTitle().trim()) return;
                   prBusy.set(true);
                   prError.set(null);
-                  void store.createGitPr({
+                  void store.workbench.createGitPr({
                     title: prTitle(),
                     body: prBody(),
                     base: prBase().trim() ? prBase() : null,
@@ -283,24 +346,25 @@ export function GitTab(props: { store: FoveaStore }) {
           >
             <View class="flex-row items-center gap-[7px]">
               <If
-                when={store.gitBranches().length > 0}
+                when={store.workbench.gitBranches().length > 0}
                 else={<Badge text={branch()} tone="ok" />}
               >
                 <Select
+                  triggerTestID="git-branch-menu"
                   accessibilityLabel={t("workspace.switchBranch")}
-                  items={store.gitBranches().map((item) => ({
+                  items={store.workbench.gitBranches().map((item) => ({
                     value: item.name,
                     title: item.name,
                   }))}
                   value={branch()}
+                  size="sm"
                   searchable
-                  searchAccessibilityLabel={t("workspace.searchBranches")}
                   searchPlaceholder={t("workspace.searchBranches")}
+                  triggerClass="max-w-[220px] bg-surface border border-rule-soft rounded-(--radius-control) h-[26px] px-[8px] font-mono"
+                  valueClass="text-(--size-caption) font-mono text-ink"
                   onChange={({ value }) => {
                     if (value) void switchBranch(value);
                   }}
-                  popupClass="rounded-(--radius-inner) border border-rule bg-card p-[4px] shadow-[0_12px_32px_rgba(0,0,0,0.12)]"
-                  itemClass="min-h-[30px] px-[10px] rounded-(--radius-control) text-(--size-caption) font-mono text-ink focus:bg-surface selected:bg-surface"
                   renderItem={(entry) => (
                     <Text
                       testID={`git-branch-option-${entry.value}`}
@@ -310,31 +374,33 @@ export function GitTab(props: { store: FoveaStore }) {
                       {entry.title}
                     </Text>
                   )}
-                  trigger={
-                    <View
-                      testID="git-branch-menu"
-                      class="h-[26px] max-w-[220px] flex-row items-center gap-[4px] px-[8px] rounded-(--radius-control) border border-rule-soft bg-surface hover:border-ring focus-visible:ring-2 focus-visible:ring-ring"
-                      style={transitionStyle("background-color, border-color", "fast")}
-                    >
-                      <Text
-                        class="min-w-0 text-(--size-caption) font-mono text-ink"
-                        style={{ numberOfLines: 1 }}
-                      >
-                        {branch()}
-                      </Text>
-                      <Glyph mark="▾" />
-                    </View>
-                  }
                 />
               </If>
               <Press
                 testID="git-branch-new-toggle"
                 label={t("workspace.newBranch")}
                 expanded={branchFormOpen()}
+                disclosure
                 onPress={() => branchFormOpen.set(!branchFormOpen())}
-                class="h-[26px] px-[7px] rounded-(--radius-control) border border-rule-soft"
+                class="h-[28px] px-[10px] rounded-(--radius-control) border border-rule bg-card"
               >
                 <Glyph mark="＋" />
+              </Press>
+              <Press
+                testID="git-branch-manage-toggle"
+                label={t("workspace.manageBranches")}
+                expanded={branchManageOpen()}
+                disclosure
+                onPress={() => {
+                  branchRename.set(branch());
+                  deleteArm.set(null);
+                  const opening = !branchManageOpen();
+                  branchManageOpen.set(opening);
+                  if (opening) void store.workbench.loadGitWorktrees();
+                }}
+                class="h-[28px] px-[10px] rounded-(--radius-control) border border-rule bg-card"
+              >
+                <Glyph mark="pencil" />
               </Press>
               <If when={(status()?.ahead ?? 0) > 0 || (status()?.behind ?? 0) > 0}>
                 <Text class="text-(--size-caption) font-mono text-subtle">
@@ -362,7 +428,7 @@ export function GitTab(props: { store: FoveaStore }) {
                   onPress={() => {
                     const name = branchName().trim();
                     if (!name) return;
-                    void store.createGitBranch(name).then((ok) => {
+                    void store.workbench.createGitBranch(name).then((ok) => {
                       if (!ok) return;
                       branchName.set("");
                       branchFormOpen.set(false);
@@ -374,12 +440,155 @@ export function GitTab(props: { store: FoveaStore }) {
                 </Press>
               </View>
             </If>
+            <If when={branchManageOpen()}>
+              <View testID="git-branch-manage" class="flex-col gap-[8px] rounded-(--radius-control) border border-rule-soft bg-surface p-[8px]">
+                <View class="flex-row items-center gap-[6px]">
+                  <Input
+                    testID="git-branch-rename-input"
+                    accessibilityLabel={t("workspace.branchNewName")}
+                    value={branchRename()}
+                    onChange={(event) => branchRename.set(event.value)}
+                    onSubmit={() => void renameCurrentBranch()}
+                    placeholder={t("workspace.branchNewName")}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    size="sm"
+                    class="flex-1 min-w-0 font-mono"
+                  />
+                  <Press
+                    testID="git-branch-rename"
+                    label={t("workspace.renameBranch")}
+                    disabled={!branchRename().trim() || branchRename().trim() === branch() || branchBusy() !== null}
+                    onPress={() => void renameCurrentBranch()}
+                    class="h-[26px] px-[8px] rounded-(--radius-control) bg-ink"
+                  >
+                    <Text class="text-(--size-caption) text-background font-medium">
+                      {t("workspace.renameBranch")}
+                    </Text>
+                  </Press>
+                </View>
+                <View class="flex-col gap-[2px]">
+                  <Each of={store.workbench.gitBranches()} key={(item) => item.name}>
+                    {(item) => (
+                      <View class="flex-row items-center gap-[6px] min-h-[28px]">
+                        <Text class="flex-1 min-w-0 text-(--size-caption) font-mono text-ink" style={{ numberOfLines: 1 }}>
+                          {item().name}
+                        </Text>
+                        <If when={!item().current}>
+                          <Press
+                            testID={`git-branch-delete-${item().name}`}
+                            label={t("workspace.deleteBranch")}
+                            disabled={branchBusy() !== null}
+                            onPress={() => void removeBranch(item().name)}
+                            class={`h-[24px] px-[7px] rounded-(--radius-control) border ${
+                              deleteArm() === item().name
+                                ? "border-danger bg-danger-bg"
+                                : "border-rule-soft bg-card"
+                            }`}
+                          >
+                            <Text class={`text-(--size-caption) ${deleteArm() === item().name ? "text-danger" : "text-muted-foreground"}`}>
+                              {deleteArm() === item().name
+                                ? t("workspace.confirmDeleteBranch")
+                                : t("workspace.deleteBranch")}
+                            </Text>
+                          </Press>
+                        </If>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+                <View class="flex-col gap-[2px] border-t border-rule-soft pt-[6px]">
+                  <View class="flex-row items-center gap-[6px]">
+                    <Text class="flex-1 text-(--size-caption) font-medium text-subtle">
+                      {t("workspace.worktrees")}
+                    </Text>
+                    <Press
+                      testID="git-worktree-prune"
+                      label={t("workspace.pruneWorktrees")}
+                      onPress={() => void store.workbench.pruneGitWorktrees()}
+                      class="h-[24px] px-[7px] rounded-(--radius-control) border border-rule-soft bg-card"
+                    >
+                      <Text class="text-(--size-caption) text-muted-foreground">
+                        {t("workspace.pruneWorktrees")}
+                      </Text>
+                    </Press>
+                  </View>
+                  <Each of={store.workbench.gitWorktrees()} key={(item) => item.path}>
+                    {(item) => (
+                      <Text
+                        testID={`git-worktree-${item().branch ?? "detached"}`}
+                        class="text-(--size-caption) font-mono text-muted-foreground"
+                        style={{ numberOfLines: 1 }}
+                      >
+                        {item().branch ?? "detached"} · {item().path}
+                      </Text>
+                    )}
+                  </Each>
+                </View>
+              </View>
+            </If>
+            <If when={status()?.isGit}>
+              <View testID="git-pr-status" class="flex-col gap-[5px] rounded-(--radius-control) border border-rule-soft bg-surface p-[8px]">
+                <View class="flex-row items-center gap-[6px]">
+                  <Text class="flex-1 text-(--size-caption) font-medium text-subtle">
+                    {t("workspace.prStatus")}
+                  </Text>
+                  <If when={prStatus()?.available}>
+                    <Badge
+                      text={(prStatus()?.mergeState ?? "unknown").toUpperCase()}
+                      tone={
+                        prStatus()?.mergeState === "clean"
+                          ? "ok"
+                          : prStatus()?.mergeState === "blocked"
+                            ? "warn"
+                            : "plain"
+                      }
+                    />
+                  </If>
+                  <Press
+                    testID="git-pr-refresh"
+                    label={t("workspace.prRefresh")}
+                    disabled={prLoading()}
+                    onPress={() => void store.workbench.loadGitPrStatus()}
+                    class="w-[24px] h-[24px]"
+                  >
+                    <Glyph mark="↻" />
+                  </Press>
+                </View>
+                <If
+                  when={prStatus()?.available}
+                  else={
+                    <Text class="text-(--size-caption) text-muted-foreground">
+                      {prStatus()?.detail ?? (prLoading() ? "…" : t("workspace.prNoPr"))}
+                    </Text>
+                  }
+                >
+                  <Text class="text-(--size-caption) font-mono text-ink" style={{ numberOfLines: 1 }}>
+                    {prStatus()?.repository ?? ""}
+                    {prStatus()?.branch ? ` · ${prStatus()?.branch}` : ""}
+                  </Text>
+                  <Text testID="git-pr-checks" class="text-(--size-caption) text-muted-foreground">
+                    {t("workspace.prChecks", {
+                      successful: prStatus()?.checks.successful ?? 0,
+                      total: prStatus()?.checks.total ?? 0,
+                      pending: prStatus()?.checks.pending ?? 0,
+                      failing: prStatus()?.checks.failing ?? 0,
+                    })}
+                  </Text>
+                  <Each of={prStatus()?.reasons ?? []} key={(reason) => reason.code + reason.message}>
+                    {(reason) => (
+                      <Text class="text-(--size-caption) text-warn">{reason().message || reason().code}</Text>
+                    )}
+                  </Each>
+                </If>
+              </View>
+            </If>
             <If
               when={(status()?.files.length ?? 0) > 0}
               else={<Text class="text-(--size-caption) text-subtle">{t("workspace.clean")}</Text>}
             >
               <View class="flex-row items-center gap-[6px]">
-                <Text class="flex-1 text-(--size-caption) font-medium text-subtle">{t("workspace.changes")}</Text>
+                <Text class="flex-1 text-(--size-label) font-medium text-ink">{t("workspace.changes")}</Text>
                 <If when={hasUnstaged()}>
                   <Press
                     testID="git-stage-all"
@@ -412,7 +621,7 @@ export function GitTab(props: { store: FoveaStore }) {
                       <Press
                         testID={`git-change-${change().path}`}
                         label={t("workspace.viewDiff", { path: change().path })}
-                        onPress={() => void store.loadGitDiff(change().path)}
+                        onPress={() => void store.workbench.loadGitDiff(change().path)}
                         class="flex-1 min-h-[34px] px-[7px] justify-start gap-[8px]"
                         style={transitionStyle("background-color", "fast")}
                       >
@@ -463,18 +672,16 @@ export function GitTab(props: { store: FoveaStore }) {
               </View>
             </If>
 
-            <View class="flex-col gap-[6px] rounded-(--radius-inner) border border-rule-soft bg-surface p-[8px]">
-              <Text class="text-(--size-caption) font-medium text-subtle">{t("workspace.commitHeading")}</Text>
-              <Input
+            <View class="flex-col gap-[8px] border-t border-rule-soft pt-[12px]">
+              <Text class="text-(--size-label) font-medium text-ink">{t("workspace.commitHeading")}</Text>
+              <Textarea
                 testID="git-commit-message"
                 accessibilityLabel={t("workspace.commitMessage")}
                 value={message()}
                 onChange={(event) => message.set(event.value)}
                 placeholder={t("workspace.commitMessage")}
-                multiline
                 submitBehavior="newline"
-                class="w-full min-h-[54px] max-h-[120px] px-[8px] py-[6px] rounded-(--radius-control) bg-card text-(--size-label) leading-[1.5] text-ink placeholder:text-subtle"
-                scrollbar={false}
+                class="w-full min-h-[54px] max-h-[120px]"
               />
               <Press
                 testID="git-commit"
@@ -528,7 +735,7 @@ export function GitTab(props: { store: FoveaStore }) {
                       const path = diff()?.path;
                       if (!path) return;
                       store.rightTab.set("files");
-                      void store.revealWorkspaceFile(path);
+                      void store.workbench.revealWorkspaceFile(path);
                     }}
                     class="h-[24px] px-[6px]"
                   >
@@ -550,7 +757,7 @@ export function GitTab(props: { store: FoveaStore }) {
                   <Press
                     testID="git-diff-all"
                     label={t("workspace.allChanges")}
-                    onPress={() => void store.loadGitDiff(null)}
+                    onPress={() => void store.workbench.loadGitDiff(null)}
                     class="h-[24px] px-[6px]"
                   >
                     <Text class="text-(--size-caption) text-muted-foreground">{t("workspace.all")}</Text>
@@ -581,6 +788,9 @@ export function GitTab(props: { store: FoveaStore }) {
                         if (!note) return <View />;
                         return (
                           <View class="flex-row items-start gap-[8px] px-[8px] py-[6px] bg-surface border-t border-rule-soft">
+                            <If when={isReviewNoteStale(note, currentRevision())}>
+                              <Badge text={t("attention.stale")} tone="warn" />
+                            </If>
                             <Text class="flex-1 text-(--size-caption) text-ink leading-[1.5]">
                               {note.text}
                             </Text>
@@ -599,30 +809,52 @@ export function GitTab(props: { store: FoveaStore }) {
                   </View>
                 </If>
 
-                <View testID="git-review-panel" class="flex-col gap-[6px] rounded-(--radius-inner) border border-rule-soft bg-surface p-[8px]">
+                <View testID="git-review-panel" class="flex-col gap-[8px] border-t border-rule-soft pt-[12px]">
                   <If when={reviewStorageError()}>
                     <Text testID="review-storage-error" class="text-(--size-caption) text-warn">
                       {t("workspace.reviewStorageError")}
                     </Text>
                   </If>
                   <View class="flex-row items-center gap-[6px]">
-                    <Text class="flex-1 text-(--size-caption) font-medium text-subtle">{t("workspace.reviewNote")}</Text>
+                    <Text class="flex-1 text-(--size-label) font-medium text-ink">{t("workspace.reviewNote")}</Text>
                     <Text class="text-(--size-caption) text-subtle">
                       {lineRange()
                         ? `${t(lineRange()?.side === "old" ? "workspace.lineOld" : "workspace.lineNew", { line: (lineRange()?.start ?? 0) + 1 })}${lineRange()?.end !== lineRange()?.start ? `-${(lineRange()?.end ?? 0) + 1}` : ""}`
                         : t("workspace.fileLevel")}
                     </Text>
+                    <If when={lineRange() && diff()?.path}>
+                      <Press
+                        testID="git-hunk-stage"
+                        label={t("workspace.stageHunk")}
+                        disabled={hunkBusy()}
+                        onPress={() => void applyHunk("stage")}
+                        class="h-[24px] px-[7px] rounded-(--radius-control) border border-rule-soft bg-surface"
+                      >
+                        <Text class="text-(--size-caption) text-muted-foreground">{t("workspace.stageHunk")}</Text>
+                      </Press>
+                      <Press
+                        testID="git-hunk-revert"
+                        label={t("workspace.revertHunk")}
+                        disabled={hunkBusy()}
+                        onPress={() => void applyHunk("revert")}
+                        class={`h-[24px] px-[7px] rounded-(--radius-control) border ${
+                          revertArm() ? "border-danger bg-danger-bg" : "border-rule-soft bg-surface"
+                        }`}
+                      >
+                        <Text class={`text-(--size-caption) ${revertArm() ? "text-danger" : "text-muted-foreground"}`}>
+                          {revertArm() ? t("workspace.confirmRevertHunk") : t("workspace.revertHunk")}
+                        </Text>
+                      </Press>
+                    </If>
                   </View>
-                  <Input
+                  <Textarea
                     testID="git-review-note"
                     accessibilityLabel={t("workspace.addReview")}
                     value={reviewText()}
                     onChange={(event) => reviewText.set(event.value)}
                     placeholder={t("workspace.reviewPlaceholder")}
-                    multiline
                     submitBehavior="newline"
-                    class="w-full min-h-[52px] px-[8px] py-[6px] rounded-(--radius-control) bg-card text-(--size-caption) leading-[1.55] text-ink placeholder:text-subtle"
-                    scrollbar={false}
+                    class="w-full min-h-[52px] max-h-[140px]"
                   />
                   <View class="flex-row items-center gap-[6px]">
                     <Press
@@ -649,6 +881,9 @@ export function GitTab(props: { store: FoveaStore }) {
                   <Each of={notes()} key={(note) => note.id}>
                     {(note) => (
                       <View testID={`git-review-item-${note().id}`} class="flex-row items-start gap-[6px] pt-[2px]">
+                        <If when={isReviewNoteStale(note(), currentRevision())}>
+                          <Badge text={t("attention.stale")} tone="warn" />
+                        </If>
                         <Text class="flex-1 text-(--size-caption) text-muted-foreground leading-[1.5]">
                           {note().text}
                         </Text>
@@ -667,9 +902,9 @@ export function GitTab(props: { store: FoveaStore }) {
               </View>
             </If>
 
-            <View class="flex-col gap-[6px] rounded-(--radius-inner) border border-rule-soft bg-surface p-[8px]">
+            <View class="flex-col gap-[8px] border-t border-rule-soft pt-[12px]">
               <View class="flex-row items-center gap-[6px]">
-                <Text class="flex-1 text-(--size-caption) font-medium text-subtle">{t("workspace.history")}</Text>
+                <Text class="flex-1 text-(--size-label) font-medium text-ink">{t("workspace.history")}</Text>
                 <Text class="text-(--size-caption) text-subtle">
                   {t("workspace.commitCount", { count: historyCommits().length })}
                 </Text>
@@ -682,9 +917,10 @@ export function GitTab(props: { store: FoveaStore }) {
                 placeholder={t("workspace.searchCommits")}
                 autoCapitalize="none"
                 autoCorrect={false}
-                class="h-[30px] px-[8px] rounded-(--radius-control) border border-rule-soft bg-card text-(--size-caption) text-ink placeholder:text-subtle"
+                size="sm"
+                class="w-full"
               />
-              <If when={store.gitLog().length === 0}>
+              <If when={store.workbench.gitLog().length === 0}>
                 <Text class="text-(--size-caption) text-subtle">{t("workspace.noCommits")}</Text>
               </If>
               <Each of={historyCommits()} key={(commit) => commit.hash}>
@@ -692,7 +928,10 @@ export function GitTab(props: { store: FoveaStore }) {
                   <Press
                     testID={`git-commit-${commit().short}`}
                     label={t("workspace.viewCommit", { short: commit().short })}
-                    onPress={() => void store.loadGitCommit(commit().hash)}
+                    onPress={() => {
+                      commitCompare.set(false);
+                      void store.workbench.loadGitCommit(commit().hash);
+                    }}
                     class="min-h-[34px] flex-row items-center gap-[8px] px-[6px] rounded-(--radius-control) hover:bg-hover/50"
                   >
                     <Text class="w-[54px] shrink-0 text-(--size-caption) font-mono text-subtle">
@@ -710,18 +949,36 @@ export function GitTab(props: { store: FoveaStore }) {
                   </Press>
                 )}
               </Each>
-              <If when={store.gitCommitDiff()}>
+              <If when={store.workbench.gitCommitDiff()}>
                 <View testID="git-commit-detail" class="flex-col gap-[6px] border-t border-rule-soft pt-[6px]">
                   <View class="flex-row items-center gap-[6px]">
                     <Text class="text-(--size-caption) font-mono text-subtle">
-                      {store.gitCommitDiff()?.hash.slice(0, 7)}
+                      {store.workbench.gitCommitDiff()?.hash.slice(0, 7)}
                     </Text>
-                    <If when={store.gitCommitDiff()?.truncated}>
+                    <If when={store.workbench.gitCommitDiff()?.truncated}>
                       <Badge text={t("workspace.contentTruncated")} tone="warn" />
                     </If>
+                    <View class="flex-1" />
+                    <Press
+                      testID="git-commit-compare-toggle"
+                      label={commitCompare() ? t("workspace.showCommit") : t("workspace.compareWorking")}
+                      onPress={() => {
+                        const diff = store.workbench.gitCommitDiff();
+                        if (!diff) return;
+                        const next = !commitCompare();
+                        commitCompare.set(next);
+                        if (next) void store.workbench.loadGitCommitCompare(diff.hash);
+                        else void store.workbench.loadGitCommit(diff.hash);
+                      }}
+                      class="h-[24px] px-[7px] rounded-(--radius-control) border border-rule-soft bg-surface"
+                    >
+                      <Text class="text-(--size-caption) text-muted-foreground">
+                        {commitCompare() ? t("workspace.showCommit") : t("workspace.compareWorking")}
+                      </Text>
+                    </Press>
                   </View>
                   <If
-                    when={(store.gitCommitDiff()?.patch.trim().length ?? 0) > 0}
+                    when={(store.workbench.gitCommitDiff()?.patch.trim().length ?? 0) > 0}
                     else={
                       <Text class="text-(--size-caption) text-subtle">
                         {t("workspace.noCommitDiff")}
@@ -734,7 +991,7 @@ export function GitTab(props: { store: FoveaStore }) {
                       style={{ height: 240 }}
                     >
                       <DiffView
-                        patch={store.gitCommitDiff()?.patch ?? ""}
+                        patch={store.workbench.gitCommitDiff()?.patch ?? ""}
                         layout={diffLayout()}
                         ignoreWhitespace={ignoreWhitespace()}
                         fontSize={12}

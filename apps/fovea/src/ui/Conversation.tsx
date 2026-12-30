@@ -1,4 +1,4 @@
-import { batch, Clipboard, computed, effect, List, signal, Text, View, windowSize } from "nsh";
+import { Image, batch, Clipboard, effect, List, signal, Text, View, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import type { Bounds, ContextMenuEvent, ListRef, MouseEvent, Point } from "nsh";
 import { Composer } from "./Composer";
@@ -6,8 +6,10 @@ import { animateLayout, transitionStyle } from "./motion";
 import { isForkDrag, openMessageMenu } from "./ContextMenu";
 import { ConversationOrigin } from "./conversation/Origin";
 import { RowCell } from "./conversation/RowCell";
+import foveaIcon from "./icons/fovea.svg";
 import { Glyph, Press } from "./atoms";
-import { buildRows } from "./conversation/rows";
+import { MorphSource, openMorphPage } from "./Morph";
+import { conversationRows } from "./conversation/rows";
 import type { FoveaStore } from "../store";
 import { chatWidthMax } from "../theme";
 
@@ -27,6 +29,8 @@ export interface ConversationProps {
   onResetSession?: () => void;
   /** Opens Workspace & Agents settings from the empty state. */
   onOpenWorkspaceSettings?: () => void;
+  /** Opens the full directive detail for an inline attention decision. */
+  onOpenInstruction?: (instructionId: string) => void;
 }
 
 interface ForkGesture {
@@ -45,7 +49,7 @@ export function Conversation(props: ConversationProps) {
   let gesture: ForkGesture | null = null;
   const armedMessageId = signal<string | null>(null);
   const expandedTools = signal<Record<string, boolean>>({});
-  const rows = computed(() => buildRows(store));
+  const rows = conversationRows(store);
   let readingAnchor: { rowKey: string; offset: number } | null = null;
   let listWidth: number | null = null;
   let windowWidth = windowSize().width;
@@ -132,7 +136,11 @@ export function Conversation(props: ConversationProps) {
     const epoch = layoutEpoch;
     void ref.measureScrollPosition().then((position) => {
       if (!position || epoch !== layoutEpoch || ref !== listRef || store.key() !== key) return;
-      const rowKey = rows()[position.index]?.key;
+      const source = rows();
+      const rowKey =
+        position.index >= 0 && position.index < source.length
+          ? source.at(position.index).key
+          : undefined;
       if (!rowKey) return;
       readingAnchor = { rowKey, offset: position.offset };
       if (save) store.saveReadingPosition(key, { ...position, rowKey });
@@ -263,6 +271,8 @@ export function Conversation(props: ConversationProps) {
   const toggleTool = (callId: string) => {
     expandedTools.update((all) => ({ ...all, [callId]: !all[callId] }));
   };
+  const primaryDecision = () => store.attention()?.needsHuman[0] ?? null;
+  const showDecision = () => primaryDecision() !== null && windowSize().height >= 480;
 
   return (
     <View
@@ -284,14 +294,16 @@ export function Conversation(props: ConversationProps) {
               {store.returnNote() ?? ""}
             </Text>
           </View>
-          <Press
-            testID="return-note-edit"
-            label={t("a11y.editReturnNote")}
-            onPress={props.onEditReturnNote}
-            class="h-[26px] px-[7px]"
-          >
-            <Text class="text-(--size-caption) text-muted-foreground">{t("common.edit")}</Text>
-          </Press>
+          <MorphSource id="conversation:return-note" class="flex-row items-center">
+            <Press
+              testID="return-note-edit"
+              label={t("a11y.editReturnNote")}
+              onPress={() => openMorphPage("conversation:return-note", props.onEditReturnNote)}
+              class="h-[26px] px-[7px]"
+            >
+              <Text class="text-(--size-caption) text-muted-foreground">{t("common.edit")}</Text>
+            </Press>
+          </MorphSource>
           <Press
             testID="return-note-clear"
             label={t("a11y.clearReturnNote")}
@@ -303,6 +315,39 @@ export function Conversation(props: ConversationProps) {
         </View>
       </If>
 
+      <If when={showDecision()}>
+        <View
+          testID="conversation-decision"
+          class="shrink-0 mx-[20px] mt-[12px] flex-col gap-[6px] rounded-(--radius-panel) border border-warn/30 bg-warn-bg px-[12px] py-[10px]"
+        >
+          <View class="flex-row items-center gap-[8px]">
+            <Glyph mark="◇" class="text-warn" />
+            <Text class="flex-1 text-(--size-caption) font-semibold text-warn">
+              {t("attention.needsDecision")}
+            </Text>
+            <Press
+              testID="conversation-decision-open"
+              label={t("attention.openDecision")}
+              onPress={() => {
+                const decision = primaryDecision();
+                if (decision) props.onOpenInstruction?.(decision.id);
+              }}
+              class="h-[26px] px-[8px] rounded-(--radius-control) border border-rule-soft bg-card"
+            >
+              <Text class="text-(--size-caption) text-ink">{t("attention.openDecision")}</Text>
+            </Press>
+          </View>
+          <Text class="text-(--size-label) font-medium text-ink" style={{ numberOfLines: 2 }}>
+            {primaryDecision()?.title ?? ""}
+          </Text>
+          <If when={primaryDecision()?.detail}>
+            <Text class="text-(--size-caption) text-muted-foreground leading-[1.5]" style={{ numberOfLines: 2 }}>
+              {primaryDecision()?.detail ?? ""}
+            </Text>
+          </If>
+        </View>
+      </If>
+
       <If
         when={rows().length === 0}
         else={
@@ -311,7 +356,7 @@ export function Conversation(props: ConversationProps) {
             each={rows()}
             keyExtractor={(row) => row.key}
             class="flex-1"
-            contentClass="px-[16px] pt-[8px] pb-[16px]"
+            contentClass="px-[20px] pt-[16px] pb-[24px]"
             estimatedItemSize={96}
             initialScrollAtEnd
             maintainVisibleContentPosition={{ autoscrollToBottomThreshold: followThreshold }}
@@ -322,6 +367,7 @@ export function Conversation(props: ConversationProps) {
             onScroll={({ offset, contentSize, size }) => {
               followingEnd = contentSize.height - size.height - offset.y <= followThreshold;
               if (!followingEnd && !restoring) recordReadingAnchor(false);
+              if (offset.y <= 160) void store.loadOlderHistory();
             }}
             onScrollDragStart={() => { dragging = true; restoring = false; }}
             onScrollEnd={() => {
@@ -358,18 +404,16 @@ export function Conversation(props: ConversationProps) {
           <If
             when={store.parentOf()}
             else={
-              <View class="flex-1 items-center justify-center pb-[16px]">
+              <View class="flex-1 items-center justify-end pb-[24px]">
                 <View
                   testID="conversation-empty"
-                  class="w-full max-w-[420px] flex-col items-center gap-[9px] rounded-(--radius-panel) border border-rule-soft bg-card px-[24px] py-[26px]"
+                  class="w-full flex-col items-center gap-[12px]"
                 >
-                  <View class="w-[44px] h-[44px] items-center justify-center rounded-[13px] bg-surface">
-                    <Glyph mark="✳" class="text-ink" style={{ width: 20, height: 20 }} />
-                  </View>
+                  <Image src={foveaIcon} accessible={false} class="w-[42px] h-[42px] tint-current text-ink" />
                   <Text
                     role="header"
                     accessibilityLevel={2}
-                    class="text-(--size-title) font-semibold tracking-[-0.02em] text-ink"
+                    class="text-(--size-heading) font-semibold tracking-[-0.02em] text-ink"
                   >
                     {t("conversation.emptyTitle")}
                   </Text>

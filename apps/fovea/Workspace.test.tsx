@@ -88,13 +88,13 @@ test("closing directive details clears the source marker without changing the dr
   await app.type("id:composer", "preserve this draft");
   const source = "id:attention-item-instr_docs";
   await app.waitFor(source);
-  expect(app.accessibility(source)?.expanded).toBe(false);
+  expect(app.accessibility(source)?.expanded ?? false).toBe(false);
   await app.press(source);
   await app.waitFor("id:instruction-detail-title");
   expect(app.accessibility(source)?.expanded).toBe(true);
   await app.keyboard.press("escape");
   await app.waitFor("id:instruction-detail-title", { state: "gone" });
-  expect(app.accessibility(source)?.expanded).toBe(false);
+  expect(app.accessibility(source)?.expanded ?? false).toBe(false);
   expect(app.value("id:composer")).toBe("preserve this draft");
 });
 
@@ -139,16 +139,29 @@ test("Sidebar uses flat Working / Snoozed / Quiet layers instead of a directory 
   expect(app.texts("id:layer-working").join(" ")).toContain("Attention shell");
   expect(app.texts("id:layer-working").join(" ")).not.toContain("深色模式的想法");
   expect(app.texts("id:layer-quiet").join(" ")).toContain("深色模式的想法");
-  expect(app.texts("id:layer-snoozed").join(" ")).toContain("0");
+  expect(app.shows("id:layer-snoozed")).toBe(false);
   expect(app.shows("id:branch-fold-line_attention")).toBe(false);
 
   await app.press("id:branch-snooze-line_dark");
   await app.waitUntil(() => app.texts("id:layer-snoozed").join(" ").includes("深色模式的想法"));
-  expect(app.texts("id:layer-quiet").join(" ")).not.toContain("深色模式的想法");
+  expect(app.shows("id:layer-quiet")).toBe(false);
 
   await app.press("id:branch-snooze-line_dark");
   await app.waitUntil(() => app.texts("id:layer-quiet").join(" ").includes("深色模式的想法"));
-  expect(app.texts("id:layer-snoozed").join(" ")).not.toContain("深色模式的想法");
+  expect(app.shows("id:layer-snoozed")).toBe(false);
+});
+
+test("Right panel splits into two resizable panes and collapses back", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+  await app.press("id:toggle-right");
+  await app.waitFor("id:right-split-toggle");
+  await app.press("id:right-split-toggle");
+  await app.waitFor("id:right-split");
+  await app.waitFor("id:terminal-open");
+  await app.press("id:right-split-toggle");
+  await app.waitFor("id:right-split", { state: "gone" });
 });
 
 test("Right panel browses workspace files and shows git status with diffs", async () => {
@@ -212,6 +225,41 @@ test("Terminal tab starts a workspace shell and closes it", async () => {
   await app.waitUntil(() => !app.shows("id:terminal-view"));
 });
 
+test("Preview tab accepts a local URL and exposes the WebView surface", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+  await app.press("id:toggle-right");
+  await app.waitFor("id:right-tab-preview");
+  await app.press("id:right-tab-preview");
+  await app.waitFor("id:preview-tab");
+  await app.waitFor("id:preview-url");
+  await app.clear("id:preview-url");
+  await app.type("id:preview-url", "not-a-url");
+  await app.press("id:preview-open");
+  await app.waitFor("id:preview-error");
+  expect(app.texts("id:preview-error").join("")).toContain("http");
+});
+
+test("Terminal split view shows two shells and can collapse back", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+  await app.press("id:toggle-right");
+  await app.waitFor("id:right-tab-terminal");
+  await app.press("id:right-tab-terminal");
+  await app.waitFor("id:terminal-open");
+  await app.press("id:terminal-open");
+  await app.waitFor("id:terminal-view");
+  await app.press("id:terminal-new");
+  await app.waitFor("id:terminal-session-1");
+  await app.press("id:terminal-split-toggle");
+  await app.waitFor("id:terminal-split");
+  await app.waitFor("id:terminal-view-secondary");
+  await app.press("id:terminal-split-toggle");
+  await app.waitFor("id:terminal-view-secondary", { state: "gone" });
+});
+
 test("Composer switches model and permission mode, and binds a project worktree", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
@@ -224,7 +272,7 @@ test("Composer switches model and permission mode, and binds a project worktree"
   expect(app.shows("id:model-option-gpt-5_2-codex")).toBe(false);
   await app.keyboard.press("escape");
 
-  expect(app.texts("id:permission-label").join(" ")).toContain("Ask");
+  expect(app.texts("id:permission-label").join(" ")).toContain("询问权限");
   await app.press("id:permission-badge");
   await app.waitFor("id:permission-mode-full_access");
   await app.press("id:permission-mode-full_access");
@@ -254,7 +302,7 @@ test("tool detail reveals settle to the latest state during rapid reversals", as
     if (!clock) throw new Error("expected a manual clock");
     clock.pause();
     await clock.runFor(300);
-    expect(app.accessibility("id:tool-hist-tool-1")?.expanded).toBe(false);
+    expect(app.accessibility("id:tool-hist-tool-1")?.expanded ?? false).toBe(false);
     await app.press("id:tool-hist-tool-1");
     expect(app.accessibility("id:tool-hist-tool-1")?.expanded).toBe(true);
     await clock.runFor(24);
@@ -266,7 +314,7 @@ test("tool detail reveals settle to the latest state during rapid reversals", as
     expect(joined(app)).toContain("cargo test");
     await app.press("id:tool-hist-tool-1");
     await clock.runFor(reducedMotion ? 0 : 500);
-    expect(app.accessibility("id:tool-hist-tool-1")?.expanded).toBe(false);
+    expect(app.accessibility("id:tool-hist-tool-1")?.expanded ?? false).toBe(false);
     expect(joined(app)).not.toContain("cargo test");
   }
 });
@@ -313,17 +361,17 @@ test("Model chip replaces configured guesses with models the Agent advertises", 
   await app.waitFor("id:config-chip-thought_level");
   expect(app.texts("id:config-chip-thought_level").join(" ")).toContain("Reasoning · Medium");
   await app.press("id:config-chip-thought_level");
-  await app.waitUntil(() => (app.menu() ?? []).some((item) => item.label === "High"));
-  await app.chooseMenuItem("High");
+  await app.waitFor("id:config-option-thought_level-high");
+  await app.press("id:config-option-thought_level-high");
   await app.waitUntil(() =>
     app.texts("id:config-chip-thought_level").join(" ").includes("Reasoning · High"),
   );
   await app.waitFor("id:mode-chip");
-  expect(app.texts("id:mode-chip").join(" ")).toContain("Mode · Default");
+  expect(app.texts("id:mode-chip").join(" ")).toContain("模式 · Default");
   await app.press("id:mode-chip");
-  await app.waitUntil(() => (app.menu() ?? []).some((item) => item.label === "Plan"));
-  await app.chooseMenuItem("Plan");
-  await app.waitUntil(() => app.texts("id:mode-chip").join(" ").includes("Mode · Plan"));
+  await app.waitFor("id:mode-option-plan");
+  await app.press("id:mode-option-plan");
+  await app.waitUntil(() => app.texts("id:mode-chip").join(" ").includes("模式 · Plan"));
   await app.type("id:composer", "再次列出可选模型");
   await app.press("id:send");
   await app.waitUntil(() => joined(app).includes("thought_level=high"));
@@ -479,6 +527,8 @@ test("Git branch menu blocks switching a dirty tree and switches after committin
   await app.press("id:right-tab-git");
   await app.waitFor("id:git-branch-menu");
   expect(app.texts("id:git-branch-menu").join(" ")).toContain("feat/attention-shell");
+  await app.waitFor("id:git-pr-status");
+  await app.waitUntil(() => app.texts("id:git-pr-checks").join(" ").includes("2/3"));
 
   await app.press("id:git-branch-menu");
   await app.waitFor("id:git-branch-option-main");
@@ -498,6 +548,31 @@ test("Git branch menu blocks switching a dirty tree and switches after committin
   expect(app.texts("id:git-branch-menu").join(" ")).not.toContain("feat/attention-shell");
 });
 
+test("Git branch manager renames the current branch and safely deletes another", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+  await app.press("id:toggle-right");
+  await app.press("id:right-tab-git");
+  await app.waitFor("id:git-branch-menu");
+  await app.press("id:git-branch-manage-toggle");
+  await app.waitFor("id:git-branch-rename-input");
+  await app.clear("id:git-branch-rename-input");
+  await app.type("id:git-branch-rename-input", "feat/renamed");
+  await app.press("id:git-branch-rename");
+  await app.waitUntil(() => app.texts("id:git-branch-menu").join(" ").includes("feat/renamed"));
+  await app.waitFor("id:git-worktree-feat/renamed");
+  await app.press("id:git-worktree-prune");
+  await app.waitFor("id:git-branch-delete-main");
+  await app.press("id:git-branch-delete-main");
+  await app.waitFor("id:git-branch-delete-main");
+  await app.press("id:git-branch-delete-main");
+  await app.waitFor("id:git-branch-delete-main", { state: "gone" });
+  await app.press("id:git-branch-menu");
+  await app.waitUntil(() => app.shows("id:git-branch-option-feat/renamed"));
+  expect(app.shows("id:git-branch-option-main")).toBe(false);
+});
+
 test("Git history lists recent commits and opens a commit patch", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
@@ -510,12 +585,17 @@ test("Git history lists recent commits and opens a commit patch", async () => {
   await app.waitFor("id:git-commit-detail");
   await app.waitFor("id:git-commit-diff");
   expect(joined(app)).toContain("aaaaaaa");
+  await app.waitFor("id:git-commit-compare-toggle");
+  await app.press("id:git-commit-compare-toggle");
+  await app.waitFor("id:git-commit-diff");
+  await app.press("id:git-commit-compare-toggle");
+  await app.waitFor("id:git-commit-diff");
 });
 
 test("full-page settings exposes conversation, shortcuts, connection, storage and about", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
-  await app.waitUntil(() => joined(app).includes("Quietly running"));
+  await app.waitUntil(() => joined(app).includes("后台运行"));
   await app.press("id:open-settings");
   await app.waitFor("id:settings-page");
   await app.press("id:settings-tab-conversation");
@@ -538,15 +618,18 @@ test("full-page settings exposes conversation, shortcuts, connection, storage an
 
   await app.press("id:settings-tab-storage");
   await app.waitFor("id:settings-clear-reading");
-  expect(joined(app)).toContain("Parked 想法");
+  expect(joined(app)).toContain("暂存的想法");
+  await app.waitFor("id:settings-export-home");
+  await app.press("id:settings-export-home");
+  await app.waitUntil(() => joined(app).includes("/data/exports/home.fovea.json"));
 
   await app.press("id:settings-tab-about");
   expect(joined(app)).toContain("Native Shell");
 
   await app.press("id:settings-close");
   await app.waitFor("id:settings-page", { state: "gone" });
-  expect(joined(app)).not.toContain("Quietly running");
-  expect(joined(app)).toContain("Needs you");
+  expect(joined(app)).not.toContain("后台运行");
+  expect(joined(app)).toContain("待你处理");
 });
 
 test("Workbench settings discovers and adds a local ACP adapter", async () => {
@@ -601,7 +684,7 @@ test("Renaming the current branch from the topbar updates the conversation title
   await app.waitFor("id:rename-branch-input");
   await app.clear("id:rename-branch-input");
   await app.type("id:rename-branch-input", "核心发布方案");
-  await app.press("id:rename-branch-save");
+  await app.keyboard.press("enter");
   await app.waitUntil(() => app.texts("id:topbar-path").join(" ").includes("核心发布方案"));
   await app.waitFor("id:rename-branch-input", { state: "gone" });
   expect(app.texts("id:rename-branch-title").join(" ")).toContain("核心发布方案");

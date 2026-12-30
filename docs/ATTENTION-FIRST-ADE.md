@@ -68,7 +68,7 @@
 | 运行与验证 | 终端可跑命令；调度器已有产物和验收模型 | 结构化测试结果、浏览器/原型预览、失败定位、截图批注、证据绑定具体版本 | 点开失败直达用例或页面，反馈回到对应分支；代码变后旧绿灯失效 |
 | 交付与跟踪 | 可查本地 Git；可表达条件指令 | 暂存、提交、推送、GitCafe PR、CI 与评审回流；发布和合并各自授权 | 新提交使旧检查过期；只在最新 head 有效时可交付。依赖镜像前核实双向同步 |
 | 无人值守 | [调度引擎](../crates/fovea-scheduler/src/engine.rs)已有依赖、领取、重试、验收、恢复；[客户端 RPC](../crates/fovead/src/dispatch.rs#L505)限制了可调用方法 | 可信条件来源、执行 worker、幂等副作用、重启对账、暂停与吊销 | 「PR 合并后按最终版本更新文档」在关闭未合并、重复事件、网络中断下都不误执行 |
-| 长期使用 | Home 隔离、远程连接、紧凑布局、分支检索 | 跨会话检索决定与产物、备份恢复、升级迁移、设备撤销、脱敏诊断、签名发布、真机验证 | 换机能找回一次取舍的依据；撤销设备后不能继续批准；日志不暴露凭据 |
+| 长期使用 | Home 隔离、远程连接、紧凑布局、分支检索 | 跨会话检索决定与产物、备份恢复、升级迁移、设备撤销、脱敏诊断、签名发布（已有 Ed25519 清单签名/验签脚本与 `release.yml` 手动流水线，仍需配置真实签名密钥）、真机验证 | 换机能找回一次取舍的依据；撤销设备后不能继续批准；日志不暴露凭据 |
 
 **边界**：工作目录和 worktree 只能组织文件，不能隔离系统权限。按 [README](../README.md) 的运行模型，Agent 具有 daemon 用户的操作系统权限。新增浏览器、远程写入、凭据管理或后台自动执行前，先确定信任边界、默认禁用项和撤销方式。不要为了补齐功能开放内部 worker 或验收写入接口。
 
@@ -83,7 +83,7 @@
 
 ### 接入策略与能力账本
 
-[现有 ACP 桥](../crates/fovea-acp/src/bridge.rs#L343)适合做通用入口。它声明客户端文件和终端能力为 `false`，创建/加载会话时传空 `mcpServers`，发送文本，解析文本、工具和计划等更新。这不代表 Agent 自己不能访问文件或使用自身配置的 MCP，更不能把这些标志当沙箱。
+[现有 ACP 桥](../crates/fovea-acp/src/bridge.rs#L343)适合做通用入口。它声明客户端文件和终端能力为 `false`，创建/加载会话时按 Agent 适配器传入从各自系统级配置发现的 `mcpServers`，发送文本，解析文本、工具和计划等更新；Skills 元数据在首轮提示词注入一次。当前适配 Claude Code、Codex、OpenCode、Gemini CLI、Qwen Code、Cursor、GitHub Copilot 与 Goose 的原生配置路径，未知适配器不猜测格式。这不代表 Agent 自己不能访问文件或使用自身配置的 MCP，更不能把这些标志当沙箱。
 
 | 集成路径 | 适合承载 | 不能默认承诺 |
 |---|---|---|
@@ -262,8 +262,8 @@
 
 以下仅记录已经接入真实行为的部分；未实现的项目仍按上方 P0–P3 保留。
 
-- **窗口与连续性**：桌面启动自动拉起 app-owned `fovead --local` 并通过内存令牌自动连接（失败时展示本机守护进程诊断并自动重试一次），无需手动启动/输入令牌；顶栏连接后隐藏「已连接」指示以保持界面安静；侧栏与右栏宽度使用 `nsh/base` 的 `ResizablePanelGroup`/`ResizablePanel` 原生拖拽并持久化；设置开关迁移到 `nsh/base` 的 `Switch`（原生键盘/无障碍语义）；扩展字号/间距/圆角 token，所有历史 Unicode 占位符补成矢量图标；隐藏系统标题栏，使用 NSH 原生 `TitleBar` 作为贯穿全窗口的共享 header；设置页使用同层 `sharedBounds` 展开，证据卡片使用 `Collapsible` 原生弹簧展开，指令详情和命令面板使用可见的方向性入场；工具详情、分支路径与面板开合保持原生动画。滚动容器内的跨卡片 sharedBounds 仍受 NSH 0.11 限制，未用伪共享替代。
-- **导航与设置**：移除右栏 Context/Evidence 标签，右栏改为统一的 Workspace inspector（Files / Git / Terminal，默认 Files）；圆角/间距统一走设计 token；设置页重做为卡片分区与 28px 标题层级的全页设置，通知页新增不泄露内容的测试通知，空会话提供“配置项目与 Agent”入口，包含 Appearance（新增实时配色预览）、Conversation、Notifications、Keyboard shortcuts、Workspace & Agents（新增 PATH 上 ACP adapter 自动检测与一键添加）、Connection & Home（本机守护进程状态/诊断）、Storage & data、About；对话宽度、侧栏机器活动展示、输入区上下文保留、系统通知（默认关闭，显式授权，仅在后台提醒）、阅读位置清理、"回来先看"交接备注（从命令面板留下，回到分支时显示在对话上方，可编辑或清除）均为真实持久化或本地行为。
-- **基本 ADE 工作流**：工作区文件浏览（自动隐藏点目录等噪声）、按路径搜索整个工作区、按 Enter 搜索文本内容并跳转打开（跳过依赖/构建目录、二进制与超大文件，结果有界截断）、只读/可编辑打开、版本保护的保存、新建空文件、安全重命名与两步确认删除（后端拒绝覆盖、越界、递归删目录）、未保存修改保护（编辑中切换文件会先提示保存或取消）；Git status、逐文件 unified diff、stage/unstage 与全部暂存/取消暂存、commit、非强制 push、提交历史与 `git show` patch、本地分支列表与干净工作树下的分支切换（有运行中 Agent 时拒绝切换）、Diff line selection 的 review notes（本地持久化，重启保留）及附加到输入框；终端；worktree 隔离、分支、合并与草稿分叉；命令面板可直接跳转分支、复制当前分支 Markdown 记录，文件与 Diff 可一键复制到剪贴板，Diff 可直接在 Files 中打开对应文件，顶栏标题可重命名当前分支并写回存储；侧栏搜索同时按标题过滤并搜索当前 Home 的消息内容（命中显示片段，点击跳转到对应分支）。Git 操作通过系统 `git` 实现，不手写 Git 对象/index 逻辑。
-- **运行与 Attention**：失败/断线说明提供直接重试上一条消息；流式文本、可展开的折叠思考（`agent_thought_chunk`）、工具与计划、权限请求、取消、自动恢复和持久化历史；运行中可把后续消息排队到下一轮，完成后自动发送或手动发送；侧栏 Needs you 同时显示指令与当前真实权限请求，机器活动不增加人的待决计数。命令面板提供带确认的“重置 Agent 会话”，清除当前分支保存的 ACP 会话 id 并关闭旧会话（对话记录保留，下一条消息启动新会话）。模型请求通过 ACP `session/set_config_option` 应用到声明了 `category: "model"` 选择项的 Agent；会话在应用模型前通过 `config` 事件把 Agent 实际声明的模型值、显示名与当前值送到输入区（失败时也能据此恢复），未声明选择项的 Agent 会如实说明；配置的模型不在 Agent 列表时运行前给出警告。除模型外，Agent 在 `configOptions` 中声明的其它 select 配置项（如 reasoning effort / thought level）也会进入输入区，按对话保存选择并在下一轮 prompt 前通过 `session/set_config_option` 应用；未声明或未提供的值在发送前拒绝。Agent 通过 session `modes` 声明的会话模式显示为模式选择器，按对话保存并在 prompt 前通过 `session/set_mode` 应用，`current_mode_update` 会实时更新当前模式。Agent 通过 ACP `available_commands_update` 声明的斜杠命令会进入输入区：输入 `/` 时按前缀过滤并显示说明，选择后填入命令。Agent 会话声明的模型/配置/模式/斜杠命令按 `home::agent` 持久化，重启应用后输入区 chip 仍然显示（真实 Claude Code 验证）；Agent 设置支持检查可执行文件与 `--version` 版本与 PATH 自动发现，项目行可检查目录是否仍然存在。
-- **仍待补齐**：Provider/Harness 的自动安装、登录与配额；Skills/MCP 能力账本与命令权限边界；PR/CI 与远端审阅回流；浏览器预览与结构化验证证据；用量统计、远程设备与插件系统。
+- **窗口与连续性**：桌面启动自动拉起 app-owned `fovead --local --persistent` 并通过私有管道/系统凭据自动连接，失败时展示本机诊断并退避重试，无需手动输入令牌；`bun run dev` 会先构建 `fovead`。控件层统一到 `nsh-ui`（Button、Select、Switch、Input、Textarea、Tabs、Command、Popover、DropdownMenu、Accordion、Tree、ResizablePanel 等），`nsh/base` 只保留 DiffView、Editor、Terminal、TextView、TitleBar。设置、全页表面、指令详情与分叉上下文通过 `sharedBounds` / `MorphSource` 做共享元素 morph；搜索命令为 `nsh-ui CommandDialog` popup；设置左侧导航使用原生垂直 Tabs 指示器；顶栏标题点击即可内联重命名，不再打开重命名卡片；动效统一走 `motion.ts` 的 token/弹簧/减少动态效果分支。
+- **导航与设置**：右栏 Workspace inspector 保留 Files / Git / Terminal / Preview，支持把当前标签与另一标签垂直分屏（nsh-ui ResizablePanelGroup），Terminal 支持多 shell 垂直分屏（nsh-ui ResizablePanelGroup），Preview 使用 NSH WebView 预览用户指定的 localhost/127.0.0.1 开发地址（incognito、仅限配置主机）；文件树、编辑器与搜索支持分页索引、保存冲突保护、新建/安全重命名/两步确认删除；Git 支持 status、diff、stage/unstage、commit、push、history/patch、分支列表/切换/创建/重命名/安全删除、分支管理面板、worktree 列表与失效元数据清理、PR/CI 状态卡片与刷新（GitCafe/GitHub CLI）及 PR 创建入口；命令面板可从工作区索引快速打开文件；全页设置覆盖 Appearance、Conversation、Notifications、Keyboard shortcuts、Workspace & Agents、Connection & Home、Storage & data、About；通知、宽度、草稿、Parked、阅读位置与“回来先看”备注均是真实持久化或本地行为；Storage 设置支持导出当前 Home bundle 并通过原生文件选择器导入，daemon 支持在线刷新 Home 目录。
+- **运行与 Attention**：流式文本、折叠思考、工具、计划、权限请求、取消、自动恢复和持久化历史；运行中后续消息进入 daemon 持久队列并在完成后发送，范围变化时暂停/冻结目标；侧栏 Needs you 同时显示指令与真实权限请求，机器活动不增加人的待决数；指令详情新增基于真实字段的 why-now / responsibility / next-steps / evidence 解释层，不伪造动作；对话正文在正常高度显示当前首个 needs-human 内联待决入口并直达详情；Run 在发送前记录 Git 快照并持久化到本机；运行中与历史 Run 均可展开查看该轮开始至今的工作区 Diff，紧凑高度保留侧栏入口；模型/模式/配置/斜杠命令按 Agent 声明应用并持久化；ACP adapter 自动发现与版本探测、真实 Claude Code 模型/配置/模式/斜杠命令验证通过；Agent 设置新增能力账本，按真实声明/探测列出 ACP、模型/配置/模式/斜杠命令与交互式 CLI，登录/账户/配额明确标记未验证；条件指令与 worker 支持 git 分支/提交、命令验收、GitHub/GitCafe PR 与检查条件。
+- **审阅与协作**：Diff 行选择可暂存/还原选中 hunk（后端基于当前 git diff 校验并先 --check 再 apply，还原需两步确认），批注可附加到输入框，批注记录当前 diff 指纹；diff 内容变化后旧批注显示 stale 并在附加文本中标注 `[stale]`；旧版本地批注按未知 revision 兼容加载；分支重命名同步 conversation worktree scope。
+- **仍待补齐**：真实 worktree 删除与多 worktree 并排比较（已有 worktree 列表和失效元数据 prune，不删除工作目录）；Agent 登录、账户、配额和可验证能力账本；跨设备 Attention 决定回执、时限与确定性回放；逐轮 Diff、PR/CI 完整评审评论回流与远端评审 UI；hunk 级暂存/还原与版本锚定 review notes 已有基础实现。终端垂直分屏与本地 WebView 预览已接入；通用多窗格 split/dock、LSP diagnostics 与远端/任意主机预览策略仍待补齐；备份已支持单 Home bundle 导出/导入；设备信任撤销、跨设备迁移策略、签名发布及移动端/真机帧率验收仍待补齐。

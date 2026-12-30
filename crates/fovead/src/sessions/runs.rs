@@ -13,6 +13,23 @@ use super::{Agent, Sessions, lock};
 const MAX_KEY_BYTES: usize = 256;
 const MAX_AGENT_ARGS: usize = 256;
 
+#[derive(Debug)]
+pub(crate) struct ReplayExpired {
+    after: u64,
+    oldest: u64,
+}
+
+impl std::fmt::Display for ReplayExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "events after seq {} are no longer retained (oldest retained seq {})",
+            self.after, self.oldest
+        )
+    }
+}
+impl std::error::Error for ReplayExpired {}
+
 impl Sessions {
     /// Start a prompt run on the session for `(home_id, conversation_id,
     /// agent_id)` with the safe [`PermissionMode::Ask`] default and return a
@@ -515,7 +532,7 @@ impl Sessions {
         }
         let oldest = State::oldest_seq(run);
         if after < oldest.saturating_sub(1) {
-            bail!("events after seq {after} are no longer retained (oldest retained seq {oldest})");
+            bail!(ReplayExpired { after, oldest });
         }
         if !run.terminal && run.subscribers.len() >= config.max_subscribers {
             bail!("too many subscribers for run {id}");

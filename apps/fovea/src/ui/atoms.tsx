@@ -1,6 +1,6 @@
 import { Image, Text, View } from "nsh";
 import type { Bounds, ImageAsset, JSX, ViewStyle } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Tooltip } from "nsh-ui";
 import { transitionStyle } from "./motion";
 import arrowLeftIcon from "./icons/arrow-left.svg";
 import arrowUpIcon from "./icons/arrow-up.svg";
@@ -14,6 +14,17 @@ import clockIcon from "./icons/clock.svg";
 import closeIcon from "./icons/close.svg";
 import copyIcon from "./icons/copy.svg";
 import diamondIcon from "./icons/diamond.svg";
+import fileIcon from "./icons/file.svg";
+import folderIcon from "./icons/folder.svg";
+import bookmarkIcon from "./icons/bookmark.svg";
+import agentIcon from "./icons/agent.svg";
+import trashIcon from "./icons/trash.svg";
+import pencilIcon from "./icons/pencil.svg";
+import shieldIcon from "./icons/shield.svg";
+import messageIcon from "./icons/message.svg";
+import bellIcon from "./icons/bell.svg";
+import focusIcon from "./icons/focus.svg";
+import refreshIcon from "./icons/refresh.svg";
 import homeIcon from "./icons/home.svg";
 import keyboardIcon from "./icons/keyboard.svg";
 import menuIcon from "./icons/menu.svg";
@@ -29,6 +40,17 @@ import worktreeIcon from "./icons/worktree.svg";
 
 /** The prototype's marks, drawn as monochrome vector icons that follow the text color. */
 const marks: Record<string, ImageAsset> = {
+  file: fileIcon,
+  folder: folderIcon,
+  bookmark: bookmarkIcon,
+  agent: agentIcon,
+  trash: trashIcon,
+  pencil: pencilIcon,
+  shield: shieldIcon,
+  message: messageIcon,
+  bell: bellIcon,
+  focus: focusIcon,
+  refresh: refreshIcon,
   "◇": diamondIcon,
   "▾": chevronIcon,
   "›": chevronIcon,
@@ -59,10 +81,11 @@ const marks: Record<string, ImageAsset> = {
 
 /** A pressable button with the app's hover, pressed, focus and disabled look. */
 export function Press(props: {
-  onPress?: () => void;
+  onPress?: (event?: { clickCount?: number }) => void;
   onLayout?: (event: { bounds: Bounds }) => void;
   disabled?: boolean;
   expanded?: boolean;
+  disclosure?: boolean;
   selected?: boolean;
   testID?: string;
   label?: string;
@@ -71,50 +94,83 @@ export function Press(props: {
   tooltip?: JSX.Element;
   children?: JSX.Element;
 }) {
-  // Variants win over plain classes, so a caller's own background (bg-ink,
-  // bg-surface, ...) would be replaced by hover:bg-hover. Only add the
-  // default state tint when the caller brings no background of its own.
-  const ownBackground = (props.class ?? "").split(/\s+/).some((name) => name.startsWith("bg-"));
-  const stateTint = ownBackground ? "hover:opacity-90 active:opacity-80" : "hover:bg-hover active:opacity-80";
+  const gap = /(?:^|\s)(gap-\[[^\]]+\])/.exec(props.class ?? "")?.[1] ?? "gap-[4px]";
   return (
     <Button
       testID={props.testID}
       accessibilityLabel={props.label}
       disabled={props.disabled}
       expanded={props.expanded}
+      expandable={props.disclosure === true}
+      hasPopup={props.expanded !== undefined && props.disclosure !== true}
       selected={props.selected}
       tooltip={props.tooltip}
+      variant="ghost"
+      size="sm"
       onPress={props.onPress}
       onLayout={props.onLayout}
-      style={{
-        ...transitionStyle("background-color, border-color, color, opacity", "fast"),
-        ...(props.style ?? {}),
-      }}
-      class={`flex-row items-center justify-center rounded-(--radius-control) focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 ${stateTint} ${props.class ?? ""}`}
+      style={props.style}
+      class={`flex-row items-center justify-center ${props.class ?? ""}`}
     >
-      {props.children}
+      <View class={`flex-row items-center justify-center min-w-0 ${gap}`}>
+        {props.children}
+      </View>
+    </Button>
+  );
+}
+
+export function hint(text: string) {
+  return (
+    <Tooltip delay={500} class="px-[8px] py-[4px] rounded-(--radius-control) border border-rule bg-popover">
+      <Text class="text-(--size-caption) text-ink">{text}</Text>
+    </Tooltip>
+  );
+}
+
+/** Compact toolbar action using the shared library Button in icon-only form. */
+export function IconButton(props: {
+  mark: string;
+  label: string;
+  testID?: string;
+  onPress: () => void;
+  disabled?: boolean;
+  selected?: boolean;
+  small?: boolean;
+}) {
+  return (
+    <Button
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      tooltip={hint(props.label)}
+      variant="ghost"
+      size={props.small ? "xs" : "sm"}
+      iconOnly
+      selected={props.selected}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      class="shrink-0"
+    >
+      <Glyph mark={props.mark} class={props.selected ? "text-ink" : "text-muted-foreground"} />
     </Button>
   );
 }
 
 /** One of the prototype's restrained marks, as a monochrome SVG icon. */
 export function Glyph(props: { mark: string; class?: string; style?: ViewStyle }) {
-  const icon = marks[props.mark];
-  if (!icon) {
+  if (!marks[props.mark]) {
     return <Text class={`text-(--size-caption) text-subtle ${props.class ?? ""}`}>{props.mark}</Text>;
   }
-  const vertical = props.mark === "▾";
   return (
     <Image
-      src={icon}
+      src={marks[props.mark]}
       accessible={false}
       accessibilityElementsHidden
       style={{
-        ...(vertical ? { transform: "rotate(90deg)" } : {}),
+        ...(props.mark === "▾" ? { transform: "rotate(90deg)" } : {}),
         ...transitionStyle("transform", "fast"),
         ...(props.style ?? {}),
       }}
-      class={`w-[14px] h-[14px] shrink-0 text-subtle tint-current ${props.class ?? ""}`}
+      class={`w-[16px] h-[16px] shrink-0 text-subtle tint-current ${props.class ?? ""}`}
     />
   );
 }

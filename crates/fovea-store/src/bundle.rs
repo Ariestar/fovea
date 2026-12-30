@@ -369,7 +369,7 @@ pub(crate) fn validate_payload(payload: &BundlePayload) -> Result<(), String> {
 pub(crate) fn encode_bundle(payload: &BundlePayload) -> Result<Vec<u8>, StoreError> {
     let canonical = serde_json::to_vec(payload)
         .map_err(|e| StoreError::InvalidInput(format!("cannot encode bundle payload: {e}")))?;
-    let digest = hex_encode(&Sha256::digest(&canonical));
+    let digest = sha256_hex(&canonical);
     let envelope = BundleEnvelope {
         format: BUNDLE_FORMAT.to_string(),
         format_version: BUNDLE_FORMAT_VERSION,
@@ -502,6 +502,12 @@ where
         ));
     }
     Ok(envelope.payload)
+}
+
+/// Computes the content digest used by Home bundles and immutable artifact references.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex_encode(&Sha256::digest(bytes))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

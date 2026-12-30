@@ -1,9 +1,9 @@
-import { keymap, Scroll, Text, View } from "nsh";
+import { effect, keymap, reduceMotion, Scroll, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { JSX } from "nsh";
-import { Glyph, Press } from "./atoms";
-import { createPresence, transitionStyle } from "./motion";
+import { IconButton } from "./atoms";
+import { branchTransition, createPresence, originIntent, pageMorphKey, transitionStyle } from "./motion";
 
 interface PageDialogProps {
   /** Defaults to open; closing animates the page out while keeping its content. */
@@ -17,6 +17,8 @@ interface PageDialogProps {
   testID?: string;
   class?: string;
   escape?: boolean;
+  /** Where the full page emerges from. */
+  origin?: "top" | "bottom" | "left" | "right" | "center";
   children?: JSX.Element;
 }
 
@@ -27,15 +29,12 @@ function PageSurface(props: PageDialogProps) {
   return (
     <View class="flex-1 min-h-0 flex-col">
       <TitleBar class="shrink-0 bg-background border-b border-rule-soft">
-        <View class="w-full h-[48px] flex-row items-center gap-[10px] px-[14px]">
-          <Press
+        <View class="w-full h-[48px] flex-row items-center gap-[8px] px-[12px]">
+          <IconButton mark="←"
             testID={props.backTestID}
             onPress={() => props.onOpenChange?.({ open: false })}
             label={t("common.back")}
-            class="w-[32px] h-[32px] shrink-0 rounded-full border border-rule-soft bg-surface"
-          >
-            <Glyph mark="←" class="text-ink" />
-          </Press>
+          />
           {props.leading}
           <Text
             role="header"
@@ -64,11 +63,20 @@ function PageSurface(props: PageDialogProps) {
  * screen while open; the shell beneath is hidden from assistive tech and pointers.
  */
 export function PageDialog(props: PageDialogProps) {
+  let retainedMorph: string | null = null;
+  effect(() => {
+    const key = pageMorphKey();
+    if (key) retainedMorph = key;
+  });
+  const morphBounds = () => (reduceMotion() ? undefined : pageMorphKey() ?? retainedMorph ?? undefined);
   const presence = createPresence(() => props.open !== false, {
-    enter: "rise",
-    exit: "rise",
+    enter: originIntent(props.origin ?? "bottom"),
+    exit: originIntent(props.origin ?? "bottom"),
     enterSpeed: "fast",
     exitSpeed: "fast",
+  });
+  effect(() => {
+    if (!presence.mounted()) retainedMorph = null;
   });
   return (
     <If when={presence.mounted()}>
@@ -76,6 +84,9 @@ export function PageDialog(props: PageDialogProps) {
         testID={props.testID}
         role="region"
         accessibilityLabel={props.accessibilityLabel ?? props.title}
+        sharedBounds={morphBounds()}
+        sharedResize="clip"
+        sharedTransition={branchTransition.enter}
         class="flex-col bg-canvas"
         style={{
           position: "absolute",

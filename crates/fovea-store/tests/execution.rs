@@ -37,12 +37,21 @@ fn projects_agents_scopes_sessions_and_runs_round_trip_through_bundles() {
         project_id: Some(project.id.clone()),
         worktree_path: Some("/tmp/worktree".to_string()),
         worktree_branch: Some(format!("fovea/{}", line.id)),
+        workspace_generation: 0,
         agent_id: Some(agent.id.clone()),
         model: Some("override".to_string()),
         permission_mode: Some("full_access".to_string()),
     };
-    store.set_scope(&home.id, &scope).unwrap();
-    assert_eq!(store.get_scope(&home.id, &line.id).unwrap(), Some(scope));
+    let saved = store.set_scope(&home.id, &scope).unwrap();
+    assert_eq!(saved.workspace_generation, 1);
+    assert!(store.set_scope(&home.id, &scope).is_err());
+    assert_eq!(
+        store.get_scope(&home.id, &line.id).unwrap(),
+        Some(ConversationScope {
+            workspace_generation: 1,
+            ..scope
+        })
+    );
 
     store
         .save_agent_session(&home.id, &line.id, &agent.id, "/tmp/worktree", "acp-123")
@@ -156,4 +165,98 @@ fn projects_agents_scopes_sessions_and_runs_round_trip_through_bundles() {
             .as_deref(),
         Some(format!("fovea/{}", line.id).as_str())
     );
+}
+
+#[test]
+fn version_three_home_gets_workspace_generation_without_losing_scope() {
+    let tmp = TempDir::new("v3-migration");
+    let data = tmp.join("data");
+    let store = Store::open(&data).unwrap();
+    let home = store.default_home().unwrap();
+    let line = store.create_line(&home.id, "Existing scope").unwrap();
+    let project = store
+        .create_project(&home.id, "Repo", tmp.path().to_string_lossy().as_ref())
+        .unwrap();
+    let scope = ConversationScope {
+        line_id: line.id.clone(),
+        project_id: Some(project.id.clone()),
+        worktree_path: Some("/saved/worktree".into()),
+        worktree_branch: Some("fovea/saved".into()),
+        agent_id: None,
+        model: Some("kept-model".into()),
+        permission_mode: Some("ask".into()),
+        workspace_generation: 0,
+    };
+    store.set_scope(&home.id, &scope).unwrap();
+    let db_path = store.home_dir(&home.id).unwrap().join("home.db");
+    drop(store);
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch("DROP TABLE run_chunks;
+      ALTER TABLE conversation_scopes RENAME TO old_scopes;
+      CREATE TABLE conversation_scopes (line_id TEXT PRIMARY KEY REFERENCES lines(id) ON DELETE CASCADE, project_id TEXT REFERENCES projects(id), worktree_path TEXT, worktree_branch TEXT, agent_id TEXT, model TEXT, permission_mode TEXT CHECK (permission_mode IN ('ask', 'full_access') OR permission_mode IS NULL));
+      INSERT INTO conversation_scopes SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode FROM old_scopes;
+      DROP TABLE old_scopes; PRAGMA user_version = 3;").unwrap();
+    drop(conn);
+    let migrated = Store::open(&data).unwrap();
+    let loaded = migrated.get_scope(&home.id, &line.id).unwrap().unwrap();
+    assert_eq!(loaded.model.as_deref(), Some("kept-model"));
+    assert_eq!(loaded.worktree_branch.as_deref(), Some("fovea/saved"));
+    assert_eq!(loaded.workspace_generation, 0);
+    migrated
+        .begin_run(&home.id, "run-v4", &line.id, "agent", None, "ask", "hello")
+        .unwrap();
+    assert_eq!(migrated.list_runs(&home.id, &line.id).unwrap().len(), 1);
+}
+
+#[test]
+fn queued_prompts_persist_freeze_resume_and_recover_running() {
+    let tmp = TempDir::new("queue");
+    let data = tmp.join("data");
+    let store = Store::open(&data).unwrap();
+    let home = store.default_home().unwrap();
+    let line = store.create_line(&home.id, "Queue target").unwrap();
+    let request = fovea_store::QueuedPromptRequest {
+        id: "queued-1".into(),
+        home_id: home.id.clone(),
+        conversation_id: line.id.clone(),
+        agent_id: "agent".into(),
+        text: "continue without the window".into(),
+        permission_mode: Some("ask".into()),
+        model: Some("model-1".into()),
+        config: vec![fovea_store::QueuedConfigValue {
+            id: "effort".into(),
+            value: "high".into(),
+        }],
+        mode: Some("plan".into()),
+        workspace_generation: Some(0),
+    };
+    let first = store.enqueue_queued_prompt(&home.id, &request).unwrap();
+    assert_eq!(first.status, "queued");
+    assert!(store.claim_queued_prompt(&home.id, "queued-1").unwrap());
+    assert_eq!(
+        store.list_queued_prompts(&home.id).unwrap()[0].status,
+        "running"
+    );
+    assert_eq!(store.pause_running_queued_prompts(&home.id).unwrap(), 1);
+    assert!(
+        store
+            .set_queued_prompt_status(&home.id, "queued-1", "paused", Some("interrupted"))
+            .is_ok()
+    );
+    let mut refrozen = request.clone();
+    refrozen.model = Some("model-2".into());
+    assert_eq!(
+        store
+            .refreeze_queued_prompt(&home.id, &refrozen)
+            .unwrap()
+            .status,
+        "queued"
+    );
+    assert!(
+        store.list_queued_prompts(&home.id).unwrap()[0]
+            .request_json
+            .contains("model-2")
+    );
+    assert!(store.delete_queued_prompt(&home.id, "queued-1").unwrap());
+    assert!(store.list_queued_prompts(&home.id).unwrap().is_empty());
 }

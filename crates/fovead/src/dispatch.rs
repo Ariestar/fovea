@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use fovea_store::{ConversationScope, MessageRole, RunStatus, Store};
+use fovea_store::{ConversationScope, RunStatus, Store};
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, task::spawn_blocking};
 
@@ -14,9 +14,10 @@ use crate::sessions::{Sessions, events};
 use crate::target;
 use crate::terminal::Terminals;
 use crate::workspace;
-use fovead::wire::{Request, error};
+use fovead::wire::{Request, error, error_codes, error_with_code};
 
 const RUN_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
+const RUN_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(5);
 
 pub(crate) struct State {
     pub(crate) store: Store,
@@ -68,6 +69,7 @@ fn scope_json(scope: &ConversationScope) -> Value {
     json!({
         "lineId": scope.line_id,
         "projectId": scope.project_id,
+        "workspaceGeneration": scope.workspace_generation,
         "worktreePath": scope.worktree_path,
         "worktreeBranch": scope.worktree_branch,
         "agentId": scope.agent_id,
@@ -76,34 +78,95 @@ fn scope_json(scope: &ConversationScope) -> Value {
     })
 }
 
-async fn resolve_workspace_target(db: &Db, params: &Value) -> Result<(String, String, PathBuf)> {
+#[derive(Debug)]
+pub(crate) struct ScopeChanged(&'static str);
+
+impl std::fmt::Display for ScopeChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for ScopeChanged {}
+
+fn expected_generation(params: &Value) -> Result<Option<u64>> {
+    params
+        .get("workspaceGeneration")
+        .map(|value| value.as_u64().context("invalid workspaceGeneration"))
+        .transpose()
+}
+
+async fn resolve_workspace_target(
+    db: &Db,
+    params: &mut Value,
+    mutation: bool,
+) -> Result<(String, String, PathBuf)> {
     let home = required_string(params, "homeId")?.to_owned();
     let agent = required_string(params, "agentId")?.to_owned();
     let conversation = optional_string(params, "conversationId")?;
     let project = optional_string(params, "projectId")?;
-    let agent_for_query = agent.clone();
-    let home_for_query = home.clone();
-    let root = database(db, move |state| {
-        target::workspace_root(
-            &state.store,
-            &home_for_query,
-            &agent_for_query,
+    ensure!(
+        conversation.is_none() || project.is_none(),
+        "ambiguous workspace target"
+    );
+    let generation = expected_generation(params)?;
+    let expected_project = optional_string(params, "expectedProjectId")?;
+    let fields = params.as_object_mut().context("invalid workspace params")?;
+    fields.remove("workspaceGeneration");
+    fields.remove("expectedProjectId");
+    database(db, move |state| {
+        let store = &state.store;
+        if let Some(id) = &conversation {
+            store.get_line(&home, id)?;
+            let scope = store.get_scope(&home, id)?.unwrap_or_default();
+            ensure!(
+                !mutation || generation.is_some(),
+                ScopeChanged("workspaceGeneration required for writes")
+            );
+            ensure!(
+                generation.is_none_or(|g| g == u64::from(scope.workspace_generation)),
+                ScopeChanged("workspace binding changed")
+            );
+            if generation.is_some() {
+                let project = match scope.project_id {
+                    Some(id) => Some(id),
+                    None => store.get_agent(&home, &agent)?.project_id,
+                };
+                ensure!(expected_project == project, ScopeChanged("project changed"));
+            }
+        } else if mutation {
+            ensure!(
+                project.is_some(),
+                ScopeChanged("explicit draft project required for writes")
+            );
+        }
+        let root = target::workspace_root(
+            store,
+            &home,
+            &agent,
             conversation.as_deref(),
             project.as_deref(),
-        )
+        )?;
+        Ok((home, agent, root))
     })
-    .await?;
-    Ok((home, agent, root))
+    .await
 }
 
+/// Changing a binding never deletes files or Git references, including on rollback.
 async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Value> {
     reject_unknown(
         &params,
-        &["homeId", "conversationId", "projectId", "isolate"],
+        &[
+            "homeId",
+            "conversationId",
+            "projectId",
+            "isolate",
+            "workspaceGeneration",
+        ],
     )?;
     let home = required_string(&params, "homeId")?.to_owned();
     let conversation = required_string(&params, "conversationId")?.to_owned();
     let project_id = optional_string(&params, "projectId")?;
+    let generation = expected_generation(&params)?.unwrap_or(0);
     let isolate = match params.get("isolate") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(value)) => *value,
@@ -113,195 +176,78 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
         !isolate || project_id.is_some(),
         "isolate requires a project"
     );
-
-    let (conversation_id, existing, project, data_root) = {
-        let home_for_query = home.clone();
-        let conversation_for_query = conversation.clone();
-        let project_for_query = project_id.clone();
-        database(db, move |state| {
-            let (home, conversation) = (&home_for_query, &conversation_for_query);
-            let project_id = &project_for_query;
-            state.store.get_line(home, conversation)?;
-            let existing = state
-                .store
-                .get_scope(home, conversation)?
-                .unwrap_or_else(|| ConversationScope {
-                    line_id: conversation.clone(),
-                    ..ConversationScope::default()
-                });
-            let project = match project_id {
-                Some(id) => Some(state.store.get_project(home, id)?),
-                None => None,
-            };
-            Ok((
-                conversation.clone(),
-                existing,
-                project,
-                state.store.data_root().to_path_buf(),
-            ))
-        })
-        .await?
-    };
-
-    let old_worktree = existing.worktree_path.clone();
-    let old_branch = existing.worktree_branch.clone();
-    let old_project = existing.project_id.clone();
-    let desired_worktree =
-        isolate.then(|| workspace::worktree_path(&data_root, &home, &conversation_id));
-    let reuse_worktree = isolate
-        && old_project == project_id
-        && old_worktree.is_some()
-        && old_worktree
-            == desired_worktree
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned());
-
-    if !reuse_worktree {
-        sessions.close_conversation(&home, &conversation_id);
-    }
-    let mut removed = false;
-    if !reuse_worktree
-        && let (Some(path), Some(branch), Some(project_id)) = (
-            old_worktree.clone(),
-            old_branch.clone(),
-            old_project.clone(),
-        )
-    {
-        let project_path = {
-            let (home, project_id) = (home.clone(), project_id.clone());
-            database(db, move |state| {
-                Ok(state.store.get_project(&home, &project_id)?.path)
-            })
-            .await?
-        };
-        let worktree = PathBuf::from(path);
-        spawn_blocking(move || {
-            workspace::remove_worktree(&PathBuf::from(project_path), &worktree, &branch)
-        })
-        .await??;
-        removed = true;
-    }
-
-    let mut scope = existing;
-    scope.project_id = project_id.clone();
-    if reuse_worktree {
-        scope.worktree_path = old_worktree;
-        scope.worktree_branch = old_branch;
-    } else {
-        scope.worktree_path = None;
-        scope.worktree_branch = None;
-        if let (Some(project), Some(worktree)) = (project, desired_worktree.clone()) {
-            let branch = format!("fovea/{conversation_id}");
-            let project_path = PathBuf::from(&project.path);
-            let create_path = worktree.clone();
-            let create_branch = branch.clone();
-            if let Err(error) = spawn_blocking(move || {
-                workspace::create_worktree(&project_path, &create_path, &create_branch)
-            })
-            .await?
-            {
-                if removed {
-                    // The old worktree was already removed; clear its stale
-                    // fields rather than leave the binding pointing at nothing.
-                    if let Some(old_project) = old_project {
-                        let home_for_clear = home.clone();
-                        let conversation_for_clear = conversation_id.clone();
-                        let _ = database(db, move |state| {
-                            let mut cleared = state
-                                .store
-                                .get_scope(&home_for_clear, &conversation_for_clear)?
-                                .unwrap_or_else(|| ConversationScope {
-                                    line_id: conversation_for_clear.clone(),
-                                    ..ConversationScope::default()
-                                });
-                            cleared.project_id = Some(old_project);
-                            cleared.worktree_path = None;
-                            cleared.worktree_branch = None;
-                            state.store.set_scope(&home_for_clear, &cleared)?;
-                            Ok(())
-                        })
-                        .await;
-                    }
-                }
-                return Err(error);
-            }
-            scope.worktree_path = Some(worktree.to_string_lossy().into_owned());
-            scope.worktree_branch = Some(branch);
-        }
-    }
-
-    let saved = {
-        let (home, scope) = (home.clone(), scope.clone());
-        database(db, move |state| Ok(state.store.set_scope(&home, &scope)?)).await
-    };
-    match saved {
-        Ok(scope) => Ok(scope_json(&scope)),
-        Err(error) => {
-            if !reuse_worktree
-                && let (Some(path), Some(branch), Some(project)) = (
-                    desired_worktree.clone(),
-                    scope.worktree_branch.clone(),
-                    project_id,
-                )
-                && let Ok(project_path) = database(db, move |state| {
-                    Ok(state.store.get_project(&home, &project)?.path)
-                })
-                .await
-            {
-                let _ = spawn_blocking(move || {
-                    workspace::remove_worktree(&PathBuf::from(project_path), &path, &branch)
-                })
-                .await;
-            }
-            Err(error)
-        }
-    }
-}
-
-async fn remove_worktree(db: &Db, sessions: &Sessions, params: Value) -> Result<Value> {
-    reject_unknown(&params, &["homeId", "conversationId"])?;
-    let home = required_string(&params, "homeId")?.to_owned();
-    let conversation = required_string(&params, "conversationId")?.to_owned();
-    let existing = {
-        let (home, conversation) = (home.clone(), conversation.clone());
+    let _guard = sessions.binding_guard(&home, &conversation).await;
+    let (existing, project, data_root) = {
+        let (home, conversation, project_id) =
+            (home.clone(), conversation.clone(), project_id.clone());
         database(db, move |state| {
             state.store.get_line(&home, &conversation)?;
             let scope = state
                 .store
                 .get_scope(&home, &conversation)?
-                .unwrap_or_else(|| ConversationScope {
-                    line_id: conversation.clone(),
-                    ..ConversationScope::default()
-                });
-            Ok(scope)
+                .unwrap_or_default();
+            ensure!(
+                u64::from(scope.workspace_generation) == generation,
+                ScopeChanged("reload before switching projects")
+            );
+            let project = project_id
+                .map(|id| state.store.get_project(&home, &id))
+                .transpose()?;
+            Ok((scope, project, state.store.data_root().to_path_buf()))
         })
         .await?
     };
-    if let (Some(path), Some(branch), Some(project_id)) = (
-        existing.worktree_path.clone(),
-        existing.worktree_branch.clone(),
-        existing.project_id.clone(),
-    ) {
-        sessions.close_conversation(&home, &conversation);
-        let project_path = {
-            let (home, project_id) = (home.clone(), project_id.clone());
-            database(db, move |state| {
-                Ok(state.store.get_project(&home, &project_id)?.path)
-            })
-            .await?
-        };
-        spawn_blocking(move || {
-            workspace::remove_worktree(&PathBuf::from(project_path), &PathBuf::from(path), &branch)
-        })
-        .await??;
+    if existing.project_id == project_id
+        && existing.worktree_path.is_some() == isolate
+        && !existing.line_id.is_empty()
+    {
+        return Ok(scope_json(&existing));
     }
-    let mut scope = existing;
-    scope.worktree_path = None;
-    scope.worktree_branch = None;
+    ensure!(
+        sessions.active_runs(&home, Some(&conversation)).is_empty(),
+        "cannot rebind while a run is active"
+    );
+    let worktree = if isolate {
+        let repo = PathBuf::from(project.context("missing worktree project")?.path);
+        let mut path = workspace::worktree_path(&data_root, &home, &conversation);
+        let mut branch = format!("fovea/{conversation}");
+        if generation != 0 || path.try_exists()? {
+            let suffix = uuid::Uuid::new_v4().simple().to_string();
+            path.set_file_name(format!("{conversation}-{suffix}"));
+            branch.push_str(&format!("-{suffix}"));
+        }
+        Some(
+            spawn_blocking(move || {
+                workspace::create_worktree(&repo, &path, &branch)?;
+                Ok::<_, anyhow::Error>((path.to_string_lossy().into_owned(), branch))
+            })
+            .await??,
+        )
+    } else {
+        None
+    };
     let saved = {
-        let (home, scope) = (home.clone(), scope.clone());
-        database(db, move |state| Ok(state.store.set_scope(&home, &scope)?)).await
-    }?;
+        let (home, conversation) = (home.clone(), conversation.clone());
+        database(db, move |state| {
+            // Re-read after Git I/O so concurrent Agent/model changes are preserved.
+            let mut scope = state
+                .store
+                .get_scope(&home, &conversation)?
+                .unwrap_or_else(|| ConversationScope {
+                    line_id: conversation,
+                    ..ConversationScope::default()
+                });
+            ensure!(
+                u64::from(scope.workspace_generation) == generation,
+                ScopeChanged("concurrent project update")
+            );
+            scope.project_id = project_id;
+            (scope.worktree_path, scope.worktree_branch) = worktree.unzip();
+            Ok(state.store.set_scope(&home, &scope)?)
+        })
+        .await?
+    };
+    sessions.close_conversation(&home, &conversation);
     Ok(scope_json(&saved))
 }
 
@@ -377,8 +323,44 @@ fn merge_tool_snapshot(tools: &mut Vec<Value>, frame: &Value) {
     }
 }
 
+/// Appends throttled streaming progress to the run's incremental chunk buffer.
+async fn persist_progress(
+    db: &Db,
+    home_id: &str,
+    id: &str,
+    text_chunk: &str,
+    tools: Option<&[Value]>,
+    plan: Option<&Option<Vec<Value>>>,
+) -> Result<()> {
+    let tools_json = tools.map(serde_json::to_string).transpose()?;
+    let plan_json = plan.map(serde_json::to_string).transpose()?;
+    let (home, id, text_chunk) = (home_id.to_owned(), id.to_owned(), text_chunk.to_owned());
+    database(db, move |state| {
+        state.store.append_run_output(
+            &home,
+            &id,
+            &text_chunk,
+            tools_json.as_deref(),
+            plan_json.as_deref(),
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// Folds buffered chunks into the run snapshot as a periodic checkpoint.
+async fn checkpoint_progress(db: &Db, home_id: &str, id: &str) -> Result<()> {
+    let (home, id) = (home_id.to_owned(), id.to_owned());
+    database(db, move |state| {
+        state.store.checkpoint_run(&home, &id)?;
+        Ok(())
+    })
+    .await
+}
+
+/// Persists the terminal run state and its assistant message atomically.
 #[allow(clippy::too_many_arguments)]
-async fn persist_run(
+async fn settle_run(
     db: &Db,
     home_id: &str,
     id: &str,
@@ -387,20 +369,19 @@ async fn persist_run(
     text: &str,
     tools: &[Value],
     plan: Option<&[Value]>,
-    assistant_message_id: Option<&str>,
-) {
-    let tools_json = serde_json::to_string(tools).unwrap_or_else(|_| "[]".to_owned());
-    let plan_json =
-        plan.map(|plan| serde_json::to_string(plan).unwrap_or_else(|_| "[]".to_owned()));
+    assistant_content: Option<&str>,
+) -> Result<()> {
+    let tools_json = serde_json::to_string(tools)?;
+    let plan_json = plan.map(serde_json::to_string).transpose()?;
     let (home, id, error, text, assistant) = (
         home_id.to_owned(),
         id.to_owned(),
         error.map(str::to_owned),
         text.to_owned(),
-        assistant_message_id.map(str::to_owned),
+        assistant_content.map(str::to_owned),
     );
-    let result = database(db, move |state| {
-        state.store.update_run(
+    database(db, move |state| {
+        state.store.finish_run(
             &home,
             &id,
             status,
@@ -412,10 +393,7 @@ async fn persist_run(
         )?;
         Ok(())
     })
-    .await;
-    if let Err(error) = result {
-        eprintln!("Failed to persist run state: {error:#}");
-    }
+    .await
 }
 
 fn summarize_version(stdout: &str, stderr: &str) -> String {
@@ -434,6 +412,38 @@ fn summarize_version(stdout: &str, stderr: &str) -> String {
         summary.push('…');
     }
     summary
+}
+
+async fn agent_integrations(db: &Db, params: Value) -> Result<Value> {
+    reject_unknown(&params, &["homeId", "agentId"])?;
+    let home = required_string(&params, "homeId")?.to_owned();
+    let agent_id = required_string(&params, "agentId")?.to_owned();
+    let result_id = agent_id.clone();
+    let (profile, root) = database(db, move |state| {
+        let profile = state.store.get_agent(&home, &agent_id)?;
+        let root = match &profile.project_id {
+            Some(project_id) => Some(PathBuf::from(
+                state.store.get_project(&home, project_id)?.path,
+            )),
+            None => None,
+        };
+        Ok((profile, root))
+    })
+    .await?;
+    let (adapter, servers, skills) =
+        crate::agent_integrations::integrations_for_agent(&profile, root.as_deref())?;
+    let mut mcp_servers: Vec<&str> = servers
+        .iter()
+        .filter_map(|server| server.get("name").and_then(Value::as_str))
+        .collect();
+    mcp_servers.sort_unstable();
+    let skills: Vec<&str> = skills.iter().map(|(name, _, _)| name.as_str()).collect();
+    Ok(json!({
+        "agentId": result_id,
+        "adapter": adapter,
+        "mcpServers": mcp_servers,
+        "skills": skills,
+    }))
 }
 
 async fn probe_agent(db: &Db, params: Value) -> Result<Value> {
@@ -499,12 +509,47 @@ pub(crate) async fn dispatch(
     reply: &mpsc::Sender<Value>,
 ) -> Result<()> {
     match request {
-        Request::Rpc { id, method, params } => {
+        Request::Rpc {
+            id,
+            method,
+            mut params,
+        } => {
             // terminal.start/attach subscribe only after their result frame is
             // queued, so buffered output never precedes the RPC result.
             let mut terminal_attach: Option<(String, String, String, u64, u64)> = None;
             let value = if method == "terminal.start" {
-                let (home, agent, root) = resolve_workspace_target(db, &params).await?;
+                let _binding = if let Some(id) = optional_string(&params, "conversationId")? {
+                    ensure!(
+                        expected_generation(&params)?.is_some(),
+                        ScopeChanged("terminal.start requires workspaceGeneration")
+                    );
+                    Some(
+                        sessions
+                            .binding_guard(required_string(&params, "homeId")?, &id)
+                            .await,
+                    )
+                } else {
+                    None
+                };
+                let (home, agent, root) = resolve_workspace_target(db, &mut params, false).await?;
+                let interactive = params
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("interactive"));
+                let program = match interactive {
+                    None | Some(Value::Bool(false)) => None,
+                    Some(Value::Bool(true)) => {
+                        let (home, agent) = (home.clone(), agent.clone());
+                        let adapter = database(db, move |state| {
+                            Ok(state.store.get_agent(&home, &agent)?.executable)
+                        })
+                        .await?;
+                        Some(
+                            fovead::adapters::interactive_program(&adapter)
+                                .context("interactive CLI unavailable on daemon host")?,
+                        )
+                    }
+                    Some(_) => bail!("interactive must be a boolean"),
+                };
                 let registry = terminals.clone();
                 let (home_for_start, agent_for_start) = (home.clone(), agent.clone());
                 let (value, generation) = spawn_blocking(move || {
@@ -513,6 +558,7 @@ pub(crate) async fn dispatch(
                         &home_for_start,
                         &agent_for_start,
                         &root,
+                        program.as_deref(),
                         params,
                     )
                 })
@@ -543,6 +589,8 @@ pub(crate) async fn dispatch(
                 spawn_blocking(move || registry.call(&home, &agent, &method_name, params)).await??
             } else if method == "agents.probe" {
                 probe_agent(db, params).await?
+            } else if method == "agents.integrations" {
+                agent_integrations(db, params).await?
             } else if method == "conversations.resetSession" {
                 reject_unknown(&params, &["homeId", "conversationId", "agentId"])?;
                 let home = required_string(&params, "homeId")?.to_owned();
@@ -570,8 +618,6 @@ pub(crate) async fn dispatch(
                 bind_project(db, sessions, params).await?
             } else if method == "conversations.bindAgent" {
                 bind_agent(db, params).await?
-            } else if method == "worktrees.remove" {
-                remove_worktree(db, sessions, params).await?
             } else if method == "runs.active" {
                 let home = required_string(&params, "homeId")?;
                 let conversation = optional_string(&params, "conversationId")?;
@@ -593,13 +639,98 @@ pub(crate) async fn dispatch(
                     })
                     .collect();
                 Value::Array(active)
+            } else if method.starts_with("queue.") {
+                crate::queued_prompts::rpc(db, sessions, &method, params).await?
             } else if method.starts_with("workspace.") || method.starts_with("git.") {
-                let (home, _agent, root) = resolve_workspace_target(db, &params).await?;
-                if method == "git.switch" && !sessions.active_runs(&home, None).is_empty() {
-                    bail!("cannot switch branches while an agent run is active");
+                let mutation = !matches!(
+                    method.as_str(),
+                    "workspace.files"
+                        | "workspace.index"
+                        | "workspace.stamp"
+                        | "workspace.read"
+                        | "workspace.search"
+                        | "workspace.diagnostics"
+                        | "git.status"
+                        | "git.diff"
+                        | "git.log"
+                        | "git.show"
+                        | "git.branches"
+                        | "git.worktrees"
+                        | "git.pr.status"
+                        | "git.diff_ref"
+                        | "git.snapshot"
+                );
+                let _guard =
+                    if mutation && let Some(id) = optional_string(&params, "conversationId")? {
+                        Some(
+                            sessions
+                                .binding_guard(required_string(&params, "homeId")?, &id)
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
+                let (home, _agent, root) =
+                    resolve_workspace_target(db, &mut params, mutation).await?;
+                if matches!(
+                    method.as_str(),
+                    "git.switch" | "git.branch.rename" | "git.branch.delete" | "git.hunk"
+                ) && !sessions.active_runs(&home, None).is_empty()
+                {
+                    if method == "git.switch" {
+                        bail!("cannot switch branches while an agent run is active");
+                    }
+                    if method == "git.hunk" {
+                        bail!("cannot modify hunks while an agent run is active");
+                    }
+                    bail!("cannot modify branches while an agent run is active");
                 }
+                let scope_conversation = optional_string(&params, "conversationId")?;
+                let scope_rename = if method == "git.branch.rename" {
+                    Some((
+                        optional_string(&params, "from")?.map(|value| value.trim().to_owned()),
+                        optional_string(&params, "name")?.map(|value| value.trim().to_owned()),
+                    ))
+                } else {
+                    None
+                };
                 let method_name = method.clone();
-                spawn_blocking(move || workspace::call(&root, &method_name, params)).await??
+                let mut value =
+                    spawn_blocking(move || workspace::call(&root, &method_name, params)).await??;
+                if let (Some(conversation), Some((from, name))) = (scope_conversation, scope_rename)
+                    && let Some(name) = name
+                {
+                    let home_for_scope = home.clone();
+                    let updated = database(db, move |state| {
+                        let Some(mut scope) =
+                            state.store.get_scope(&home_for_scope, &conversation)?
+                        else {
+                            return Ok(None);
+                        };
+                        if scope.worktree_path.is_none() {
+                            return Ok(None);
+                        }
+                        let applies = match from.as_deref() {
+                            Some(old) => scope.worktree_branch.as_deref() == Some(old),
+                            None => true,
+                        };
+                        if !applies {
+                            return Ok(None);
+                        }
+                        scope.worktree_branch = Some(name);
+                        Ok(Some(state.store.set_scope(&home_for_scope, &scope)?))
+                    })
+                    .await?;
+                    if let Some(scope) = updated
+                        && let Value::Object(ref mut map) = value
+                    {
+                        map.insert(
+                            "workspaceGeneration".into(),
+                            json!(scope.workspace_generation),
+                        );
+                    }
+                }
+                value
             } else {
                 database(db, move |state| {
                     // Worker result, condition and approval methods are never client RPCs.
@@ -670,6 +801,7 @@ pub(crate) async fn dispatch(
             model,
             config,
             mode,
+            workspace_generation,
         } => {
             ensure!(!text.trim().is_empty(), "empty prompt");
             ensure!(config.len() <= 16, "too many config values");
@@ -692,6 +824,7 @@ pub(crate) async fn dispatch(
                     value: item.value,
                 })
                 .collect();
+            let _binding = sessions.binding_guard(&home_id, &conversation_id).await;
             let prepared = {
                 let (home, conversation, agent_id, text) = (
                     home_id.clone(),
@@ -704,6 +837,13 @@ pub(crate) async fn dispatch(
                     let line = store.get_line(&home, &conversation)?;
                     let profile = store.get_agent(&home, &agent_id)?;
                     let scope = store.get_scope(&home, &conversation)?;
+                    let generation = scope
+                        .as_ref()
+                        .map_or(0, |s| u64::from(s.workspace_generation));
+                    ensure!(
+                        workspace_generation.unwrap_or(0) == generation,
+                        ScopeChanged("reload before prompting")
+                    );
                     let root = target::conversation_root(store, &home, &conversation, &profile)?;
                     let permission_mode = match permission_mode {
                         Some(mode) => mode,
@@ -718,7 +858,12 @@ pub(crate) async fn dispatch(
                     let model = model
                         .or_else(|| scope.as_ref().and_then(|scope| scope.model.clone()))
                         .or_else(|| profile.model.clone());
-                    let agent_text = agent_prompt_text(store, &home, &line, &text)?;
+                    let skills = if store.list_messages(&home, &line.id)?.is_empty() {
+                        crate::agent_integrations::skills_for_agent(&profile, &root)?
+                    } else {
+                        Vec::new()
+                    };
+                    let agent_text = agent_prompt_text(store, &home, &line, &text, &skills)?;
                     let cwd = root.to_string_lossy().into_owned();
                     let session_id = store.agent_session(&home, &conversation, &agent_id, &cwd)?;
                     let runtime = target::runtime_agent(&profile, root)?;
@@ -727,7 +872,32 @@ pub(crate) async fn dispatch(
                 .await?
             };
             let (runtime, agent_text, permission_mode, model, session_id) = prepared;
-            let mut events = sessions
+            let created = {
+                let (home, conversation, agent_id, text, id_for_run) = (
+                    home_id.clone(),
+                    conversation_id.clone(),
+                    agent_id.clone(),
+                    text.clone(),
+                    id.clone(),
+                );
+                let model_for_store = model.clone();
+                let mode = permission_mode.as_str().to_owned();
+                database(db, move |state| {
+                    state.store.begin_run(
+                        &home,
+                        &id_for_run,
+                        &conversation,
+                        &agent_id,
+                        model_for_store.as_deref(),
+                        &mode,
+                        &text,
+                    )?;
+                    Ok(())
+                })
+                .await
+            };
+            created?;
+            let mut events = match sessions
                 .prompt_with_session(
                     home_id.clone(),
                     conversation_id.clone(),
@@ -741,213 +911,256 @@ pub(crate) async fn dispatch(
                     configs,
                     mode,
                 )
-                .await?;
-            let (h, c, a, t, id_for_run) = (
-                home_id.clone(),
-                conversation_id.clone(),
-                agent_id.clone(),
-                text,
-                id.clone(),
-            );
-            let model_for_store = model.clone();
-            let created = database(db, move |state| {
-                let message = state.store.add_message(&h, &c, MessageRole::User, &t)?;
-                state.store.create_run(
-                    &h,
-                    &id_for_run,
-                    &c,
-                    &message.id,
-                    &a,
-                    model_for_store.as_deref(),
-                    permission_mode.as_str(),
-                )?;
-                Ok(())
-            })
-            .await;
-            if let Err(error) = created {
-                let _ = sessions.cancel(&id).await;
-                return Err(error);
-            }
+                .await
+            {
+                Ok(events) => events,
+                Err(error) => {
+                    // The agent never started, so compensate the persisted intent
+                    // instead of leaving a phantom user message and pending run.
+                    let discard = {
+                        let (home, run) = (home_id.clone(), id.clone());
+                        database(db, move |state| Ok(state.store.discard_run(&home, &run)?)).await
+                    };
+                    if let Err(discard_error) = discard {
+                        eprintln!("Failed to discard rejected run: {discard_error:#}");
+                        let failure = format!("failed to start agent: {error:#}");
+                        if let Err(persist_error) = settle_run(
+                            db,
+                            &home_id,
+                            &id,
+                            RunStatus::Failed,
+                            Some(&failure),
+                            "",
+                            &[],
+                            None,
+                            None,
+                        )
+                        .await
+                        {
+                            eprintln!("Failed to persist run start failure: {persist_error:#}");
+                        }
+                    }
+                    return Err(error);
+                }
+            };
             let (db, reply, sessions) = (db.clone(), reply.clone(), sessions.clone());
             let (home_id, id) = (home_id.clone(), id.clone());
             tokio::spawn(async move {
                 let mut output = String::new();
+                let mut pending_text = String::new();
                 let mut tools: Vec<Value> = Vec::new();
                 let mut plan: Option<Vec<Value>> = None;
+                let mut tools_dirty = false;
+                let mut plan_dirty = false;
                 let mut seq = 0;
                 let mut forwarding = true;
                 let mut last_flush = Instant::now();
+                let mut last_checkpoint = Instant::now();
                 loop {
-                    let Some(event) = events.recv().await else {
-                        // A bounded subscription can close under load. Never persist a partial reply as complete.
-                        match sessions.resume(&id, seq).await {
-                            Ok(next) => {
-                                events = next;
-                                continue;
+                    let event = match tokio::time::timeout(RUN_FLUSH_INTERVAL, events.recv()).await
+                    {
+                        Ok(Some(event)) => Some(event),
+                        Ok(None) => {
+                            // A bounded subscription can close under load. Never persist a partial reply as complete.
+                            match sessions.resume(&id, seq).await {
+                                Ok(next) => {
+                                    events = next;
+                                    continue;
+                                }
+                                Err(e) => {
+                                    eprintln!("Failed to recover response: {e:#}");
+                                    if let Err(persist_error) = settle_run(
+                                        &db,
+                                        &home_id,
+                                        &id,
+                                        RunStatus::Failed,
+                                        Some("response stream interrupted"),
+                                        &output,
+                                        &tools,
+                                        plan.as_deref(),
+                                        None,
+                                    )
+                                    .await
+                                    {
+                                        eprintln!(
+                                            "Failed to persist interrupted run: {persist_error:#}"
+                                        );
+                                    }
+                                    if forwarding {
+                                        let _ = reply
+                                            .send(error(&id, "response stream interrupted"))
+                                            .await;
+                                    }
+                                    return;
+                                }
                             }
-                            Err(e) => {
-                                eprintln!("Failed to recover response: {e:#}");
-                                persist_run(
-                                    &db,
-                                    &home_id,
-                                    &id,
-                                    RunStatus::Failed,
-                                    Some("response stream interrupted"),
-                                    &output,
-                                    &tools,
-                                    plan.as_deref(),
-                                    None,
-                                )
-                                .await;
+                        }
+                        Err(_) => None,
+                    };
+                    if let Some(event) = event {
+                        let Some(event_seq) = events::seq(&event) else {
+                            eprintln!("Session emitted an event without a sequence number");
+                            if let Err(persist_error) = settle_run(
+                                &db,
+                                &home_id,
+                                &id,
+                                RunStatus::Failed,
+                                Some("response stream interrupted"),
+                                &output,
+                                &tools,
+                                plan.as_deref(),
+                                None,
+                            )
+                            .await
+                            {
+                                eprintln!("Failed to persist interrupted run: {persist_error:#}");
+                            }
+                            if forwarding {
+                                let _ = reply.send(error(&id, "response stream interrupted")).await;
+                            }
+                            return;
+                        };
+                        seq = event_seq;
+                        let terminal = events::is_terminal_frame(&event);
+                        let frame_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+                        let mut final_state: Option<(RunStatus, Option<String>, bool)> = None;
+                        match frame_type {
+                            "delta" => {
+                                if let Some(chunk) = events::delta_text(&event) {
+                                    output.push_str(chunk);
+                                    pending_text.push_str(chunk);
+                                }
+                            }
+                            "tool" => {
+                                merge_tool_snapshot(&mut tools, &event);
+                                tools_dirty = true;
+                            }
+                            "plan" => {
+                                plan = event.get("entries").and_then(Value::as_array).cloned();
+                                plan_dirty = true;
+                            }
+                            "done" => {
+                                final_state = Some((RunStatus::Completed, None, true));
+                            }
+                            "error" => {
+                                let message = event
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("run failed")
+                                    .to_owned();
+                                let status = if message == "cancelled" {
+                                    RunStatus::Cancelled
+                                } else {
+                                    RunStatus::Failed
+                                };
+                                final_state = Some((status, Some(message), false));
+                            }
+                            _ => {}
+                        }
+                        if let Some((status, failure, with_assistant)) = &final_state {
+                            let assistant = with_assistant
+                                .then_some(output.as_str())
+                                .filter(|text| !text.is_empty());
+                            if let Err(persist_error) = settle_run(
+                                &db,
+                                &home_id,
+                                &id,
+                                *status,
+                                failure.as_deref(),
+                                &output,
+                                &tools,
+                                plan.as_deref(),
+                                assistant,
+                            )
+                            .await
+                            {
+                                eprintln!("Failed to persist final run state: {persist_error:#}");
+                                if *status == RunStatus::Completed {
+                                    // Never report success when the terminal state was not stored.
+                                    if let Err(recovery_error) = settle_run(
+                                        &db,
+                                        &home_id,
+                                        &id,
+                                        RunStatus::Failed,
+                                        Some("failed to persist response"),
+                                        &output,
+                                        &tools,
+                                        plan.as_deref(),
+                                        None,
+                                    )
+                                    .await
+                                    {
+                                        eprintln!(
+                                            "Failed to persist failed run state: {recovery_error:#}"
+                                        );
+                                    }
+                                }
                                 if forwarding {
-                                    let _ =
-                                        reply.send(error(&id, "response stream interrupted")).await;
+                                    let message = if *status == RunStatus::Completed {
+                                        "failed to persist response"
+                                    } else {
+                                        "failed to persist run state"
+                                    };
+                                    let _ = reply.send(error(&id, message)).await;
                                 }
                                 return;
                             }
                         }
-                    };
-                    let Some(event_seq) = events::seq(&event) else {
-                        eprintln!("Session emitted an event without a sequence number");
-                        persist_run(
-                            &db,
-                            &home_id,
-                            &id,
-                            RunStatus::Failed,
-                            Some("response stream interrupted"),
-                            &output,
-                            &tools,
-                            plan.as_deref(),
-                            None,
-                        )
-                        .await;
                         if forwarding {
-                            let _ = reply.send(error(&id, "response stream interrupted")).await;
-                        }
-                        return;
-                    };
-                    seq = event_seq;
-                    let terminal = events::is_terminal_frame(&event);
-                    let frame_type = event.get("type").and_then(Value::as_str).unwrap_or("");
-                    let mut flush = false;
-                    let mut final_state: Option<(RunStatus, Option<String>, Option<String>)> = None;
-                    match frame_type {
-                        "delta" => {
-                            if let Some(chunk) = events::delta_text(&event) {
-                                output.push_str(chunk);
-                            }
-                            flush = last_flush.elapsed() >= RUN_FLUSH_INTERVAL;
-                        }
-                        "tool" => {
-                            merge_tool_snapshot(&mut tools, &event);
-                            flush = true;
-                        }
-                        "plan" => {
-                            plan = event.get("entries").and_then(Value::as_array).cloned();
-                            flush = true;
-                        }
-                        "done" => {
-                            let mut assistant_id = None;
-                            if !output.is_empty() {
-                                let text = output.clone();
-                                let (h, c) = (home_id.clone(), conversation_id.clone());
-                                match database(&db, move |state| {
-                                    Ok(state
-                                        .store
-                                        .add_message(&h, &c, MessageRole::Assistant, &text)?
-                                        .id)
-                                })
-                                .await
-                                {
-                                    Ok(id) => assistant_id = Some(id),
-                                    Err(e) => {
-                                        eprintln!("Failed to persist assistant reply: {e:#}");
-                                        persist_run(
-                                            &db,
-                                            &home_id,
-                                            &id,
-                                            RunStatus::Failed,
-                                            Some("failed to persist response"),
-                                            &output,
-                                            &tools,
-                                            plan.as_deref(),
-                                            None,
-                                        )
-                                        .await;
-                                        if forwarding {
-                                            let _ = reply
-                                                .send(error(&id, "failed to persist response"))
-                                                .await;
-                                        }
-                                        return;
-                                    }
+                            match reply.try_send(event) {
+                                Ok(()) => {}
+                                Err(mpsc::error::TrySendError::Closed(_)) => forwarding = false,
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    forwarding = false;
+                                    let (tx, run) = (reply.clone(), id.clone());
+                                    tokio::spawn(async move {
+                                        let _ = tx
+                                            .send(error_with_code(
+                                                &run,
+                                                error_codes::SUBSCRIBER_LAGGED,
+                                                "subscriber fell behind; resume from last sequence",
+                                            ))
+                                            .await;
+                                    });
                                 }
                             }
-                            final_state = Some((RunStatus::Completed, None, assistant_id));
                         }
-                        "error" => {
-                            let message = event
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("run failed")
-                                .to_owned();
-                            let status = if message == "cancelled" {
-                                RunStatus::Cancelled
-                            } else {
-                                RunStatus::Failed
-                            };
-                            final_state = Some((status, Some(message), None));
+                        if terminal {
+                            return;
                         }
-                        _ => {}
                     }
-                    if let Some((status, failure, assistant_id)) = &final_state {
-                        persist_run(
+                    if (!pending_text.is_empty() || tools_dirty || plan_dirty)
+                        && last_flush.elapsed() >= RUN_FLUSH_INTERVAL
+                    {
+                        let tools_snapshot = tools_dirty.then_some(tools.as_slice());
+                        let plan_snapshot = plan_dirty.then_some(&plan);
+                        match persist_progress(
                             &db,
                             &home_id,
                             &id,
-                            *status,
-                            failure.as_deref(),
-                            &output,
-                            &tools,
-                            plan.as_deref(),
-                            assistant_id.as_deref(),
+                            &pending_text,
+                            tools_snapshot,
+                            plan_snapshot,
                         )
-                        .await;
-                    } else if flush {
-                        persist_run(
-                            &db,
-                            &home_id,
-                            &id,
-                            RunStatus::Running,
-                            None,
-                            &output,
-                            &tools,
-                            plan.as_deref(),
-                            None,
-                        )
-                        .await;
-                        last_flush = Instant::now();
-                    }
-                    if forwarding {
-                        match reply.try_send(event) {
-                            Ok(()) => {}
-                            Err(mpsc::error::TrySendError::Closed(_)) => forwarding = false,
-                            Err(mpsc::error::TrySendError::Full(_)) => {
-                                forwarding = false;
-                                let (tx, run) = (reply.clone(), id.clone());
-                                tokio::spawn(async move {
-                                    let _ = tx
-                                        .send(error(
-                                            &run,
-                                            "subscriber fell behind; resume from last sequence",
-                                        ))
-                                        .await;
-                                });
+                        .await
+                        {
+                            Ok(()) => {
+                                pending_text.clear();
+                                tools_dirty = false;
+                                plan_dirty = false;
+                            }
+                            Err(persist_error) => {
+                                eprintln!("Failed to persist run progress: {persist_error:#}");
                             }
                         }
+                        last_flush = Instant::now();
                     }
-                    if terminal {
-                        return;
+                    if last_checkpoint.elapsed() >= RUN_CHECKPOINT_INTERVAL {
+                        if let Err(checkpoint_error) = checkpoint_progress(&db, &home_id, &id).await
+                        {
+                            eprintln!("Failed to checkpoint run progress: {checkpoint_error:#}");
+                        }
+                        last_checkpoint = Instant::now();
                     }
                 }
             });

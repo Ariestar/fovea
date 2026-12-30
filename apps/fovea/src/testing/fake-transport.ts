@@ -52,6 +52,7 @@ interface FixtureProject {
 interface FixtureScope {
   lineId: string;
   projectId: string | null;
+  workspaceGeneration: number;
   worktreePath: string | null;
   worktreeBranch: string | null;
   agentId: string | null;
@@ -182,6 +183,8 @@ function cloneMerge(item: FixtureMerge): FixtureMerge {
  */
 export class FakeTransport implements TransportLike {
   extraDetected: Array<{ id: string; name: string; executable: string; args: string[] }> = [];
+  /** Prompt requests actually started by the fake daemon (including daemon-owned queue starts). */
+  readonly startedPrompts: PromptRequest[] = [];
 
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   private readonly homes: FixtureHome[];
@@ -189,6 +192,11 @@ export class FakeTransport implements TransportLike {
   private readonly lines: FixtureLine[];
   private readonly messages = new Map<string, FixtureMessage[]>();
   private readonly active = new Map<string, ActivePrompt>();
+  private readonly runConversations = new Map<string, string>();
+  private readonly queued = new Map<string, {
+    homeId: string; conversationId: string; text: string; request: PromptRequest;
+    paused: boolean; reason: string | null; running: boolean;
+  }>();
   private readonly instructions = new Map<string, FixtureInstruction[]>();
   private readonly mergesByHome = new Map<string, FixtureMerge[]>();
   private readonly terminals = new Map<string, { homeId: string; agentId: string }>();
@@ -464,9 +472,37 @@ export class FakeTransport implements TransportLike {
 
   private route(method: string, params: Record<string, unknown>): unknown {
     const homeId = typeof params.homeId === "string" ? params.homeId : "";
+    if ((method.startsWith("workspace.") || method.startsWith("git.") || method === "terminal.start") && params.conversationId) {
+      const { workspaceGeneration, expectedProjectId, ...fields } = params;
+      const scope = this.scopeOf(String(params.conversationId));
+      const agent = this.agents.find((item) => item.id === params.agentId);
+      if (workspaceGeneration !== scope.workspaceGeneration || expectedProjectId !== (scope.projectId ?? agent?.projectId ?? null)) {
+        throw new Error("SCOPE_CHANGED");
+      }
+      params = fields;
+    }
     switch (method) {
       case "homes.list":
         return this.homes.map((home) => ({ ...home }));
+      case "homes.export": {
+        this.requireHome(homeId);
+        return {
+          path: typeof params.path === "string" && params.path ? params.path : "/data/exports/home.fovea.json",
+          lines: 2,
+          messages: 1,
+          merges: 0,
+          bytes: 1024,
+        };
+      }
+      case "homes.import": {
+        const path = typeof params.path === "string" ? params.path.trim() : "";
+        if (!path) throw new Error("import path must not be empty");
+        return {
+          home: { id: "home_imported", name: "Imported", isDefault: false },
+          defaultHomeId: "home_studio",
+          becameDefault: false,
+        };
+      }
       case "homes.create": {
         const name = String(params.name ?? "Home");
         const home = { id: this.id("home"), name, isDefault: false };
@@ -606,6 +642,15 @@ export class FakeTransport implements TransportLike {
           detail: missing ? "executable not found" : null,
         };
       }
+      case "agents.integrations": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "agentId"], "agents.integrations");
+        const agent = this.agents.find(
+          (item) => item.id === params.agentId && item.homeId === homeId,
+        );
+        if (!agent) throw new Error("agent not found");
+        return { agentId: agent.id, adapter: "claude-code", mcpServers: [], skills: [] };
+      }
       case "agents.delete": {
         this.requireHome(homeId);
         const index = this.agents.findIndex((agent) => agent.id === params.agentId && agent.homeId === homeId);
@@ -682,7 +727,7 @@ export class FakeTransport implements TransportLike {
         this.requireHome(homeId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "conversationId", "projectId", "isolate"],
+          ["homeId", "conversationId", "projectId", "isolate", "workspaceGeneration"],
           "conversations.bindProject",
         );
         const line = this.line(String(params.conversationId ?? ""));
@@ -693,8 +738,11 @@ export class FakeTransport implements TransportLike {
         const isolate = params.isolate === true;
         if (isolate && !project) throw new Error("isolate requires a project");
         const current = this.scopeOf(line.id);
+        if ((params.workspaceGeneration ?? 0) !== current.workspaceGeneration) throw new Error("SCOPE_CHANGED");
+        const changed = current.projectId !== projectId || Boolean(current.worktreePath) !== isolate;
         const next: FixtureScope = {
           ...current,
+          workspaceGeneration: current.workspaceGeneration + (changed ? 1 : 0),
           projectId,
           worktreePath: isolate ? `/workspace/worktrees/${line.id}` : null,
           worktreeBranch: isolate ? `fovea/${line.id}` : null,
@@ -732,13 +780,54 @@ export class FakeTransport implements TransportLike {
         this.scopes.set(line.id, next);
         return { ...next };
       }
-      case "worktrees.remove": {
+      case "queue.enqueue": {
         this.requireHome(homeId);
-        const line = this.line(String(params.conversationId ?? ""));
-        if (!line || this.homeOfLine(line.id) !== homeId) throw new Error("line not found");
-        const next = { ...this.scopeOf(line.id), worktreePath: null, worktreeBranch: null };
-        this.scopes.set(line.id, next);
-        return { ...next };
+        const id = String(params.id ?? "");
+        if (!id || this.queued.has(id) || this.active.has(id)) throw new Error("queued prompt already exists");
+        const conversationId = String(params.conversationId ?? "");
+        if (!this.line(conversationId)) throw new Error("line not found");
+        const request = { ...params, type: "prompt" } as unknown as PromptRequest;
+        this.queued.set(id, { homeId, conversationId, text: request.text, request, paused: false, reason: null, running: false });
+        this.startNextQueued(homeId, conversationId);
+        return { id };
+      }
+      case "queue.list": {
+        this.requireHome(homeId);
+        const conversationId = typeof params.conversationId === "string" ? params.conversationId : null;
+        const items = Array.from(this.queued.values())
+          .filter((row) => row.homeId === homeId && (!conversationId || row.conversationId === conversationId))
+          .map((row) => ({
+            id: row.request.id, homeId: row.homeId, conversationId: row.conversationId,
+            agentId: row.request.agentId, text: row.text, permissionMode: row.request.permissionMode ?? null,
+            model: row.request.model ?? null, config: row.request.config ?? [], mode: row.request.mode ?? null,
+            workspaceGeneration: row.request.workspaceGeneration ?? 0,
+            paused: row.paused, running: row.running, reason: row.reason,
+          }));
+        return { items };
+      }
+      case "queue.remove": {
+        this.requireHome(homeId);
+        const id = String(params.id ?? "");
+        const row = this.queued.get(id);
+        if (row?.running) this.handleCancel({ type: "cancel", id });
+        this.queued.delete(id);
+        return { removed: true };
+      }
+      case "queue.pause": {
+        this.requireHome(homeId);
+        const row = this.queued.get(String(params.id ?? ""));
+        if (row && !row.running) { row.paused = true; row.reason = String(params.reason ?? ""); }
+        return { paused: true };
+      }
+      case "queue.resume": {
+        this.requireHome(homeId);
+        const id = String(params.id ?? "");
+        const row = this.queued.get(id);
+        if (!row || !row.paused) throw new Error("queued prompt is not paused");
+        row.request = { ...params, type: "prompt" } as unknown as PromptRequest;
+        row.text = row.request.text; row.paused = false; row.reason = null;
+        this.startNextQueued(homeId, row.conversationId);
+        return { id };
       }
       case "runs.list": {
         this.requireHome(homeId);
@@ -748,7 +837,19 @@ export class FakeTransport implements TransportLike {
       case "runs.active": {
         this.requireHome(homeId);
         const conversationId = String(params.conversationId ?? "");
-        return JSON.parse(JSON.stringify(this.activeRuns.get(`${homeId}:${conversationId}`) ?? [])) as unknown[];
+        const seeded = this.activeRuns.get(`${homeId}:${conversationId}`) ?? [];
+        const live = [
+          ...Array.from(this.active.values())
+            .filter((prompt) => !prompt.cancelled && prompt.request.homeId === homeId && prompt.request.conversationId === conversationId)
+            .map((prompt) => prompt.request),
+          ...Array.from(this.queued.values())
+            .filter((row) => row.running && row.homeId === homeId && row.conversationId === conversationId)
+            .map((row) => row.request),
+        ].map((request) => ({
+          id: request.id, homeId, conversationId, agentId: request.agentId,
+          seq: 0, text: "", tools: [], plan: null, permissions: [],
+        }));
+        return JSON.parse(JSON.stringify([...seeded, ...live])) as unknown[];
       }
       case "conversations.create": {
         const title = String(params.title ?? "新分支");
@@ -953,6 +1054,46 @@ export class FakeTransport implements TransportLike {
         }
         return { instructions: list.map(cloneInstruction) };
       }
+      case "attention.deadline.list": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId"], "attention.deadline.list");
+        return [];
+      }
+      case "attention.lease.acquire": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "instructionId", "clientId", "ttlMs"], "attention.lease.acquire");
+        return { homeId, instructionId: String(params.instructionId ?? ""), clientId: String(params.clientId ?? ""), expiresAt: Date.now() + 60000 };
+      }
+      case "attention.lease.release": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "instructionId", "clientId"], "attention.lease.release");
+        return null;
+      }
+      case "attention.lease.list": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId"], "attention.lease.list");
+        return [];
+      }
+      case "attention.receipt.list": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId"], "attention.receipt.list");
+        return [];
+      }
+      case "attention.receipt.put": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "instructionId", "action", "version"],
+          "attention.receipt.put",
+        );
+        return [{
+          id: "receipt-1",
+          homeId,
+          instructionId: String(params.instructionId ?? ""),
+          action: String(params.action ?? ""),
+          version: Number(params.version ?? 0),
+        }];
+      }
       case "instructions.cancel": {
         this.requireHome(homeId);
         this.rejectUnknownFields(params, ["homeId", "instructionId", "reason"], "instructions.cancel");
@@ -1074,20 +1215,16 @@ export class FakeTransport implements TransportLike {
       }
       case "workspace.index": {
         this.requireHome(homeId);
-        this.rejectUnknownFields(
-          params,
-          ["homeId", "agentId", "conversationId", "projectId"],
-          "workspace.index",
-        );
+        this.rejectUnknownFields(params, ["homeId", "agentId", "conversationId", "projectId", "offset", "limit"], "workspace.index");
+        const entries = Array.from(this.workspaceFiles.keys()).sort().map((path) => ({
+          name: path.split("/").pop() ?? path, path, kind: "file",
+        }));
+        const offset = Number(params.offset ?? 0);
+        const limit = Number(params.limit ?? 500);
+        if (!Number.isInteger(offset) || !Number.isInteger(limit) || offset < 0 || limit < 1 || limit > 500) throw new Error("invalid index pagination");
         return {
-          files: Array.from(this.workspaceFiles.keys())
-            .sort()
-            .map((path) => ({
-              name: path.split("/").pop() ?? path,
-              path,
-              kind: "file",
-            })),
-          truncated: false,
+          files: entries.slice(offset, offset + limit), truncated: false,
+          nextOffset: offset + limit < entries.length ? offset + limit : null, total: entries.length,
         };
       }
       case "workspace.search": {
@@ -1340,6 +1477,38 @@ export class FakeTransport implements TransportLike {
         this.gitBranch = name;
         return { branch: name };
       }
+      case "git.branch.rename": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId", "from", "name"],
+          "git.branch.rename",
+        );
+        const from = typeof params.from === "string" && params.from.trim()
+          ? params.from.trim()
+          : this.gitBranch;
+        const name = String(params.name ?? "").trim();
+        if (!name || name.startsWith("-") || /\s/.test(name)) throw new Error("invalid branch name");
+        if (!this.gitBranches.includes(from)) throw new Error(`branch not found: ${from}`);
+        if (name !== from && this.gitBranches.includes(name)) throw new Error(`branch already exists: ${name}`);
+        this.gitBranches = this.gitBranches.map((item) => (item === from ? name : item));
+        if (this.gitBranch === from) this.gitBranch = name;
+        return { branch: name };
+      }
+      case "git.branch.delete": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId", "name", "force"],
+          "git.branch.delete",
+        );
+        const name = String(params.name ?? "").trim();
+        if (!name || name.startsWith("-") || /\s/.test(name)) throw new Error("invalid branch name");
+        if (name === this.gitBranch) throw new Error("cannot delete the checked-out branch");
+        if (!this.gitBranches.includes(name)) throw new Error(`branch not found: ${name}`);
+        this.gitBranches = this.gitBranches.filter((item) => item !== name);
+        return { deleted: name };
+      }
       case "git.branches": {
         this.requireHome(homeId);
         this.rejectUnknownFields(
@@ -1353,6 +1522,109 @@ export class FakeTransport implements TransportLike {
             current: name === this.gitBranch,
           })),
         };
+      }
+      case "git.snapshot": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId"],
+          "git.snapshot",
+        );
+        return { rev: "aaaaaaa" };
+      }
+      case "git.diff_ref": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId", "hash"],
+          "git.diff_ref",
+        );
+        const hash = typeof params.hash === "string" ? params.hash : "";
+        if (!hash) throw new Error("invalid commit hash");
+        return {
+          hash,
+          patch: "diff --git a/src/main.ts b/src/main.ts\n--- a/src/main.ts\n+++ b/src/main.ts\n@@ -1 +1 @@\n-export const focus = 'old';\n+export const focus = 'fovea';\n",
+          truncated: false,
+        };
+      }
+      case "git.pr.status": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId"],
+          "git.pr.status",
+        );
+        return {
+          available: true,
+          provider: "gitcafe",
+          repository: "demo/fovea",
+          branch: this.gitBranch,
+          number: 12,
+          title: "Attention workspace",
+          url: "https://git.cafe/demo/fovea/pull/12",
+          mergeState: "clean",
+          mergeable: true,
+          reviewDecision: "APPROVED",
+          reasons: [],
+          headOid: "aaaaaaa",
+          checks: {
+            pending: 1,
+            failing: 0,
+            successful: 2,
+            skipped: 0,
+            total: 3,
+            contexts: [
+              { name: "build", state: "successful", raw: "SUCCESS" },
+              { name: "test", state: "successful", raw: "SUCCESS" },
+              { name: "lint", state: "pending", raw: "PENDING" },
+            ],
+          },
+        };
+      }
+      case "git.worktrees": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId"],
+          "git.worktrees",
+        );
+        return {
+          worktrees: this.gitBranches.slice(0, 1).map((branch) => ({
+            path: "/repo",
+            head: "aaaaaaa",
+            branch,
+            detached: false,
+            main: true,
+            current: true,
+          })),
+        };
+      }
+      case "git.worktree.prune": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId"],
+          "git.worktree.prune",
+        );
+        return {
+          worktrees: this.gitBranches.slice(0, 1).map((branch) => ({
+            path: "/repo",
+            head: "aaaaaaa",
+            branch,
+            detached: false,
+            main: true,
+            current: true,
+          })),
+        };
+      }
+      case "git.hunk": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId", "path", "side", "start", "end", "action"],
+          "git.hunk",
+        );
+        return {};
       }
       case "git.switch": {
         this.requireHome(homeId);
@@ -1435,7 +1707,7 @@ export class FakeTransport implements TransportLike {
         this.requireHome(homeId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "terminalId", "cols", "rows", "conversationId", "projectId"],
+          ["homeId", "agentId", "terminalId", "cols", "rows", "conversationId", "projectId", "interactive"],
           "terminal.start",
         );
         const terminalId = params.terminalId;
@@ -1508,6 +1780,7 @@ export class FakeTransport implements TransportLike {
     return (
       this.scopes.get(lineId) ?? {
         lineId,
+        workspaceGeneration: 0,
         projectId: null,
         worktreePath: null,
         worktreeBranch: null,
@@ -1569,6 +1842,7 @@ export class FakeTransport implements TransportLike {
         return;
       }
     }
+    this.startedPrompts.push(request);
     const userMessage: FixtureMessage = {
       id: this.id("msg"),
       role: "user",
@@ -1577,6 +1851,7 @@ export class FakeTransport implements TransportLike {
     this.append(request.conversationId, userMessage);
     const prompt: ActivePrompt = { request, cancelled: false, timers: [] };
     this.active.set(request.id, prompt);
+    this.runConversations.set(request.id, request.conversationId);
     if (request.text.includes("思考")) {
       prompt.timers.push(
         setTimeout(() => {
@@ -1722,7 +1997,7 @@ export class FakeTransport implements TransportLike {
             text: reply,
           });
           this.active.delete(request.id);
-          this.emit({ type: "done", id: request.id });
+          this.finishPrompt(request.id);
         }, 70) as unknown as number,
       );
     }
@@ -1786,7 +2061,7 @@ export class FakeTransport implements TransportLike {
         });
         this.active.delete(runId);
         this.emit({ type: "delta", id: runId, text: reply });
-        this.emit({ type: "done", id: runId });
+        this.finishPrompt(runId);
       });
       return;
     }
@@ -1799,7 +2074,7 @@ export class FakeTransport implements TransportLike {
       });
       this.active.delete(runId);
       this.emit({ type: "delta", id: runId, text: reply });
-      this.emit({ type: "done", id: runId });
+      this.finishPrompt(runId);
     });
   }
 
@@ -1809,7 +2084,34 @@ export class FakeTransport implements TransportLike {
     prompt.cancelled = true;
     for (const timer of prompt.timers) clearTimeout(timer);
     this.active.delete(request.id);
+    this.queued.delete(request.id);
     this.emit({ type: "error", id: request.id, message: "cancelled" });
+    const conversationId = this.runConversations.get(request.id);
+    this.runConversations.delete(request.id);
+    if (conversationId) {
+      const homeId = this.homeOfLine(conversationId);
+      if (homeId) this.startNextQueued(homeId, conversationId);
+    }
+  }
+
+  private finishPrompt(id: string): void {
+    this.queued.delete(id);
+    this.emit({ type: "done", id });
+    const conversationId = this.runConversations.get(id);
+    this.runConversations.delete(id);
+    if (!conversationId) return;
+    const homeId = this.homeOfLine(conversationId);
+    if (homeId) this.startNextQueued(homeId, conversationId);
+  }
+
+  private startNextQueued(homeId: string, conversationId: string): void {
+    if (Array.from(this.active.values()).some((prompt) => prompt.request.homeId === homeId && prompt.request.conversationId === conversationId && !prompt.cancelled)) return;
+    const next = Array.from(this.queued.values()).find((row) => row.homeId === homeId && row.conversationId === conversationId && !row.paused && !row.running);
+    if (!next) return;
+    next.running = true;
+    setTimeout(() => {
+      if (this.queued.get(next.request.id) === next && !next.paused) this.handlePrompt(next.request);
+    }, 25) as unknown as number;
   }
 }
 

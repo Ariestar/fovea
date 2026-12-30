@@ -1,7 +1,7 @@
-import { createMotion, Scroll, signal, Text, View } from "nsh";
+import { effect, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Badge, Dot, Glyph, Press } from "../atoms";
-import { motionTokens, transitionStyle } from "../motion";
+import { Badge, Dot, IconButton, Press } from "../atoms";
+import { branchTransition, enterMotion, transitionStyle } from "../motion";
 import {
   acceptanceStateLabel,
   attentionReason,
@@ -11,11 +11,21 @@ import {
   statusTone,
   toneTextClass,
 } from "./format";
+import { waitingAge } from "./explain";
+import { explainInstruction } from "./explain";
+import type { EvidenceTone } from "./explain";
 import type { InstructionView } from "../../model";
 import type { FoveaStore } from "../../store";
 
 function SectionLabel(props: { text: string }) {
   return <Text class="text-(--size-caption) font-medium text-subtle">{props.text}</Text>;
+}
+
+function evidenceToneClass(tone: EvidenceTone): string {
+  if (tone === "danger") return "text-danger";
+  if (tone === "warn") return "text-warn";
+  if (tone === "ok") return "text-ink";
+  return "text-subtle";
 }
 
 /**
@@ -28,21 +38,27 @@ export function InstructionDetailDialog(props: {
   onClose: () => void;
 }) {
   const store = props.store;
-  const detailMotion = createMotion({
-    initial: { opacity: 0, translateX: -28, scale: 0.94 },
-    enter: {
-      duration: motionTokens.duration.emphasized,
-      easing: motionTokens.easing.enter,
-      keyframes: { opacity: [0, 1], translateX: [-28, 0], scale: [0.94, 1] },
-    },
-  });
+  const detailMotion = enterMotion("fromLeft", "emphasized", { distance: 28, scale: 0.94 });
   const busy = signal(false);
   const error = signal<string | null>(null);
   const item = () => store.findInstruction(props.instructionId);
   const current = () => item() as InstructionView;
   const info = () => attentionReason(current());
+  effect(() => {
+    props.instructionId;
+    void store.loadAttentionReceipts();
+    void store.loadAttentionDeadlines();
+    void store.loadAttentionLeases();
+  });
+  const waiting = () => waitingAge(current().createdAt, Date.now());
   const canCancel = () => current().availableActions.includes("cancel");
   const rows = () => dependencyRows(current());
+  const receipts = () => store.attentionReceipts().filter((item) => item.instructionId === props.instructionId);
+  const deadline = () => store.attentionDeadlines()[props.instructionId] ?? null;
+  const lease = () => store.attentionLeases()[props.instructionId] ?? null;
+  const explanation = () => explainInstruction(current());
+  const nextStepsText = () =>
+    explanation().nextSteps.map((step) => step.label).join(" · ") || "—";
 
   const cancel = async () => {
     if (busy()) return;
@@ -60,6 +76,9 @@ export function InstructionDetailDialog(props: {
   return (
     <View
       testID="instruction-detail-page"
+      sharedBounds={reduceMotion() ? undefined : `attention:${props.instructionId}`}
+      sharedResize="clip"
+      sharedTransition={branchTransition.enter}
       class="flex-1 min-h-0 bg-background"
       style={transitionStyle("background-color", "normal")}
     >
@@ -79,26 +98,18 @@ export function InstructionDetailDialog(props: {
           </View>
         }
       >
-        <Scroll class="flex-1 min-h-0" contentClass="items-center px-[24px] py-[28px]">
+        <Scroll class="flex-1 min-h-0" contentClass="items-center px-[20px] py-[24px]">
           <View
-            class="w-full max-w-[680px] self-center flex-col gap-[20px] rounded-[18px] border border-rule-soft bg-card px-[28px] pt-[22px] pb-[28px]"
+            class="w-full max-w-[680px] self-center flex-col gap-[20px] rounded-(--radius-panel) border border-rule-soft bg-card px-[20px] pt-[20px] pb-[24px] shadow-sm"
             style={{
               ...detailMotion.style,
               transformOrigin: "0% 0%",
-              boxShadow: "0 12px 36px rgba(0, 0, 0, 0.06)",
               ...transitionStyle("background-color, border-color", "normal"),
             }}
           >
-            <View class="flex-row items-center justify-between gap-[10px]">
-              <Text class="text-(--size-caption) font-medium text-subtle">Directive</Text>
-              <Press
-                onPress={props.onClose}
-                testID="instruction-close"
-                label={t("common.close")}
-                class="w-[30px] h-[30px] rounded-full"
-              >
-                <Glyph mark="×" />
-              </Press>
+            <View class="flex-row items-center gap-[8px] border-b border-rule-soft pb-[12px]">
+              <IconButton mark="←" onPress={props.onClose} testID="instruction-close" label={t("directive.back")} />
+              <Text class="text-(--size-body) font-semibold text-ink">{t("attention.directive")}</Text>
             </View>
 
             <View class="flex-row items-start gap-[10px]">
@@ -194,6 +205,86 @@ export function InstructionDetailDialog(props: {
                 </Each>
               </View>
             </If>
+
+            <View testID="instruction-explain" class="flex-col gap-[8px] border-t border-rule-soft pt-[18px]">
+              <View class="flex-row items-start gap-[8px]">
+                <Text class="w-[14px] shrink-0 text-(--size-caption) text-subtle">?</Text>
+                <Text
+                  testID="instruction-explain-why"
+                  class={`flex-1 text-(--size-label) ${toneTextClass(info().tone)}`}
+                >
+                  {explanation().whyNow.summary}
+                  {waiting() ? ` · ${waiting()}` : ""}
+                </Text>
+              </View>
+              <View class="flex-row items-center gap-[8px]">
+                <Text class="w-[14px] shrink-0 text-(--size-caption) text-subtle">→</Text>
+                <Text
+                  testID="instruction-explain-responsibility"
+                  class="flex-1 text-(--size-label) text-muted-foreground"
+                >
+                  {explanation().responsibility.label}
+                </Text>
+              </View>
+              <View class="flex-row items-start gap-[8px]">
+                <Text class="w-[14px] shrink-0 text-(--size-caption) text-subtle">▸</Text>
+                <Text
+                  testID="instruction-explain-next"
+                  class="flex-1 text-(--size-label) text-muted-foreground"
+                >
+                  {nextStepsText()}
+                </Text>
+              </View>
+              <View class="flex-row items-start gap-[8px]">
+                <Text class="w-[14px] shrink-0 text-(--size-caption) text-subtle">≡</Text>
+                <View class="flex-1 flex-col gap-[2px]">
+                  <Each of={explanation().evidence} key={(entry) => entry.id}>
+                    {(entry) => (
+                      <Text
+                        testID={`instruction-explain-evidence-${entry().id}`}
+                        class={`text-(--size-caption) leading-[1.5] ${evidenceToneClass(entry().tone)}`}
+                      >
+                        {entry().label}: {entry().value}
+                      </Text>
+                    )}
+                  </Each>
+                </View>
+              </View>
+              <If when={deadline() || lease()}>
+                <Text testID="instruction-deadline" class="text-(--size-caption) text-subtle">
+                  {deadline() ? `Deadline ${new Date(deadline()!).toISOString()}` : ""}
+                  {deadline() && lease() ? " · " : ""}
+                  {lease() ? `Lease ${lease()!.clientId}` : ""}
+                </Text>
+              </If>
+              <View class="flex-row items-center gap-[6px]">
+                <If when={!lease() || lease()?.clientId === store.attentionClientId}>
+                  <Press
+                    testID="instruction-lease-acquire"
+                    label="Acquire lease"
+                    onPress={() => void store.acquireAttentionLease(props.instructionId)}
+                    class="h-[24px] px-[7px] rounded-(--radius-control) border border-rule-soft bg-surface"
+                  >
+                    <Text class="text-(--size-caption) text-muted-foreground">Acquire lease</Text>
+                  </Press>
+                </If>
+                <If when={lease()?.clientId === store.attentionClientId}>
+                  <Press
+                    testID="instruction-lease-release"
+                    label="Release lease"
+                    onPress={() => void store.releaseAttentionLease(props.instructionId)}
+                    class="h-[24px] px-[7px] rounded-(--radius-control) border border-rule-soft bg-surface"
+                  >
+                    <Text class="text-(--size-caption) text-muted-foreground">Release lease</Text>
+                  </Press>
+                </If>
+              </View>
+              <If when={receipts().length > 0}>
+                <Text testID="instruction-receipts" class="text-(--size-caption) text-subtle">
+                  {t("attention.receipts")}: {receipts().map((receipt) => `${receipt.action} v${receipt.version}`).join(" · ")}
+                </Text>
+              </If>
+            </View>
 
             <View class="flex-col gap-[8px] border-t border-rule-soft pt-[18px]">
               <View class="flex-row items-center gap-[8px]">

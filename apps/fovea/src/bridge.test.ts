@@ -6,6 +6,7 @@
 // loaded only when the Bun runtime is present.
 
 import { createTransport } from "./bridge";
+import { CLIENT_CAPABILITIES, PROTOCOL_VERSION } from "./protocol";
 import type { AgentEvent, Request, Transport } from "./transport";
 
 const isBun = typeof (globalThis as any).Bun?.serve === "function";
@@ -23,6 +24,15 @@ if (isBun) {
 const TOKEN = "t".repeat(64);
 const TOKEN_A = "a".repeat(64);
 const TOKEN_B = "b".repeat(64);
+
+function authFrame(token: string) {
+  return {
+    type: "auth",
+    token,
+    protocolVersion: PROTOCOL_VERSION,
+    capabilities: [...CLIENT_CAPABILITIES],
+  };
+}
 
 type Frame = Record<string, any>;
 
@@ -329,10 +339,7 @@ describe("offline and configuration", () => {
 
       instances[0].readyState = 1;
       instances[0].onopen();
-      expect(JSON.parse(instances[0].sent[0])).toEqual({
-        type: "auth",
-        token: TOKEN,
-      });
+      expect(JSON.parse(instances[0].sent[0])).toEqual(authFrame(TOKEN));
 
       instances[0].onmessage({ data: '{"type":"ready"}' });
       transport.send(prompt("p-remote"));
@@ -385,7 +392,7 @@ describe("authenticated protocol", () => {
       "done event",
     );
 
-    expect(fake.state.frames[0]).toEqual({ type: "auth", token: TOKEN });
+    expect(fake.state.frames[0]).toEqual(authFrame(TOKEN));
     expect(fake.state.frames[1]).toEqual(prompt("p1", "hi"));
     expect(fake.state.connections).toBe(1);
     expect(fake.url).not.toContain(TOKEN);
@@ -533,8 +540,8 @@ describe("authenticated protocol", () => {
         .filter((event) => event.type === "delta")
         .map((event) => event.text),
     ).toEqual(["from B"]);
-    expect(fakeA.state.frames[0]).toEqual({ type: "auth", token: TOKEN_A });
-    expect(fakeB.state.frames[0]).toEqual({ type: "auth", token: TOKEN_B });
+    expect(fakeA.state.frames[0]).toEqual(authFrame(TOKEN_A));
+    expect(fakeB.state.frames[0]).toEqual(authFrame(TOKEN_B));
   });
 });
 
@@ -553,6 +560,7 @@ describe("local validation", () => {
       model: "model-2",
       config: [{ id: "thought_level", value: "high" }],
       mode: "plan",
+      workspaceGeneration: 5,
     });
     await waitFor(() => received.find((frame) => frame.id === "p-options"), "prompt forwarded");
     expect(recorder.errorFor("p-options")).toBeUndefined();
@@ -561,6 +569,7 @@ describe("local validation", () => {
       model: "model-2",
       config: [{ id: "thought_level", value: "high" }],
       mode: "plan",
+      workspaceGeneration: 5,
     });
   });
 
@@ -597,6 +606,14 @@ describe("local validation", () => {
       {
         request: { ...prompt("bad-mode-type"), mode: 7 },
         message: "prompt.mode must be a non-empty string",
+      },
+      {
+        request: { ...prompt("bad-workspace-generation"), workspaceGeneration: -1 },
+        message: "prompt.workspaceGeneration must be a non-negative safe integer",
+      },
+      {
+        request: { ...prompt("bad-workspace-generation-type"), workspaceGeneration: "3" },
+        message: "prompt.workspaceGeneration must be a non-negative safe integer",
       },
       {
         request: {
@@ -687,7 +704,7 @@ describe("local validation", () => {
     await waitFor(() => fake.state.authenticated, "server authentication");
     await Bun.sleep(40);
     expect(fake.state.frames).toHaveLength(1);
-    expect(fake.state.frames[0]).toEqual({ type: "auth", token: TOKEN });
+    expect(fake.state.frames[0]).toEqual(authFrame(TOKEN));
   });
 
   test("requires unique run ids and never re-prompts the same run", async () => {
@@ -2010,5 +2027,144 @@ describe("structured events and permission decisions", () => {
       "permission evidence validation error",
     );
     expect(error.message).toContain("permission.diffs");
+  });
+});
+
+describe("handshake negotiation and structured errors", () => {
+  test("accepts a plain legacy ready and reports no negotiated capabilities", async () => {
+    const fake = fakeFovead();
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-legacy"));
+    await waitFor(() => fake.state.frames.some((frame) => frame.id === "p-legacy"), "legacy prompt");
+    expect(transport.protocolVersion).toBe(0);
+    expect(transport.capabilities).toEqual([]);
+    expect(recorder.errorFor("p-legacy")).toBeUndefined();
+  });
+
+  test("negotiates the protocol version and capabilities in an extended ready", async () => {
+    const fake = fakeFovead({
+      authReply(socket) {
+        socket.send(
+          JSON.stringify({
+            type: "ready",
+            protocolVersion: PROTOCOL_VERSION,
+            capabilities: ["structuredErrors", "workspaceGeneration"],
+            futureField: true,
+          }),
+        );
+      },
+      onRequest(frame, socket) {
+        if (frame.type === "prompt") socket.send(event("done", frame.id, 1));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    expect(fake.state.frames).toHaveLength(0);
+    transport.send(prompt("p-negotiated"));
+    await waitFor(
+      () => recorder.events.find((item) => item.type === "done" && item.id === "p-negotiated"),
+      "done after negotiated handshake",
+    );
+    expect(fake.state.frames[0]).toEqual(authFrame(TOKEN));
+    expect(transport.protocolVersion).toBe(PROTOCOL_VERSION);
+    expect(transport.capabilities).toEqual(["structuredErrors", "workspaceGeneration"]);
+  });
+
+  test("rejects an unsupported server protocol version before flushing queued requests", async () => {
+    const fake = fakeFovead({
+      authReply(socket) {
+        socket.send(
+          JSON.stringify({
+            type: "ready",
+            protocolVersion: PROTOCOL_VERSION + 1,
+            capabilities: [],
+          }),
+        );
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-unsupported"));
+    const error = await waitFor(
+      () => recorder.errorFor("p-unsupported"),
+      "unsupported protocol error",
+    );
+    expect(error.message).toContain("unsupported server protocol version");
+    expect(
+      fake.state.frames.filter((frame) => frame.type === "prompt"),
+    ).toHaveLength(0);
+  });
+
+  test("passes the structured subscriber lag code and keeps the run resumable", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type === "prompt") {
+          socket.send(event("delta", frame.id, 1, { text: "partial" }));
+          socket.send(
+            JSON.stringify({
+              type: "error",
+              id: frame.id,
+              code: "SUBSCRIBER_LAGGED",
+              message: "subscriber fell behind; resume from last sequence",
+            }),
+          );
+        } else if (frame.type === "resume") {
+          socket.send(event("delta", frame.id, 2, { text: "recovered" }));
+          socket.send(event("done", frame.id, 3));
+        }
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-lag"));
+    const lag = await waitFor(() => recorder.errorFor("p-lag"), "lag control error");
+    expect(lag.code).toBe("SUBSCRIBER_LAGGED");
+    expect(lag.seq).toBeUndefined();
+
+    transport.send({ type: "resume", id: "p-lag", after: 1 });
+    await waitFor(
+      () => recorder.events.find((item) => item.type === "done" && item.id === "p-lag"),
+      "done after lag resume",
+    );
+    expect(
+      recorder.events
+        .filter((item) => item.type === "delta")
+        .map((item) => [item.text, item.seq]),
+    ).toEqual([
+      ["partial", 1],
+      ["recovered", 2],
+    ]);
+    expect(
+      fake.state.frames.filter((frame) => frame.type === "prompt"),
+    ).toHaveLength(1);
+  });
+
+  test("closes on an unknown structured error code", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        socket.send(
+          JSON.stringify({
+            type: "error",
+            id: frame.id,
+            code: "NOT_A_CODE",
+            message: "unknown",
+          }),
+        );
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-bad-code"));
+    const error = await waitFor(
+      () => recorder.errorFor("p-bad-code"),
+      "unknown code protocol error",
+    );
+    expect(error.message).toContain("error.code must be one of");
+    const closed = await waitFor(
+      () => fake.state.closes.find((close) => close.code === 4002),
+      "protocol close",
+    );
+    expect(closed.code).toBe(4002);
   });
 });

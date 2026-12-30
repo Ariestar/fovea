@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
+import manifest from "./nsh.json";
 
 const ENTRY = "./src/testing/offline-entry.tsx";
 
@@ -78,7 +79,28 @@ async function waitTrigger(app: App, title: string): Promise<void> {
   await app.waitUntil(() => triggerText(app).includes(title));
 }
 
-/** Opens the anchored Settings panel from the single bottom-left Settings entry. */
+test("Text and status tokens keep normal text contrast on the surfaces that use them", () => {
+  for (const scheme of ["light", "dark"] as const) {
+    const palette = manifest.theme.cssVars[scheme];
+    for (const [text, surface] of [
+      ["foreground", "background"],
+      ["muted-foreground", "sidebar"],
+      ["subtle", "sidebar-accent"],
+      ["subtle", "card"],
+      ["subtle", "warn-bg"],
+      ["warn", "warn-bg"],
+      ["verified", "verified-bg"],
+      ["destructive", "danger-bg"],
+    ] as const) {
+      const fg = luminance(palette[text]);
+      const bg = luminance(palette[surface]);
+      const ratio = (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+      if (ratio < 4.5) throw new Error(`${scheme} ${text} on ${surface}: ${ratio.toFixed(2)}:1`);
+    }
+  }
+});
+
+/** Open the full settings page from the sidebar. */
 async function openSettings(app: App): Promise<void> {
   await app.waitFor("id:open-settings");
   await app.press("id:open-settings");

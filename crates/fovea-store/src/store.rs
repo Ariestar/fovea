@@ -1,7 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -12,9 +14,9 @@ use crate::bundle::{BundlePayload, decode_bundle, encode_bundle, validate_payloa
 use crate::error::StoreError;
 use crate::execution::{read_all_agents, read_all_projects, read_all_runs, read_all_scopes};
 use crate::model::{
-    Home, Line, MergeRecord, Message, MessageRole, MessageSearchHit, new_home_id, new_line_id,
-    new_merge_id, new_message_id, now_rfc3339, validate_home_id, validate_home_name,
-    validate_line_title, validate_merge_summary, validate_message_content,
+    ConversationScope, Home, Line, MergeRecord, Message, MessageRole, MessageSearchHit,
+    new_home_id, new_line_id, new_merge_id, new_message_id, now_rfc3339, validate_home_id,
+    validate_home_name, validate_line_title, validate_merge_summary, validate_message_content,
     validate_selected_context, validate_timestamp, validate_unique_message_ids,
 };
 
@@ -22,7 +24,7 @@ const CATALOG_FILE: &str = "catalog.json";
 const CATALOG_VERSION: u32 = 1;
 const HOMES_DIR: &str = "homes";
 const HOME_DB_FILE: &str = "home.db";
-const HOME_SCHEMA_VERSION: i64 = 3;
+const HOME_SCHEMA_VERSION: i64 = 5;
 const PREVIOUS_SCHEMA_VERSION: i64 = 2;
 const LEGACY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_HOME_NAME: &str = "Home";
@@ -185,10 +187,24 @@ impl Catalog {
 /// Opening a store for the first time initializes the data root with one default Home.
 /// Every line and message operation takes an explicit `home_id`, and each Home lives in
 /// its own database so data cannot leak across Homes.
+/// One chronological window of a conversation's visible message history.
+///
+/// Visible history starts with a forked line's selected parent context (in
+/// selection order) and continues with the line's own messages in `seq` order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageHistoryPage {
+    pub items: Vec<Message>,
+    /// Total number of visible history items (selected context plus own messages).
+    pub total: usize,
+    /// Logical index of the first returned item.
+    pub start: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Store {
     data_root: PathBuf,
     catalog: Catalog,
+    connections: Arc<Mutex<HashMap<String, Connection>>>,
 }
 
 impl Store {
@@ -199,7 +215,11 @@ impl Store {
             Some(catalog) => catalog,
             None => initialize_first_home(&data_root)?,
         };
-        let store = Self { data_root, catalog };
+        let store = Self {
+            data_root,
+            catalog,
+            connections: Arc::new(Mutex::new(HashMap::new())),
+        };
         // Opening validates each Home database, upgrades legacy schema versions in
         // place, and marks runs left active by a previous daemon as interrupted.
         for home in &store.catalog.homes {
@@ -504,6 +524,28 @@ impl Store {
         read_lines(&conn, home_id)
     }
 
+    /// Lists the lines of one Home together with their execution scopes using a
+    /// single connection and two batched queries instead of one scope query per line.
+    pub fn list_lines_with_scopes(
+        &self,
+        home_id: &str,
+    ) -> Result<Vec<(Line, Option<ConversationScope>)>, StoreError> {
+        let conn = self.open_home_conn(home_id)?;
+        let lines = read_lines(&conn, home_id)?;
+        let scopes = read_all_scopes(&conn)?;
+        let mut by_line: HashMap<String, ConversationScope> = scopes
+            .into_iter()
+            .map(|scope| (scope.line_id.clone(), scope))
+            .collect();
+        Ok(lines
+            .into_iter()
+            .map(|line| {
+                let scope = by_line.remove(&line.id);
+                (line, scope)
+            })
+            .collect())
+    }
+
     /// Returns one line of one Home.
     pub fn get_line(&self, home_id: &str, line_id: &str) -> Result<Line, StoreError> {
         let conn = self.open_home_conn(home_id)?;
@@ -519,40 +561,9 @@ impl Store {
         role: MessageRole,
         content: &str,
     ) -> Result<Message, StoreError> {
-        validate_message_content(content).map_err(StoreError::InvalidInput)?;
         let mut conn = self.open_home_conn(home_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !line_exists(&tx, line_id)? {
-            return Err(StoreError::LineNotFound(line_id.to_string()));
-        }
-        let next_seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE line_id = ?1",
-            params![line_id],
-            |row| row.get(0),
-        )?;
-        let seq = u64::try_from(next_seq).map_err(|_| StoreError::CorruptHome {
-            home_id: home_id.to_string(),
-            reason: format!("message sequence overflow on line {line_id}"),
-        })?;
-        let message = Message {
-            id: new_message_id(),
-            line_id: line_id.to_string(),
-            seq,
-            role,
-            content: content.to_string(),
-            created_at: now_rfc3339(),
-        };
-        tx.execute(
-            "INSERT INTO messages (id, line_id, seq, role, content, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                message.id,
-                message.line_id,
-                next_seq,
-                message.role.as_str(),
-                message.content,
-                message.created_at
-            ],
-        )?;
+        let message = insert_message(&tx, home_id, line_id, role, content)?;
         tx.commit()?;
         Ok(message)
     }
@@ -564,6 +575,103 @@ impl Store {
             return Err(StoreError::LineNotFound(line_id.to_string()));
         }
         read_messages_for_line(&conn, home_id, line_id)
+    }
+
+    /// Returns one chronological window of a conversation's visible history.
+    ///
+    /// A forked line's visible history is its selected parent context in
+    /// selection order followed by the line's own messages in `seq` order.
+    /// `before` is the exclusive end offset in that logical list; `None` selects
+    /// the newest window. Returned items are ascending within the window and
+    /// `start` is the logical index of the first item.
+    pub fn message_history_page(
+        &self,
+        home_id: &str,
+        line_id: &str,
+        before: Option<usize>,
+        limit: usize,
+    ) -> Result<MessageHistoryPage, StoreError> {
+        let limit = limit.max(1);
+        let conn = self.open_home_conn(home_id)?;
+        let line = fetch_line(&conn, home_id, line_id)?
+            .ok_or_else(|| StoreError::LineNotFound(line_id.to_string()))?;
+        let context_count = if line.parent_line_id.is_some() {
+            line.selected_message_ids.len()
+        } else {
+            0
+        };
+        let own_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE line_id = ?1",
+            params![line.id],
+            |row| row.get(0),
+        )?;
+        let own_count = usize::try_from(own_count).map_err(|_| StoreError::CorruptHome {
+            home_id: home_id.to_string(),
+            reason: format!("message count overflow on line {}", line.id),
+        })?;
+        let total = context_count + own_count;
+        let end = before.unwrap_or(total).min(total);
+        let start = end.saturating_sub(limit);
+        let mut items = Vec::with_capacity(end - start);
+        let context_end = end.min(context_count);
+        if start < context_end {
+            let parent_id =
+                line.parent_line_id
+                    .as_deref()
+                    .ok_or_else(|| StoreError::CorruptHome {
+                        home_id: home_id.to_string(),
+                        reason: format!("line {} has selected context without a parent", line.id),
+                    })?;
+            items.extend(fetch_messages_in_id_order(
+                &conn,
+                home_id,
+                parent_id,
+                &line.selected_message_ids[start..context_end],
+            )?);
+        }
+        let own_start = start.saturating_sub(context_count);
+        let own_end = end.saturating_sub(context_count);
+        if own_end > own_start {
+            let from_seq = u64::try_from(own_start + 1).map_err(|_| StoreError::CorruptHome {
+                home_id: home_id.to_string(),
+                reason: format!("message sequence overflow on line {}", line.id),
+            })?;
+            let to_seq = u64::try_from(own_end).map_err(|_| StoreError::CorruptHome {
+                home_id: home_id.to_string(),
+                reason: format!("message sequence overflow on line {}", line.id),
+            })?;
+            items.extend(read_message_seq_range(
+                &conn, home_id, &line.id, from_seq, to_seq,
+            )?);
+        }
+        Ok(MessageHistoryPage {
+            items,
+            total,
+            start,
+        })
+    }
+
+    /// Resolves one message visible in a conversation: either one of its own
+    /// messages or one of its selected parent-context messages.
+    pub fn message_history_message(
+        &self,
+        home_id: &str,
+        line_id: &str,
+        message_id: &str,
+    ) -> Result<Message, StoreError> {
+        let conn = self.open_home_conn(home_id)?;
+        let line = fetch_line(&conn, home_id, line_id)?
+            .ok_or_else(|| StoreError::LineNotFound(line_id.to_string()))?;
+        if let Some(message) = fetch_message(&conn, home_id, &line.id, message_id)? {
+            return Ok(message);
+        }
+        if let Some(parent_id) = line.parent_line_id.as_deref()
+            && line.selected_message_ids.iter().any(|id| id == message_id)
+            && let Some(message) = fetch_message(&conn, home_id, parent_id, message_id)?
+        {
+            return Ok(message);
+        }
+        Err(StoreError::MessageNotFound(message_id.to_string()))
     }
 
     /// Exports one Home as a single self-checking JSON bundle file (offline migration).
@@ -628,6 +736,20 @@ impl Store {
         import_payload_with_hook(data_root, payload, || Ok(()))
     }
 
+    /// Imports one Home bundle into this open Store and refreshes its catalog view.
+    pub fn import_home_into(
+        &mut self,
+        bundle_path: impl AsRef<Path>,
+    ) -> Result<ImportSummary, StoreError> {
+        let summary = Self::import_home(&self.data_root, bundle_path)?;
+        let catalog = load_catalog(&self.data_root)?.ok_or_else(|| StoreError::InvalidCatalog {
+            path: catalog_path(&self.data_root),
+            reason: "catalog missing after import".to_string(),
+        })?;
+        self.catalog = catalog;
+        Ok(summary)
+    }
+
     /// Directory of one Home inside this data root.
     pub fn home_dir(&self, home_id: &str) -> Result<PathBuf, StoreError> {
         self.get_home(home_id)?;
@@ -639,8 +761,20 @@ impl Store {
         Ok(self.home_dir(home_id)?.join(CREDENTIALS_FILE_NAME))
     }
 
-    pub(crate) fn open_home_conn(&self, home_id: &str) -> Result<Connection, StoreError> {
+    pub(crate) fn open_home_conn(&self, home_id: &str) -> Result<HomeConnection, StoreError> {
         let home = self.get_home(home_id)?;
+        if let Ok(mut cache) = self.connections.lock()
+            && let Some(conn) = cache.remove(home_id)
+        {
+            return Ok(HomeConnection::new(conn, &self.connections, home_id));
+        }
+        let conn = self.open_validated_conn(home_id, &home)?;
+        Ok(HomeConnection::new(conn, &self.connections, home_id))
+    }
+
+    /// Opens, migrates, and validates one Home database. The returned connection
+    /// is kept in the per-Home cache after its first lease is released.
+    fn open_validated_conn(&self, home_id: &str, home: &Home) -> Result<Connection, StoreError> {
         let db_path = home_db_path(&self.data_root, home_id);
         if !db_path.is_file() {
             return Err(StoreError::CorruptHome {
@@ -651,21 +785,25 @@ impl Store {
         let mut conn = Connection::open(&db_path)?;
         configure_conn(&conn)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        match version {
-            LEGACY_SCHEMA_VERSION => {
-                migrate_v1_to_v2(&mut conn, home_id)?;
-                migrate_v2_to_v3(&mut conn, home_id)?;
-            }
-            PREVIOUS_SCHEMA_VERSION => migrate_v2_to_v3(&mut conn, home_id)?,
-            HOME_SCHEMA_VERSION => {}
-            other => {
-                return Err(StoreError::CorruptHome {
-                    home_id: home_id.to_string(),
-                    reason: format!(
-                        "unsupported database schema version {other} (this build supports {HOME_SCHEMA_VERSION})"
-                    ),
-                });
-            }
+        if !(LEGACY_SCHEMA_VERSION..=HOME_SCHEMA_VERSION).contains(&version) {
+            return Err(StoreError::CorruptHome {
+                home_id: home_id.to_string(),
+                reason: format!(
+                    "unsupported database schema version {version} (this build supports {HOME_SCHEMA_VERSION})"
+                ),
+            });
+        }
+        if version == LEGACY_SCHEMA_VERSION {
+            migrate_v1_to_v2(&mut conn, home_id)?;
+        }
+        if version <= PREVIOUS_SCHEMA_VERSION {
+            migrate_v2_to_v3(&mut conn)?;
+        }
+        if version < HOME_SCHEMA_VERSION {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            install_execution_v4(&tx)?;
+            mark_schema_current(&tx)?;
+            tx.commit()?;
         }
         let meta = conn
             .query_row("SELECT id, name, created_at FROM home_meta", [], |row| {
@@ -677,7 +815,7 @@ impl Store {
             })
             .optional()?;
         match meta {
-            Some(meta) if meta == home => Ok(conn),
+            Some(meta) if &meta == home => Ok(conn),
             Some(meta) => Err(StoreError::CorruptHome {
                 home_id: home_id.to_string(),
                 reason: format!(
@@ -689,6 +827,55 @@ impl Store {
                 home_id: home_id.to_string(),
                 reason: "home_meta row is missing".to_string(),
             }),
+        }
+    }
+}
+
+/// Leased Home connection; returns the connection to the store cache on drop.
+pub(crate) struct HomeConnection {
+    conn: Option<Connection>,
+    cache: Arc<Mutex<HashMap<String, Connection>>>,
+    home_id: String,
+}
+
+impl HomeConnection {
+    fn new(
+        conn: Connection,
+        cache: &Arc<Mutex<HashMap<String, Connection>>>,
+        home_id: &str,
+    ) -> Self {
+        Self {
+            conn: Some(conn),
+            cache: Arc::clone(cache),
+            home_id: home_id.to_string(),
+        }
+    }
+}
+
+impl Deref for HomeConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.conn
+            .as_ref()
+            .expect("leased home connection is present")
+    }
+}
+
+impl DerefMut for HomeConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn
+            .as_mut()
+            .expect("leased home connection is present")
+    }
+}
+
+impl Drop for HomeConnection {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take()
+            && let Ok(mut cache) = self.cache.lock()
+        {
+            cache.entry(self.home_id.clone()).or_insert(conn);
         }
     }
 }
@@ -981,8 +1168,8 @@ fn write_home_db(dir: &Path, payload: &BundlePayload) -> Result<(), StoreError> 
         }
         let mut insert_scope = tx.prepare(
             "INSERT INTO conversation_scopes
-             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?;
         for scope in &payload.scopes {
             insert_scope.execute(params![
@@ -992,7 +1179,8 @@ fn write_home_db(dir: &Path, payload: &BundlePayload) -> Result<(), StoreError> 
                 scope.worktree_branch,
                 scope.agent_id,
                 scope.model,
-                scope.permission_mode
+                scope.permission_mode,
+                scope.workspace_generation
             ])?;
         }
         let mut insert_run = tx.prepare(
@@ -1083,9 +1271,8 @@ fn write_export_file(out_path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 fn configure_conn(conn: &Connection) -> Result<(), StoreError> {
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-    // Connections here are short-lived (one per store operation). WAL would
-    // create and checkpoint -wal/-shm on every call without amortizing writes,
-    // so keep the rollback journal unless connections become pooled.
+    // Connections are cached per Home and leased for one store operation at a
+    // time, so WAL's extra -wal/-shm files would not amortize writes.
     Ok(())
 }
 
@@ -1094,6 +1281,7 @@ fn install_latest_schema(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(BASE_SCHEMA_SQL)?;
     conn.execute_batch(MERGES_SCHEMA_SQL)?;
     conn.execute_batch(EXECUTION_SCHEMA_SQL)?;
+    install_execution_v4(conn)?;
     mark_schema_current(conn)
 }
 
@@ -1118,19 +1306,23 @@ fn migrate_v1_to_v2(conn: &mut Connection, home_id: &str) -> Result<(), StoreErr
 }
 
 /// Upgrades schema version 2 to version 3 by adding execution tables only.
-fn migrate_v2_to_v3(conn: &mut Connection, home_id: &str) -> Result<(), StoreError> {
+fn migrate_v2_to_v3(conn: &mut Connection) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(EXECUTION_SCHEMA_SQL)?;
-    mark_schema_current(&tx)?;
+    tx.execute_batch("PRAGMA user_version = 3;")?;
     tx.commit()?;
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version != HOME_SCHEMA_VERSION {
-        return Err(StoreError::CorruptHome {
-            home_id: home_id.to_string(),
-            reason: format!(
-                "schema migration left database at version {version} (expected {HOME_SCHEMA_VERSION})"
-            ),
-        });
+    Ok(())
+}
+
+fn install_execution_v4(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute_batch(include_str!("run_schema.sql"))?;
+    conn.execute_batch(include_str!("queue_schema.sql"))?;
+    let present: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversation_scopes') WHERE name = 'workspace_generation')",
+        [], |row| row.get(0),
+    )?;
+    if !present {
+        conn.execute_batch("ALTER TABLE conversation_scopes ADD COLUMN workspace_generation INTEGER NOT NULL DEFAULT 0 CHECK (workspace_generation BETWEEN 0 AND 4294967295);")?;
     }
     Ok(())
 }
@@ -1207,6 +1399,50 @@ fn line_exists(conn: &Connection, line_id: &str) -> Result<bool, StoreError> {
         |row| row.get(0),
     )?;
     Ok(exists != 0)
+}
+
+/// Inserts one message inside an existing transaction, assigning the next
+/// consecutive sequence number on its line.
+pub(crate) fn insert_message(
+    tx: &rusqlite::Transaction<'_>,
+    home_id: &str,
+    line_id: &str,
+    role: MessageRole,
+    content: &str,
+) -> Result<Message, StoreError> {
+    validate_message_content(content).map_err(StoreError::InvalidInput)?;
+    if !line_exists(tx, line_id)? {
+        return Err(StoreError::LineNotFound(line_id.to_string()));
+    }
+    let next_seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE line_id = ?1",
+        params![line_id],
+        |row| row.get(0),
+    )?;
+    let seq = u64::try_from(next_seq).map_err(|_| StoreError::CorruptHome {
+        home_id: home_id.to_string(),
+        reason: format!("message sequence overflow on line {line_id}"),
+    })?;
+    let message = Message {
+        id: new_message_id(),
+        line_id: line_id.to_string(),
+        seq,
+        role,
+        content: content.to_string(),
+        created_at: now_rfc3339(),
+    };
+    tx.execute(
+        "INSERT INTO messages (id, line_id, seq, role, content, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            message.id,
+            message.line_id,
+            next_seq,
+            message.role.as_str(),
+            message.content,
+            message.created_at
+        ],
+    )?;
+    Ok(message)
 }
 
 fn encode_message_ids(ids: &[String]) -> Result<String, StoreError> {
@@ -1288,6 +1524,96 @@ fn read_messages_for_line(
     let mut messages = Vec::new();
     for row in rows {
         messages.push(message_from_row(home_id, row?)?);
+    }
+    Ok(messages)
+}
+
+fn read_message_seq_range(
+    conn: &Connection,
+    home_id: &str,
+    line_id: &str,
+    from_seq: u64,
+    to_seq: u64,
+) -> Result<Vec<Message>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, line_id, seq, role, content, created_at FROM messages WHERE line_id = ?1 AND seq >= ?2 AND seq <= ?3 ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![line_id, from_seq as i64, to_seq as i64], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+        ))
+    })?;
+    let mut messages = Vec::new();
+    for row in rows {
+        messages.push(message_from_row(home_id, row?)?);
+    }
+    Ok(messages)
+}
+
+fn fetch_message(
+    conn: &Connection,
+    home_id: &str,
+    line_id: &str,
+    message_id: &str,
+) -> Result<Option<Message>, StoreError> {
+    let row = conn
+        .query_row(
+            "SELECT id, line_id, seq, role, content, created_at FROM messages WHERE line_id = ?1 AND id = ?2",
+            params![line_id, message_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    match row {
+        Some(row) => Ok(Some(message_from_row(home_id, row)?)),
+        None => Ok(None),
+    }
+}
+
+/// Fetches selected context messages in the caller's exact ID order.
+fn fetch_messages_in_id_order(
+    conn: &Connection,
+    home_id: &str,
+    line_id: &str,
+    ids: &[String],
+) -> Result<Vec<Message>, StoreError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, line_id, seq, role, content, created_at FROM messages WHERE line_id = ?1 AND id = ?2",
+    )?;
+    let mut messages = Vec::with_capacity(ids.len());
+    for id in ids {
+        let row = stmt
+            .query_row(params![line_id, id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .optional()?;
+        let Some(row) = row else {
+            return Err(StoreError::MessageNotFound(id.clone()));
+        };
+        messages.push(message_from_row(home_id, row)?);
     }
     Ok(messages)
 }

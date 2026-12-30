@@ -1,6 +1,7 @@
-import { createMotion, reduceMotion, Text, View } from "nsh";
+import { reduceMotion, Text, View } from "nsh";
 import { Glyph, Press } from "../atoms";
-import { branchTransition, motionTokens } from "../motion";
+import { MorphSource, openMorphPage } from "../Morph";
+import { branchTransition, enterMotion } from "../motion";
 import type { FoveaStore } from "../../store";
 import { t } from "nsh/i18n";
 
@@ -11,14 +12,7 @@ export function ConversationOrigin(props: {
 }) {
   const store = props.store;
   const parent = () => store.parentOf();
-  const stripMotion = createMotion({
-    initial: { opacity: 0, translateX: -16 },
-    enter: {
-      duration: motionTokens.duration.emphasized,
-      easing: motionTokens.easing.enter,
-      keyframes: { opacity: [0, 1], translateX: [-16, 0] },
-    },
-  });
+  const stripMotion = enterMotion("fromLeft", "normal");
 
   return (
     <If when={parent()}>
@@ -49,14 +43,16 @@ export function ConversationOrigin(props: {
             </Text>
           </Press>
           <View class="flex-1" />
-          <Press
-            onPress={props.onMergeParent}
-            testID="merge-into-parent"
-            label="Merge into parent"
-            class="h-[28px] px-[8px] border border-rule-soft"
-          >
-            <Text class="text-(--size-caption) text-muted-foreground">Merge into parent</Text>
-          </Press>
+          <MorphSource id="conversation:merge" class="flex-row items-center">
+            <Press
+              onPress={() => openMorphPage("conversation:merge", props.onMergeParent)}
+              testID="merge-into-parent"
+              label="Merge into parent"
+              class="h-[28px] px-[8px] border border-rule-soft"
+            >
+              <Text class="text-(--size-caption) text-muted-foreground">Merge into parent</Text>
+            </Press>
+          </MorphSource>
         </View>
       </View>
     </If>

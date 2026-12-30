@@ -1,8 +1,8 @@
-import { effect, signal, Text, View } from "nsh";
+import { effect, reduceMotion, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Collapsible } from "nsh/base";
+import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger } from "nsh-ui";
 import { Dot, Glyph, Press } from "../atoms";
-import { animateLayout, motionSpring, transitionStyle } from "../motion";
+import { animateList, branchTransition, transitionStyle } from "../motion";
 import { attentionReason, toneDotClass, toneTextClass } from "./format";
 import type { InstructionView } from "../../model";
 import type { FoveaStore } from "../../store";
@@ -22,11 +22,18 @@ export function AttentionQueue(props: {
   effect(() => {
     store.homeId();
     settledOpen.set(false);
+    void store.loadAttentionReceipts();
+    void store.loadAttentionDeadlines();
   });
+  const receipts = () => store.attentionReceipts();
   const snapshot = () => store.attention();
-  const needs = () => snapshot()?.needsHuman ?? [];
+  const deadlineOf = (id: string) => store.attentionDeadlines()[id] ?? Number.POSITIVE_INFINITY;
+  const sortByDeadline = <T extends { id: string }>(items: T[]) =>
+    [...items].sort((left, right) => deadlineOf(left.id) - deadlineOf(right.id));
+  const needs = () => sortByDeadline(snapshot()?.needsHuman ?? []);
   const permissions = () => store.pendingPermissions();
-  const machine = () => (store.showMachineActivity() ? snapshot()?.machine ?? [] : []);
+  const machine = () =>
+    sortByDeadline(store.showMachineActivity() ? snapshot()?.machine ?? [] : []);
   const settled = () => snapshot()?.settled ?? [];
   const total = () =>
     needs().length + permissions().length + machine().length + settled().length;
@@ -39,27 +46,37 @@ export function AttentionQueue(props: {
   return (
     <View class="flex-col gap-[4px]">
       <If when={total() > 0}>
-        <View testID="attention-queue" class="flex-col gap-[10px]">
+        <View testID="attention-queue" class="flex-col gap-[8px]">
           <If when={needs().length > 0 || permissions().length > 0}>
-            <View testID="attention-needs" class="flex-col gap-[1px]">
+            <View testID="attention-needs" class="flex-col gap-[2px] rounded-(--radius-inner) border border-rule-soft bg-warn-bg pt-[8px] pb-[4px] shadow-sm">
               <View class="flex-row items-center gap-[6px] px-[8px] pb-[2px]">
-                <Text class="flex-1 text-(--size-caption) font-medium text-warn">
-                  Needs you
+                <Text class="flex-1 text-(--size-caption) font-semibold text-warn">
+                  {t("attention.needs")}
                 </Text>
-                <Text testID="attention-count" class="text-(--size-caption) font-medium text-warn">
+                <Text testID="attention-count" class="text-(--size-caption) font-semibold text-warn">
                   {String(active())}
                 </Text>
               </View>
               <If when={permissions().length > 0}>
                 <View testID="attention-permissions" class="flex-col gap-[1px]">
-                  <Each of={permissions()} key={(prompt) => `${prompt.conversationId}:${prompt.requestId}`}>
+                  <Each
+                    of={permissions()}
+                    key={(prompt) =>
+                      `${prompt.homeId}:${prompt.conversationId}:${prompt.runId}:${prompt.requestId}`
+                    }
+                  >
                     {(prompt) => (
                       <Press
                         testID={`attention-permission-${prompt().requestId}`}
                         label={prompt().title}
                         onPress={() => {
-                          if (store.conversationId() !== prompt().conversationId) {
-                            void store.selectConversation(prompt().conversationId);
+                          const target = prompt();
+                          if (store.homeId() !== target.homeId) {
+                            void store
+                              .selectHome(target.homeId)
+                              .then(() => store.selectConversation(target.conversationId));
+                          } else if (store.conversationId() !== target.conversationId) {
+                            void store.selectConversation(target.conversationId);
                           }
                           props.onFocusPermission?.();
                         }}
@@ -99,9 +116,9 @@ export function AttentionQueue(props: {
           </If>
 
           <If when={machine().length > 0}>
-            <View testID="attention-machine" class="flex-col gap-[1px]">
-              <Text class="px-[8px] text-(--size-caption) font-medium text-subtle">
-                Quietly running
+            <View testID="attention-machine" class="flex-col gap-[2px] rounded-(--radius-inner) border border-rule-soft bg-card px-[6px] py-[8px] shadow-sm">
+              <Text class="px-[8px] pb-[2px] text-(--size-caption) font-medium text-subtle">
+                {t("attention.machine")}
               </Text>
               <Each of={machine()} key={(item) => item.id}>
                 {(item) => (
@@ -116,46 +133,58 @@ export function AttentionQueue(props: {
             </View>
           </If>
 
+          <If when={receipts().length > 0}>
+            <View testID="attention-receipts" class="flex-col gap-[1px] rounded-(--radius-inner) border border-rule-soft bg-surface px-[8px] py-[6px]">
+              <Text class="text-(--size-caption) font-medium text-subtle">{t("attention.receipts")}</Text>
+              <Each of={receipts().slice(-3).reverse()} key={(item) => item.id}>
+                {(item) => (
+                  <Text class="text-(--size-caption) font-mono text-muted-foreground" style={{ numberOfLines: 1 }}>
+                    {item().instructionId} · {item().action} v{item().version}
+                  </Text>
+                )}
+              </Each>
+            </View>
+          </If>
           <If when={settled().length > 0}>
-            <Collapsible
-              open={settledOpen()}
-              reveal
-              revealSpring={motionSpring("reveal")}
-              content={
-                <View testID="attention-settled" class="flex-col gap-[1px] pt-[1px]">
-                  <Each of={settled()} key={(item) => item.id}>
-                    {(item) => (
-                      <AttentionItemRow
-                        item={item}
-                        active={props.activeInstructionId === item().id}
-                        needsHuman={false}
-                        onPress={() => props.onOpenInstruction(item().id)}
-                      />
-                    )}
-                  </Each>
-                </View>
-              }
+            <Accordion
+              value={settledOpen() ? ["settled"] : []}
+              onChange={({ value }) => {
+                animateList("fast", "drop", "fade");
+                settledOpen.set(value.includes("settled"));
+              }}
             >
-              <Press
-                testID="attention-settled-toggle"
-                expanded={settledOpen()}
-                onPress={() => {
-                  animateLayout("fast");
-                  settledOpen.set(!settledOpen());
-                }}
-                label="Settled"
-                class="h-[28px] px-[8px] gap-[7px] justify-start"
-              >
-                <Glyph
-                  mark="›"
-                  style={{ transform: settledOpen() ? "rotate(90deg)" : "rotate(0deg)" }}
-                />
-                <Text class="flex-1 text-(--size-caption) text-subtle">Settled</Text>
-                <Text class="text-(--size-caption) text-subtle opacity-70">
-                  {String(settled().length)}
-                </Text>
-              </Press>
-            </Collapsible>
+              <AccordionItem value="settled" class="border-b-0">
+                <AccordionTrigger
+                  testID="attention-settled-toggle"
+                  accessibilityLabel={t("attention.settled")}
+                  class="h-[28px] px-[8px] gap-[7px] justify-start"
+                  iconClass="hidden"
+                >
+                  <View class="flex-1 min-w-0 flex-row items-center gap-[7px]">
+                    <Glyph
+                      mark="›"
+                      style={{ transform: settledOpen() ? "rotate(90deg)" : "rotate(0deg)" }}
+                    />
+                    <Text class="flex-1 text-(--size-caption) text-subtle">{t("attention.settled")}</Text>
+                    <Text class="text-(--size-caption) text-subtle">{String(settled().length)}</Text>
+                  </View>
+                </AccordionTrigger>
+                <AccordionPanel class="p-0">
+                  <View testID="attention-settled" class="flex-col gap-[1px] pt-[1px]">
+                    <Each of={settled()} key={(item) => item.id}>
+                      {(item) => (
+                        <AttentionItemRow
+                          item={item}
+                          active={props.activeInstructionId === item().id}
+                          needsHuman={false}
+                          onPress={() => props.onOpenInstruction(item().id)}
+                        />
+                      )}
+                    </Each>
+                  </View>
+                </AccordionPanel>
+              </AccordionItem>
+            </Accordion>
           </If>
 
           <If when={error()}>
@@ -201,15 +230,19 @@ function AttentionItemRow(props: {
   const info = () => attentionReason(props.item());
   return (
     <View
-      class={`rounded-(--radius-inner) ${props.active ? "bg-surface" : ""}`}
+      class={`rounded-(--radius-inner) ${props.active ? "bg-sidebar-accent" : ""}`}
+      sharedBounds={reduceMotion() || props.active ? undefined : `attention:${props.item().id}`}
+      sharedResize="clip"
+      sharedTransition={branchTransition.enter}
       style={transitionStyle("background-color", "fast")}
     >
       <Press
         testID={`attention-item-${props.item().id}`}
         label={props.item().title}
         expanded={props.active}
+        disclosure
         onPress={props.onPress}
-        class="flex-row items-start gap-[8px] px-[8px] py-[8px] justify-start rounded-(--radius-inner) hover:bg-hover/60"
+        class="flex-row items-start gap-[8px] px-[8px] py-[6px] justify-start rounded-(--radius-inner) hover:bg-hover/60"
       >
         <View
           class={`mt-[5px] w-[6px] h-[6px] rounded-full shrink-0 ${toneDotClass(info().tone)}`}

@@ -7,7 +7,10 @@ export interface WorkspaceConflict {
   localText: string;
 }
 
-const MAX_WORKSPACE_DRAFTS = 100;
+interface Draft {
+  text: string;
+  baseRevision: string | null;
+}
 
 /** Document state for the workspace explorer: open tabs, edits, drafts and conflicts. */
 export class WorkspaceDocumentState {
@@ -15,25 +18,21 @@ export class WorkspaceDocumentState {
   readonly draft = signal("");
   readonly tabs = signal<string[]>([]);
   readonly conflict = signal<WorkspaceConflict | null>(null);
-  private drafts = new Map<string, string>();
+  private drafts = new Map<string, Draft>();
 
   private key(owner: string, path: string): string {
     return `${owner}::${path}`;
   }
 
-  private remember(key: string, text: string): void {
-    this.drafts.delete(key);
-    this.drafts.set(key, text);
-    while (this.drafts.size > MAX_WORKSPACE_DRAFTS) {
-      const oldest = this.drafts.keys().next().value;
-      if (oldest === undefined) break;
-      this.drafts.delete(oldest);
-    }
-  }
-
   stash(owner: string, file: WorkspaceFile | null): void {
-    if (!file || !this.editing() || this.draft() === file.text) return;
-    this.remember(this.key(owner, file.path), this.draft());
+    if (!file || !this.editing()) return;
+    const key = this.key(owner, file.path);
+    if (this.draft() === file.text && !this.conflict()) {
+      this.drafts.delete(key);
+      return;
+    }
+    const baseRevision = this.drafts.get(key)?.baseRevision ?? file.revision;
+    this.drafts.set(key, { text: this.draft(), baseRevision });
   }
 
   dirty(file: WorkspaceFile | null): boolean {
@@ -43,19 +42,22 @@ export class WorkspaceDocumentState {
   open(owner: string, file: WorkspaceFile): void {
     const stashed = this.drafts.get(this.key(owner, file.path));
     this.editing.set(stashed !== undefined);
-    this.draft.set(stashed ?? file.text);
+    this.draft.set(stashed?.text ?? file.text);
     this.tabs.update((tabs) => (tabs.includes(file.path) ? tabs : [...tabs, file.path]));
-    this.conflict.set(null);
+    this.conflict.set(stashed && stashed.baseRevision !== file.revision
+      ? { path: file.path, disk: file, localText: stashed.text }
+      : null);
   }
 
   beginEdit(owner: string, file: WorkspaceFile | null): void {
     if (!file || file.truncated || !file.revision) return;
-    this.draft.set(this.drafts.get(this.key(owner, file.path)) ?? file.text);
+    this.draft.set(this.drafts.get(this.key(owner, file.path))?.text ?? file.text);
     this.editing.set(true);
   }
 
   cancelEdit(owner: string, file: WorkspaceFile | null): void {
     if (file) this.drafts.delete(this.key(owner, file.path));
+    this.conflict.set(null);
     this.draft.set(file?.text ?? "");
     this.editing.set(false);
   }
@@ -63,7 +65,9 @@ export class WorkspaceDocumentState {
   setDraft(owner: string, text: string, file: WorkspaceFile | null): void {
     if (!this.editing()) return;
     this.draft.set(text);
-    if (file) this.remember(this.key(owner, file.path), text);
+    const conflict = this.conflict();
+    if (conflict) this.conflict.set({ ...conflict, localText: text });
+    this.stash(owner, file);
   }
 
   saved(owner: string, file: WorkspaceFile): void {
@@ -86,7 +90,7 @@ export class WorkspaceDocumentState {
     const draft = this.drafts.get(oldKey);
     if (draft !== undefined) {
       this.drafts.delete(oldKey);
-      this.remember(this.key(owner, to), draft);
+      this.drafts.set(this.key(owner, to), draft);
     }
   }
 
@@ -108,7 +112,8 @@ export class WorkspaceDocumentState {
     this.conflict.set(null);
   }
 
-  keepLocal(conflict: WorkspaceConflict): void {
+  keepLocal(owner: string, conflict: WorkspaceConflict): void {
+    this.drafts.set(this.key(owner, conflict.path), { text: conflict.localText, baseRevision: conflict.disk.revision });
     this.draft.set(conflict.localText);
     this.editing.set(true);
     this.conflict.set(null);

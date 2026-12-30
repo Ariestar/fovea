@@ -31,8 +31,8 @@ fn branch_carries_only_selected_messages_and_cannot_cross_homes() {
         json!({"homeId":home,"conversationId":child["id"]}),
     )
     .unwrap();
-    assert_eq!(messages.as_array().unwrap().len(), 1);
-    assert_eq!(messages[0]["text"], "只带走这个");
+    assert_eq!(messages["items"].as_array().unwrap().len(), 1);
+    assert_eq!(messages["items"][0]["text"], "只带走这个");
     let other = rpc("homes.create", json!({"name":"Work"})).unwrap();
     assert!(
         rpc(

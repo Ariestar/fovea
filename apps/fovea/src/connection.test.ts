@@ -226,6 +226,9 @@ class FakeBackend {
       case "runs.active":
         reply([]);
         return;
+      case "queue.list":
+        reply({ items: [] });
+        return;
       case "conversations.bindAgent":
         reply({
           lineId: String(params.conversationId ?? ""),
@@ -558,6 +561,38 @@ test("a sequence gap error resumes explicitly from the cursor without duplicatin
 
   expect(store.currentRun()).toBe(null);
   expect(store.notesFor("c1").length).toBe(0);
+  expect(backend.transports.reduce((total, t) => total + t.prompts.length, 0)).toBe(1);
+});
+
+test("a subscription lag error resumes from the cursor instead of failing the run", async () => {
+  const { store, backend } = makeHarness();
+  expect(await store.connect(URL, TOKEN)).toBe(true);
+  expect(await store.send("产生背压")).toBe("prompted");
+  const transport = backend.transports[0];
+  const runId = store.currentRun()?.id ?? "";
+  transport.emit({ type: "delta", id: runId, seq: 1, text: "一" });
+  expect(store.currentRun()?.text).toBe("一");
+
+  // Backpressure is a subscription failure with a structured code and a
+  // message that mentions neither "sequence gap" nor "offline".
+  transport.emit({
+    type: "error",
+    id: runId,
+    code: "SUBSCRIBER_LAGGED",
+    message: "subscriber fell behind; resume from last sequence",
+  });
+  expect(transport.resumes).toEqual([{ type: "resume", id: runId, after: 1 }]);
+  expect(store.currentRun()?.id).toBe(runId);
+  expect(store.notesFor("c1")).toEqual([]);
+  expect(transport.prompts.length).toBe(1);
+
+  transport.emit({ type: "delta", id: runId, seq: 1, text: "一" });
+  transport.emit({ type: "delta", id: runId, seq: 2, text: "二" });
+  transport.emit({ type: "done", id: runId, seq: 3 });
+  await flush();
+
+  expect(store.currentRun()).toBe(null);
+  expect(store.notesFor("c1")).toEqual([]);
   expect(backend.transports.reduce((total, t) => total + t.prompts.length, 0)).toBe(1);
 });
 

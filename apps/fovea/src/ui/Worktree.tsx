@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { PageDialog } from "./PageDialog";
 import { Badge, Dot, Glyph, Press } from "./atoms";
@@ -44,21 +44,19 @@ export function Worktree(props: {
           {store.home()?.name ?? ""}
         </Text>
       }
-      class="max-w-[920px]"
+      class="max-w-[800px]"
     >
-      <View class="flex-row border-b border-rule-soft bg-surface/50">
+      <View class="flex-row flex-wrap items-center gap-[16px] pb-[16px] border-b border-rule-soft">
         <Each of={stats()} key={(item) => item.id}>
-          {(item, index) => (
+          {(item) => (
             <View
               testID={`worktree-stat-${item().id}`}
-              class={`flex-1 min-w-0 px-[16px] py-[10px] flex-col gap-[2px] ${
-                index() < stats().length - 1 ? "border-r border-rule-soft" : ""
-              }`}
+              class="flex-row items-center gap-[6px] rounded-(--radius-control) border border-rule-soft bg-surface px-[10px] py-[6px]"
             >
               <Text class="text-(--size-caption) text-subtle" style={{ numberOfLines: 1 }}>
                 {item().label}
               </Text>
-              <Text class={`text-(--size-title) font-semibold ${item().tone}`}>
+              <Text class={`text-(--size-label) font-semibold ${item().tone}`}>
                 {String(item().value)}
               </Text>
             </View>
@@ -66,7 +64,7 @@ export function Worktree(props: {
         </Each>
       </View>
 
-      <View class="flex-col p-[8px]">
+      <View class="flex-col rounded-(--radius-panel) border border-rule-soft bg-card p-[8px] shadow-sm">
         <If
           when={rows().length > 0}
           else={
@@ -89,13 +87,14 @@ export function Worktree(props: {
                 return (
                   <Press
                     testID={`worktree-row-${conversation().id}`}
-                    label={`打开分支：${conversation().title}`}
+                    label={`${t("command.branch")} · ${conversation().title}`}
+                    selected={active()}
                     onPress={() => {
                       props.onSelect(conversation().id);
                       props.onClose();
                     }}
                     class={`w-full min-h-[48px] px-[10px] py-[8px] justify-start gap-[9px] rounded-(--radius-control) border ${
-                      active() ? "border-ring bg-surface" : "border-transparent"
+                      active() ? "border-rule bg-surface" : "border-transparent hover:bg-hover/40"
                     }`}
                     style={transitionStyle("background-color, border-color", "fast")}
                   >

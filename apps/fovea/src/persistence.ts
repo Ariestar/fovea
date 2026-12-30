@@ -28,7 +28,7 @@ export interface AgentCapabilityCache {
   options: CapabilityOption[];
   mode: string | null;
   modes: CapabilityMode[];
-  commands: { name: string; description: string }[];
+  commands: { name: string; description: string; inputHint?: string }[];
 }
 
 export interface UiPrefs {
@@ -206,7 +206,7 @@ function capabilities(value: unknown): Record<string, AgentCapabilityCache> {
         });
       }
     }
-    const commands: { name: string; description: string }[] = [];
+    const commands: { name: string; description: string; inputHint?: string }[] = [];
     if (Array.isArray(candidate.commands)) {
       for (const command of candidate.commands) {
         if (!command || typeof command !== "object") continue;
@@ -215,6 +215,7 @@ function capabilities(value: unknown): Record<string, AgentCapabilityCache> {
         commands.push({
           name: entry.name,
           description: typeof entry.description === "string" ? entry.description : "",
+          ...(typeof entry.inputHint === "string" && entry.inputHint ? { inputHint: entry.inputHint } : {}),
         });
       }
     }

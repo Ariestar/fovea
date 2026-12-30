@@ -1,18 +1,10 @@
 import { keymap, Text, View } from "nsh";
 import { PageDialog } from "./PageDialog";
-import { Glyph, Press } from "./atoms";
+import { Glyph } from "./atoms";
 import { t } from "nsh/i18n";
 
 /** Lists only shortcuts the app really binds; no prototype-only keys. */
 export function KeyboardShortcuts(props: { onClose: () => void }) {
-  const rows = [
-    { id: "command-palette", keys: [keymap.label("mod+k")], label: "Open command palette" },
-    { id: "park", keys: ["P"], label: "Park a thought" },
-    { id: "contemplate", keys: ["T"], label: "Contemplate" },
-    { id: "spotlight", keys: ["F"], label: "Toggle spotlight" },
-    { id: "shortcuts", keys: ["?", keymap.label("ctrl+/")], label: "Keyboard shortcuts" },
-    { id: "close", keys: ["Esc"], label: "Close dialog or overlay" },
-  ];
   return (
     <PageDialog
       testID="shortcuts-overlay"
@@ -24,31 +16,47 @@ export function KeyboardShortcuts(props: { onClose: () => void }) {
       backTestID="shortcuts-close"
       class="max-w-[620px]"
     >
-      <View class="flex-col">
-        <Each of={rows} key={(row) => row.id}>
-          {(row, index) => (
-            <View
-              testID={`shortcut-${row().id}`}
-              class={`flex-row items-center gap-[8px] min-h-[30px] ${
-                index() < rows.length - 1 ? "border-b border-rule-soft" : ""
-              }`}
-            >
-              <View class="w-[116px] shrink-0 flex-row items-center gap-[4px]">
-                <Each of={row().keys} key="index">
-                  {(key) => (
-                    <View class="h-[20px] min-w-[20px] px-[5px] rounded-[5px] border border-rule-soft bg-surface items-center justify-center">
-                      <Text class="text-(--size-caption) font-mono text-muted-foreground">
-                        {key()}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-              </View>
-              <Text class="flex-1 text-(--size-caption) text-ink">{row().label}</Text>
-            </View>
-          )}
-        </Each>
-      </View>
+      <ShortcutList />
     </PageDialog>
+  );
+}
+
+export function ShortcutList() {
+  const rows = [
+    { id: "command-palette", keys: [keymap.label("mod+k")], label: t("settings.shortcuts.palette") },
+    { id: "park", keys: ["P"], label: t("settings.shortcuts.park") },
+    { id: "contemplate", keys: ["T"], label: t("settings.shortcuts.contemplate") },
+    { id: "spotlight", keys: ["F"], label: t("settings.shortcuts.spotlight") },
+    { id: "shortcuts", keys: ["?", keymap.label("ctrl+/")], label: t("settings.shortcuts.shortcuts") },
+    { id: "message-menu", keys: ["Shift+F10"], label: t("settings.shortcuts.messageMenu") },
+    { id: "workspace-find", keys: [keymap.label("mod+f")], label: t("settings.shortcuts.workspaceFind") },
+    { id: "workspace-save", keys: [keymap.label("mod+s")], label: t("settings.shortcuts.workspaceSave") },
+    { id: "agent-tui", keys: [keymap.label("mod+k")], label: t("settings.shortcuts.agentTui") },
+    { id: "close", keys: ["Esc"], label: t("settings.shortcuts.close") },
+  ];
+  return (
+    <View class="flex-col">
+      <Each of={rows} key={(row) => row.id}>
+        {(row) => (
+          <View
+            testID={`shortcut-${row().id}`}
+            class="min-h-[48px] flex-row items-center gap-[12px] border-b border-rule-soft py-[10px]"
+          >
+            <View class="w-[120px] shrink-0 flex-row items-center gap-[4px]">
+              <Each of={row().keys} key="index">
+                {(key) => (
+                  <View class="h-[22px] min-w-[22px] px-[6px] rounded-(--radius-control) border border-rule bg-card items-center justify-center">
+                    <Text class="text-(--size-caption) font-mono text-muted-foreground">
+                      {key()}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+            <Text class="flex-1 text-(--size-label) text-ink">{row().label}</Text>
+          </View>
+        )}
+      </Each>
+    </View>
   );
 }

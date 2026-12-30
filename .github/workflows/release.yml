@@ -1,0 +1,45 @@
+name: Release manifest
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version label
+        required: true
+        default: dev
+
+permissions:
+  contents: read
+
+jobs:
+  manifest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - name: Build daemon
+        run: cargo build --release --locked -p fovead
+      - name: Generate and verify manifest
+        shell: pwsh
+        env:
+          FOVEA_SIGNING_KEY_PEM: ${{ secrets.FOVEA_SIGNING_KEY_PEM }}
+        run: |
+          $key = Join-Path $env:RUNNER_TEMP "fovea-release-key.pem"
+          if ($env:FOVEA_SIGNING_KEY_PEM) {
+            Set-Content -Path $key -Value $env:FOVEA_SIGNING_KEY_PEM -Encoding ascii
+            $env:FOVEA_SIGNING_KEY = $key
+            bun scripts/release-manifest.ts release-manifest.json target/release/fovead.exe
+            bun scripts/release-manifest.ts --verify release-manifest.json
+          } else {
+            Write-Warning "FOVEA_SIGNING_KEY_PEM is not configured; producing an unsigned manifest"
+            bun scripts/release-manifest.ts release-manifest.json target/release/fovead.exe
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fovea-release-${{ inputs.version }}
+          path: |
+            release-manifest.json
+            target/release/fovead.exe
