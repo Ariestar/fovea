@@ -181,6 +181,8 @@ function cloneMerge(item: FixtureMerge): FixtureMerge {
  * server-stored user messages) without a socket.
  */
 export class FakeTransport implements TransportLike {
+  extraDetected: Array<{ id: string; name: string; executable: string; args: string[] }> = [];
+
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   private readonly homes: FixtureHome[];
   private readonly agents: FixtureAgent[];
@@ -228,10 +230,35 @@ export class FakeTransport implements TransportLike {
     ["README.md", "# Fovea\n\n演示工作区的 README。\n"],
     ["src/main.ts", "export const focus = 'fovea';\n"],
   ]);
+  private gitFiles: { path: string; status: string; staged: boolean; unstaged: boolean }[] = [];
+  private gitHistory: {
+    hash: string;
+    short: string;
+    subject: string;
+    author: string;
+    date: string;
+    patch: string;
+  }[] = [];
+  private gitAhead = 1;
+  private gitBranch = "feat/attention-shell";
+  private gitBranches = ["feat/attention-shell", "main"];
   private counter = 0;
   private closed = false;
 
   constructor() {
+    this.gitFiles = [{ path: "src/main.ts", status: "M", staged: false, unstaged: true }];
+    const seedHash = "a".repeat(40);
+    this.gitHistory = [
+      {
+        hash: seedHash,
+        short: seedHash.slice(0, 7),
+        subject: "feat: seed workspace",
+        author: "Fovea",
+        date: "2026-12-29T10:00:00Z",
+        patch:
+          "diff --git a/src/main.ts b/src/main.ts\n--- a/src/main.ts\n+++ b/src/main.ts\n@@ -1 +1 @@\n-export const focus = 'old';\n+export const focus = 'fovea';\n",
+      },
+    ];
     this.homes = [
       { id: "home_studio", name: "Studio", isDefault: true },
       { id: "home_second", name: "第二空间", isDefault: false },
@@ -455,6 +482,23 @@ export class FakeTransport implements TransportLike {
         return this.projects
           .filter((project) => (project.homeId ?? "home_studio") === homeId)
           .map((project) => ({ ...project }));
+      case "projects.probe": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "projectId"], "projects.probe");
+        const project = this.projects.find(
+          (item) => item.id === params.projectId && item.homeId === homeId,
+        );
+        if (!project) throw new Error("project not found");
+        const missing = project.path.includes("missing");
+        return {
+          projectId: project.id,
+          name: project.name,
+          path: project.path,
+          exists: !missing,
+          ok: !missing,
+          detail: missing ? "project directory not found" : null,
+        };
+      }
       case "projects.create": {
         this.requireHome(homeId);
         this.rejectUnknownFields(params, ["homeId", "name", "path"], "projects.create");
@@ -531,6 +575,37 @@ export class FakeTransport implements TransportLike {
         this.agents.push(agent);
         return { ...agent };
       }
+      case "agents.discover": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId"], "agents.discover");
+        return [
+          {
+            id: "claude-code",
+            name: "Claude Code",
+            executable: "/usr/local/bin/claude-agent-acp",
+            args: [],
+          },
+          ...this.extraDetected,
+        ];
+      }
+      case "agents.probe": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "agentId"], "agents.probe");
+        const agent = this.agents.find(
+          (item) => item.id === params.agentId && item.homeId === homeId,
+        );
+        if (!agent) throw new Error("agent not found");
+        const executable = agent.executable ?? "";
+        const missing = !executable || executable.includes("missing");
+        return {
+          agentId: agent.id,
+          executable,
+          exists: !missing,
+          ok: !missing,
+          version: missing ? null : `${agent.name} 1.2.0`,
+          detail: missing ? "executable not found" : null,
+        };
+      }
       case "agents.delete": {
         this.requireHome(homeId);
         const index = this.agents.findIndex((agent) => agent.id === params.agentId && agent.homeId === homeId);
@@ -538,10 +613,71 @@ export class FakeTransport implements TransportLike {
         this.agents.splice(index, 1);
         return null;
       }
+      case "conversations.search": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "query"], "conversations.search");
+        const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
+        if (!query || [...query].length > 200) throw new Error("query must be 1..200 characters");
+        const hits: {
+          conversationId: string;
+          messageId: string;
+          title: string;
+          role: string;
+          snippet: string;
+        }[] = [];
+        for (const line of this.lines) {
+          if (this.homeOfLine(line.id) !== homeId) continue;
+          const messages = this.messages.get(line.id) ?? [];
+          for (const message of [...messages].reverse()) {
+            if (!message.text.toLowerCase().includes(query)) continue;
+            const text = message.text.trim();
+            hits.push({
+              conversationId: line.id,
+              messageId: message.id,
+              title: line.title,
+              role: message.role,
+              snippet: text.length > 160 ? `${text.slice(0, 160)}…` : text,
+            });
+            if (hits.length >= 20) return hits;
+          }
+        }
+        return hits;
+      }
       case "conversations.list":
         return this.lines
           .filter((line) => this.homeOfLine(line.id) === homeId)
           .map((line) => this.withScope(line));
+      case "conversations.rename": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "conversationId", "title"],
+          "conversations.rename",
+        );
+        const lineId = typeof params.conversationId === "string" ? params.conversationId : "";
+        const line = this.lines.find((item) => item.id === lineId);
+        if (!line || this.homeOfLine(line.id) !== homeId) throw new Error("line not found");
+        const title = typeof params.title === "string" ? params.title.trim() : "";
+        if (!title || [...title].length > 500) throw new Error("invalid line title");
+        line.title = title;
+        return { ...this.withScope(line) };
+      }
+      case "conversations.resetSession": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "conversationId", "agentId"],
+          "conversations.resetSession",
+        );
+        const lineId = typeof params.conversationId === "string" ? params.conversationId : "";
+        const line = this.lines.find((item) => item.id === lineId);
+        if (!line || this.homeOfLine(line.id) !== homeId) throw new Error("line not found");
+        const agent = this.agents.find(
+          (item) => item.id === params.agentId && item.homeId === homeId,
+        );
+        if (!agent) throw new Error("agent not found");
+        return { cleared: 1 };
+      }
       case "conversations.bindProject": {
         this.requireHome(homeId);
         this.rejectUnknownFields(
@@ -908,27 +1044,82 @@ export class FakeTransport implements TransportLike {
         this.requireHome(homeId);
         this.rejectUnknownFields(params, ["homeId", "agentId", "path", "conversationId", "projectId"], "workspace.files");
         const path = typeof params.path === "string" ? params.path : "";
-        if (path === "src") {
-          return {
-            path,
-            entries: [
-              { name: "main.ts", path: "src/main.ts", kind: "file" },
-              { name: "components", path: "src/components", kind: "dir" },
-            ],
-            truncated: false,
-          };
-        }
-        if (path) {
-          return { path, entries: [], truncated: false };
+        const dirs = new Set<string>();
+        const files: { name: string; path: string; kind: "file" }[] = [];
+        if (path === "" || path === "src") dirs.add(path === "" ? "src" : "components");
+        for (const file of this.workspaceFiles.keys()) {
+          if (path === "") {
+            const slash = file.indexOf("/");
+            if (slash < 0) files.push({ name: file, path: file, kind: "file" });
+            else dirs.add(file.slice(0, slash));
+          } else if (file.startsWith(`${path}/`)) {
+            const rest = file.slice(path.length + 1);
+            if (!rest.includes("/")) files.push({ name: rest, path: file, kind: "file" });
+          }
         }
         return {
-          path: "",
+          path,
           entries: [
-            { name: "src", path: "src", kind: "dir" },
-            { name: "README.md", path: "README.md", kind: "file" },
+            ...Array.from(dirs)
+              .sort()
+              .map((name) => ({ name, path: path ? `${path}/${name}` : name, kind: "dir" as const })),
+            ...files,
           ],
           truncated: false,
         };
+      }
+      case "workspace.stamp": {
+        this.requireHome(homeId);
+        return { stamp: "fake-workspace-stamp" };
+      }
+      case "workspace.index": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId"],
+          "workspace.index",
+        );
+        return {
+          files: Array.from(this.workspaceFiles.keys())
+            .sort()
+            .map((path) => ({
+              name: path.split("/").pop() ?? path,
+              path,
+              kind: "file",
+            })),
+          truncated: false,
+        };
+      }
+      case "workspace.search": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId", "query"],
+          "workspace.search",
+        );
+        const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
+        if (!query || [...query].length > 200) throw new Error("query must be 1..200 characters");
+        const results: { path: string; name: string; line: number; text: string }[] = [];
+        let truncated = false;
+        for (const [path, text] of Array.from(this.workspaceFiles.entries()).sort(([a], [b]) =>
+          a.localeCompare(b),
+        )) {
+          for (const [index, line] of text.split("\n").entries()) {
+            if (!line.toLowerCase().includes(query)) continue;
+            if (results.length >= 50) {
+              truncated = true;
+              break;
+            }
+            results.push({
+              path,
+              name: path.split("/").pop() ?? path,
+              line: index + 1,
+              text: line.trim().slice(0, 240),
+            });
+          }
+          if (truncated) break;
+        }
+        return { results, truncated };
       }
       case "workspace.read": {
         this.requireHome(homeId);
@@ -955,15 +1146,279 @@ export class FakeTransport implements TransportLike {
         this.workspaceFiles.set(path, text);
         return { path, text, truncated: false, revision: `fake-${text.length}` };
       }
+      case "workspace.create": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "path", "conversationId", "projectId"],
+          "workspace.create",
+        );
+        const path = typeof params.path === "string" ? params.path.trim() : "";
+        if (!path) throw new Error("path must not be empty");
+        if (path.startsWith("/") || path.split("/").some((part) => part === ".." || part === ".")) {
+          throw new Error("path must stay inside the workspace");
+        }
+        if (this.workspaceFiles.has(path)) throw new Error(`path already exists: ${path}`);
+        this.workspaceFiles.set(path, "");
+        return { path, text: "", truncated: false, revision: "fake-0" };
+      }
+      case "workspace.rename": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "from", "to", "conversationId", "projectId"],
+          "workspace.rename",
+        );
+        const from = typeof params.from === "string" ? params.from : "";
+        const to = typeof params.to === "string" ? params.to : "";
+        if (!from || !to) throw new Error("paths must not be empty");
+        const escapes = (path: string) =>
+          path.startsWith("/") || path.includes("\\") || path.split("/").some((part) => part === ".." || part === ".");
+        if (escapes(from) || escapes(to)) throw new Error("path must stay inside the workspace");
+        const text = this.workspaceFiles.get(from);
+        if (text === undefined) throw new Error(`path is not available: ${from}`);
+        if (this.workspaceFiles.has(to)) throw new Error(`destination already exists: ${to}`);
+        this.workspaceFiles.delete(from);
+        this.workspaceFiles.set(to, text);
+        return { from, to };
+      }
+      case "workspace.delete": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "path", "conversationId", "projectId"],
+          "workspace.delete",
+        );
+        const path = typeof params.path === "string" ? params.path : "";
+        if (!path) throw new Error("path must not be empty");
+        if (!this.workspaceFiles.has(path)) throw new Error(`file not found: ${path}`);
+        this.workspaceFiles.delete(path);
+        return { path };
+      }
       case "git.status": {
         this.requireHome(homeId);
         this.rejectUnknownFields(params, ["homeId", "agentId", "conversationId", "projectId"], "git.status");
         return {
           isGit: true,
-          branch: "feat/attention-shell",
-          ahead: 1,
+          branch: this.gitBranch,
+          hasUpstream: true,
+          ahead: this.gitAhead,
           behind: 0,
-          files: [{ path: "src/main.ts", status: "M" }],
+          files: this.gitFiles.map((file) => ({ ...file })),
+        };
+      }
+      case "git.stage": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "path", "conversationId", "projectId"],
+          "git.stage",
+        );
+        const path = typeof params.path === "string" ? params.path : "";
+        const file = this.gitFiles.find((item) => item.path === path);
+        if (!file) throw new Error(`pathspec '${path}' did not match any files`);
+        file.staged = true;
+        file.unstaged = false;
+        return {
+          isGit: true,
+          branch: this.gitBranch,
+          hasUpstream: true,
+          ahead: this.gitAhead,
+          behind: 0,
+          files: this.gitFiles.map((item) => ({ ...item })),
+        };
+      }
+      case "git.stageAll": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId"],
+          "git.stageAll",
+        );
+        for (const file of this.gitFiles) {
+          file.staged = true;
+          file.unstaged = false;
+        }
+        return {
+          isGit: true,
+          branch: this.gitBranch,
+          hasUpstream: true,
+          ahead: this.gitAhead,
+          behind: 0,
+          files: this.gitFiles.map((item) => ({ ...item })),
+        };
+      }
+      case "git.unstageAll": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId"],
+          "git.unstageAll",
+        );
+        for (const file of this.gitFiles) {
+          file.staged = false;
+          file.unstaged = true;
+        }
+        return {
+          isGit: true,
+          branch: this.gitBranch,
+          hasUpstream: true,
+          ahead: this.gitAhead,
+          behind: 0,
+          files: this.gitFiles.map((item) => ({ ...item })),
+        };
+      }
+      case "git.unstage": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "path", "conversationId", "projectId"],
+          "git.unstage",
+        );
+        const path = typeof params.path === "string" ? params.path : "";
+        const file = this.gitFiles.find((item) => item.path === path);
+        if (!file) throw new Error(`pathspec '${path}' did not match any files`);
+        file.staged = false;
+        file.unstaged = true;
+        return {
+          isGit: true,
+          branch: this.gitBranch,
+          hasUpstream: true,
+          ahead: this.gitAhead,
+          behind: 0,
+          files: this.gitFiles.map((item) => ({ ...item })),
+        };
+      }
+      case "git.commit": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "message", "conversationId", "projectId"],
+          "git.commit",
+        );
+        const message = typeof params.message === "string" ? params.message.trim() : "";
+        if (!message) throw new Error("commit message must not be empty");
+        if (!this.gitFiles.some((file) => file.staged)) {
+          throw new Error("git commit failed: nothing to commit");
+        }
+        this.gitFiles = [];
+        this.gitAhead += 1;
+        const hash = (++this.counter).toString(16).padStart(40, "c");
+        this.gitHistory.unshift({
+          hash,
+          short: hash.slice(0, 7),
+          subject: message,
+          author: "You",
+          date: "2026-12-30T02:00:00Z",
+          patch:
+            "diff --git a/src/main.ts b/src/main.ts\n--- a/src/main.ts\n+++ b/src/main.ts\n@@ -1 +1 @@\n-export const focus = 'old';\n+export const focus = 'fovea';\n",
+        });
+        return {
+          isGit: true,
+          branch: this.gitBranch,
+          hasUpstream: true,
+          ahead: this.gitAhead,
+          behind: 0,
+          files: [],
+        };
+      }
+      case "git.branch.create": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId", "name"],
+          "git.branch.create",
+        );
+        const name = String(params.name ?? "").trim();
+        if (!name || name.startsWith("-") || /\s/.test(name)) {
+          throw new Error("invalid branch name");
+        }
+        if (this.gitBranches.includes(name)) {
+          throw new Error(`branch already exists: ${name}`);
+        }
+        this.gitBranches.push(name);
+        this.gitBranch = name;
+        return { branch: name };
+      }
+      case "git.branches": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId"],
+          "git.branches",
+        );
+        return {
+          branches: this.gitBranches.map((name) => ({
+            name,
+            current: name === this.gitBranch,
+          })),
+        };
+      }
+      case "git.switch": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId", "branch"],
+          "git.switch",
+        );
+        const branch = typeof params.branch === "string" ? params.branch : "";
+        if (!branch || branch.startsWith("-") || branch !== branch.trim()) {
+          throw new Error("invalid branch name");
+        }
+        if (!this.gitBranches.includes(branch)) {
+          throw new Error(`git switch failed: invalid reference: ${branch}`);
+        }
+        if (this.gitFiles.length > 0) {
+          throw new Error(
+            "working tree has uncommitted changes; commit them before switching branches",
+          );
+        }
+        this.gitBranch = branch;
+        return {
+          isGit: true,
+          branch: this.gitBranch,
+          hasUpstream: true,
+          ahead: this.gitAhead,
+          behind: 0,
+          files: [],
+        };
+      }
+      case "git.log": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId", "limit"],
+          "git.log",
+        );
+        return {
+          commits: this.gitHistory.map(({ patch: _patch, ...commit }) => ({ ...commit })),
+        };
+      }
+      case "git.show": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(
+          params,
+          ["homeId", "agentId", "conversationId", "projectId", "hash"],
+          "git.show",
+        );
+        const hash = typeof params.hash === "string" ? params.hash : "";
+        if (!/^[0-9a-f]{4,40}$/.test(hash)) throw new Error("invalid commit hash");
+        const commit = this.gitHistory.find((item) => item.hash.startsWith(hash));
+        if (!commit) throw new Error(`unknown commit: ${hash}`);
+        return { hash: commit.hash, patch: commit.patch, truncated: false };
+      }
+      case "git.push": {
+        this.requireHome(homeId);
+        this.rejectUnknownFields(params, ["homeId", "agentId", "conversationId", "projectId"], "git.push");
+        if (this.gitAhead <= 0) throw new Error("git push failed: no upstream or nothing to push");
+        this.gitAhead = 0;
+        return {
+          isGit: true,
+          branch: this.gitBranch,
+          hasUpstream: true,
+          ahead: 0,
+          behind: 0,
+          files: this.gitFiles.map((file) => ({ ...file })),
         };
       }
       case "git.diff": {
@@ -1122,6 +1577,88 @@ export class FakeTransport implements TransportLike {
     this.append(request.conversationId, userMessage);
     const prompt: ActivePrompt = { request, cancelled: false, timers: [] };
     this.active.set(request.id, prompt);
+    if (request.text.includes("思考")) {
+      prompt.timers.push(
+        setTimeout(() => {
+          if (prompt.cancelled) return;
+          this.emit({
+            type: "thought",
+            id: request.id,
+            text: "先检查权限边界，再决定最小验证步骤。",
+          });
+        }, 5) as unknown as number,
+      );
+    }
+    if (request.text.includes("命令")) {
+      prompt.timers.push(
+        setTimeout(() => {
+          if (prompt.cancelled) return;
+          this.emit({
+            type: "commands",
+            id: request.id,
+            commands: [
+              { name: "compact", description: "压缩当前会话上下文" },
+              { name: "review", description: "审查当前改动" },
+            ],
+          });
+        }, 5) as unknown as number,
+      );
+    }
+    if (request.text.includes("不支持模型")) {
+      prompt.timers.push(
+        setTimeout(() => {
+          if (prompt.cancelled) return;
+          this.emit({
+            type: "config",
+            id: request.id,
+            current: null,
+            models: [],
+            configs: [],
+            mode: null,
+            modes: [],
+          });
+        }, 5) as unknown as number,
+      );
+    }
+    if (request.text.includes("模型") && !request.text.includes("不支持模型")) {
+      prompt.timers.push(
+        setTimeout(() => {
+          if (prompt.cancelled) return;
+          const thought =
+            request.config?.find((item) => item.id === "thought_level")?.value ?? "medium";
+          this.emit({
+            type: "config",
+            id: request.id,
+            current: request.model?.startsWith("model-") ? request.model : "model-1",
+            models: [
+              { value: "model-1", name: "Model 1" },
+              { value: "model-2", name: "Model 2" },
+            ],
+            configs: [
+              {
+                id: "thought_level",
+                name: "Reasoning",
+                current: thought,
+                values: [
+                  { value: "low", name: "Low" },
+                  { value: "medium", name: "Medium" },
+                  { value: "high", name: "High" },
+                ],
+              },
+            ],
+            mode:
+              request.mode && ["default", "plan", "accept_edits"].includes(request.mode)
+                ? request.mode
+                : "default",
+            modes: [
+              { id: "default", name: "Default", description: "Standard" },
+              { id: "plan", name: "Plan", description: "Read-only planning" },
+              { id: "accept_edits", name: "Accept edits", description: "Apply edits directly" },
+            ],
+          });
+        }, 5) as unknown as number,
+      );
+    }
     if (request.text.includes("权限")) {
       prompt.permissionRequestId = this.id("perm");
       const requestId = prompt.permissionRequestId;
@@ -1172,7 +1709,13 @@ export class FakeTransport implements TransportLike {
       prompt.timers.push(
         setTimeout(() => {
           if (prompt.cancelled) return;
-          const reply = "收到。先做最小的一步，证据留在右侧。";
+          const configEcho = [
+            ...(request.config ?? []).map((item) => `${item.id}=${item.value}`),
+            ...(request.mode ? [`mode=${request.mode}`] : []),
+          ].join(",");
+          const reply = configEcho
+            ? `收到（${configEcho}）。先做最小的一步，证据留在右侧。`
+            : "收到。先做最小的一步，证据留在右侧。";
           this.append(request.conversationId, {
             id: this.id("msg"),
             role: "assistant",
@@ -1207,7 +1750,7 @@ export class FakeTransport implements TransportLike {
       );
     };
     if (allowed) {
-      emitStep(140, () => {
+      emitStep(2500, () => {
         this.emit({
           type: "tool",
           id: runId,
@@ -1226,7 +1769,7 @@ export class FakeTransport implements TransportLike {
           ],
         });
       });
-      emitStep(650, () => {
+      emitStep(4200, () => {
         this.emit({
           type: "tool",
           id: runId,

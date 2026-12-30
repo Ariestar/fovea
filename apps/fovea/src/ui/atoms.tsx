@@ -1,12 +1,18 @@
 import { Image, Text, View } from "nsh";
-import type { ImageAsset, JSX, ViewStyle } from "nsh";
+import type { Bounds, ImageAsset, JSX, ViewStyle } from "nsh";
 import { Button } from "nsh/base";
 import { transitionStyle } from "./motion";
+import arrowLeftIcon from "./icons/arrow-left.svg";
+import arrowUpIcon from "./icons/arrow-up.svg";
 import asteriskIcon from "./icons/asterisk.svg";
 import branchIcon from "./icons/branch.svg";
 import chevronIcon from "./icons/chevron.svg";
+import checkIcon from "./icons/check.svg";
+import circleFilledIcon from "./icons/circle-filled.svg";
+import circleIcon from "./icons/circle.svg";
 import clockIcon from "./icons/clock.svg";
 import closeIcon from "./icons/close.svg";
+import copyIcon from "./icons/copy.svg";
 import diamondIcon from "./icons/diamond.svg";
 import homeIcon from "./icons/home.svg";
 import keyboardIcon from "./icons/keyboard.svg";
@@ -14,9 +20,11 @@ import menuIcon from "./icons/menu.svg";
 import panelIcon from "./icons/panel.svg";
 import panelLeftIcon from "./icons/panel-left.svg";
 import plusIcon from "./icons/plus.svg";
+import resetIcon from "./icons/reset.svg";
 import searchIcon from "./icons/search.svg";
 import settingsIcon from "./icons/settings.svg";
 import sparkleIcon from "./icons/sparkle.svg";
+import terminalIcon from "./icons/terminal.svg";
 import worktreeIcon from "./icons/worktree.svg";
 
 /** The prototype's marks, drawn as monochrome vector icons that follow the text color. */
@@ -38,13 +46,24 @@ const marks: Record<string, ImageAsset> = {
   "⚙": settingsIcon,
   "⌕": searchIcon,
   "⌨": keyboardIcon,
+  "↻": resetIcon,
+  "⧉": copyIcon,
+  ">_": terminalIcon,
+  "✓": checkIcon,
+  "○": circleIcon,
+  "●": circleFilledIcon,
+  "✕": closeIcon,
+  "↑": arrowUpIcon,
+  "←": arrowLeftIcon,
 };
 
 /** A pressable button with the app's hover, pressed, focus and disabled look. */
 export function Press(props: {
   onPress?: () => void;
+  onLayout?: (event: { bounds: Bounds }) => void;
   disabled?: boolean;
   expanded?: boolean;
+  selected?: boolean;
   testID?: string;
   label?: string;
   class?: string;
@@ -63,8 +82,10 @@ export function Press(props: {
       accessibilityLabel={props.label}
       disabled={props.disabled}
       expanded={props.expanded}
+      selected={props.selected}
       tooltip={props.tooltip}
       onPress={props.onPress}
+      onLayout={props.onLayout}
       style={{
         ...transitionStyle("background-color, border-color, color, opacity", "fast"),
         ...(props.style ?? {}),

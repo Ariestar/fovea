@@ -1,9 +1,6 @@
 import { Text, View } from "nsh";
 import type { JSX } from "nsh";
 
-/** Shared dialog geometry used by every modal form. */
-export const dialogClass =
-  "w-[92%] m-auto shrink rounded-(--radius-panel) border border-rule bg-card p-[14px] gap-[10px]";
 export const fieldClass =
   "h-[34px] px-[9px] rounded-(--radius-control) border border-rule-soft bg-background text-(--size-label) text-ink";
 export const areaClass =

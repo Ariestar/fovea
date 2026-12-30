@@ -1,10 +1,11 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Dialog, Input, Tab, Tabs } from "nsh/base";
+import { Input, Tab, Tabs } from "nsh/base";
 import { Badge, Glyph, Press } from "./atoms";
-import { dialogActionClass, dialogClass, fieldClass, Labeled } from "./dialogParts";
+import { fieldClass, Labeled } from "./dialogParts";
 import type { PermissionMode } from "../transport";
 import type { AgentInfo } from "../model";
-import type { FoveaStore } from "../store";
+import type { AgentModelConfig, AgentProbe, DetectedAgent, FoveaStore } from "../store";
+import { t } from "nsh/i18n";
 
 type Section = "projects" | "agents";
 
@@ -12,56 +13,143 @@ function AgentRow(props: {
   agent: () => AgentInfo;
   projectName: () => string;
   active: () => boolean;
+  probe: () => AgentProbe | null;
+  probing: () => boolean;
+  modelConfig: () => AgentModelConfig | null;
+  commands: () => { name: string; description: string }[];
+  modes: () => { id: string; name: string }[];
   onEdit: () => void;
+  onTui: () => void;
+  onProbe: () => void;
   onDelete: () => void;
 }) {
+  const modelLine = () => {
+    const config = props.modelConfig();
+    if (!config) return null;
+    if (config.models.length === 0) return t("workbench.noModels");
+    const current = config.current ? t("workbench.modelCurrent", { model: config.current }) : "";
+    return `${t("workbench.modelsSummary", { count: config.models.length })}${current}`;
+  };
   return (
     <View
       testID={`agent-row-${props.agent().id}`}
-      class={`flex-row items-center gap-[8px] px-[8px] py-[6px] rounded-(--radius-control) border ${
+      class={`flex-col gap-[4px] px-[8px] py-[6px] rounded-(--radius-control) border ${
         props.active() ? "border-ring bg-surface" : "border-transparent"
       }`}
     >
-      <Press
-        onPress={props.onEdit}
-        label={`编辑 Agent ${props.agent().name}`}
-        class="flex-1 min-w-0 justify-start gap-[8px]"
-      >
-        <View class="flex-col flex-1 min-w-0 gap-[1px]">
-          <Text class="text-(--size-label) font-medium text-ink" style={{ numberOfLines: 1 }}>
-            {props.agent().name}
+      <View class="flex-row items-center gap-[8px]">
+        <Press
+          onPress={props.onEdit}
+          label={`编辑 Agent ${props.agent().name}`}
+          class="flex-1 min-w-0 justify-start gap-[8px]"
+        >
+          <View class="flex-col flex-1 min-w-0 gap-[1px]">
+            <Text class="text-(--size-label) font-medium text-ink" style={{ numberOfLines: 1 }}>
+              {props.agent().name}
+            </Text>
+            <Text class="text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
+              {props.agent().model ?? t("workbench.noModelSet")} · {props.projectName()} · {props.agent().executable ?? ""}
+            </Text>
+          </View>
+          {props.agent().permissionMode === "full_access" ? (
+            <Badge text={t("workbench.permissionFull")} tone="danger" />
+          ) : (
+            <Badge text="Ask" />
+          )}
+        </Press>
+        <Press
+          testID={`agent-tui-${props.agent().id}`}
+          onPress={props.onTui}
+          label={t("workbench.openTui")}
+          class="h-[26px] px-[7px]"
+        >
+          <Text class="text-(--size-caption) text-muted-foreground">TUI</Text>
+        </Press>
+        <Press
+          testID={`agent-probe-${props.agent().id}`}
+          onPress={props.onProbe}
+          disabled={props.probing()}
+          label={t("workbench.checkAgent", { name: props.agent().name })}
+          class="h-[26px] px-[7px]"
+        >
+          <Text class="text-(--size-caption) text-muted-foreground">
+            {props.probing() ? t("workbench.probing") : t("workbench.probe")}
           </Text>
-          <Text class="text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
-            {props.agent().model ?? "未设模型"} · {props.projectName()} · {props.agent().executable ?? ""}
+        </Press>
+        <Press
+          testID={`agent-delete-${props.agent().id}`}
+          onPress={props.onDelete}
+          label={t("workbench.deleteAgent", { name: props.agent().name })}
+          class="h-[26px] px-[7px]"
+        >
+          <Text class="text-(--size-caption) text-danger">{t("common.delete")}</Text>
+        </Press>
+      </View>
+      <If when={props.probe()}>
+        <View class="flex-row items-center gap-[6px]">
+          <Badge text={props.probe()?.ok ? t("common.available") : t("common.unavailable")} tone={props.probe()?.ok ? "ok" : "danger"} />
+          <Text
+            testID={`agent-probe-result-${props.agent().id}`}
+            class="flex-1 min-w-0 text-(--size-caption) font-mono text-subtle"
+            style={{ numberOfLines: 1 }}
+          >
+            {props.probe()?.version ?? props.probe()?.detail ?? props.probe()?.executable ?? ""}
           </Text>
         </View>
-        {props.agent().permissionMode === "full_access" ? (
-          <Badge text="完全访问" tone="danger" />
-        ) : (
-          <Badge text="Ask" />
-        )}
-      </Press>
-      <Press
-        testID={`agent-delete-${props.agent().id}`}
-        onPress={props.onDelete}
-        label={`删除 Agent ${props.agent().name}`}
-        class="h-[26px] px-[7px]"
-      >
-        <Text class="text-(--size-caption) text-danger">删除</Text>
-      </Press>
+      </If>
+      <If when={modelLine()}>
+        <Text
+          testID={`agent-models-${props.agent().id}`}
+          class="text-(--size-caption) font-mono text-subtle"
+          style={{ numberOfLines: 1 }}
+        >
+          {modelLine() ?? ""}
+        </Text>
+      </If>
+      <If when={props.modes().length > 0 || props.commands().length > 0}>
+        <Text
+          testID={`agent-capabilities-${props.agent().id}`}
+          class="text-(--size-caption) font-mono text-subtle"
+          style={{ numberOfLines: 1 }}
+        >
+          {t("workbench.capabilities", {
+            modes: props.modes().length,
+            commands: props.commands().length,
+          })}
+        </Text>
+      </If>
+      <If when={props.modes().length > 0}>
+        <Text
+          testID={`agent-modes-${props.agent().id}`}
+          class="text-(--size-caption) font-mono text-subtle"
+          style={{ numberOfLines: 1 }}
+        >
+          {props.modes().map((mode) => mode.name).join(" · ")}
+        </Text>
+      </If>
+      <If when={props.commands().length > 0}>
+        <Text
+          testID={`agent-commands-${props.agent().id}`}
+          class="text-(--size-caption) font-mono text-subtle"
+          style={{ numberOfLines: 1 }}
+        >
+          {props.commands().map((command) => `/${command.name}`).join(" ")}
+        </Text>
+      </If>
     </View>
   );
 }
 
-export function WorkbenchSettings(props: {
-  store: FoveaStore;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
+export function WorkbenchSettings(props: { store: FoveaStore }) {
   const store = props.store;
   const section = signal<Section>("projects");
   const projectName = signal("");
   const projectPath = signal("");
+  const probingId = signal<string | null>(null);
+  const probingProject = signal<string | null>(null);
+  if (store.connection() === "online" && store.detectedAgents().length === 0) {
+    void store.discoverAgents();
+  }
 
   const editingId = signal<string | null>(null);
   const agentName = signal("");
@@ -111,41 +199,46 @@ export function WorkbenchSettings(props: {
     });
     if (saved) resetAgentForm();
   };
+  const probeProject = async (projectId: string) => {
+    if (probingProject()) return;
+    probingProject.set(projectId);
+    await store.probeProject(projectId);
+    probingProject.set(null);
+  };
+  const probeAgent = async (agentId: string) => {
+    if (probingId()) return;
+    probingId.set(agentId);
+    await store.probeAgent(agentId);
+    probingId.set(null);
+  };
+  const addDetected = async (detected: DetectedAgent) => {
+    const saved = await store.saveAgent({
+      name: detected.name,
+      executable: detected.executable,
+      args: detected.args,
+      projectId: store.projects()[0]?.id ?? null,
+      model: null,
+      permissionMode: "ask",
+    });
+    if (saved) store.showNotice(t("workbench.agentAdded", { name: detected.name }));
+  };
   const projectNameOf = (projectId?: string | null) =>
-    store.projects().find((project) => project.id === projectId)?.name ?? "无项目";
+    store.projects().find((project) => project.id === projectId)?.name ?? t("workbench.noProject");
 
+  const tabClass = "h-[30px] px-[12px] items-center justify-center rounded-(--radius-control)";
   return (
-    <Dialog
-      animation="fade"
-      open={props.open}
-      onOpenChange={(event) => props.onOpenChange(event.open)}
-      accessibilityLabel="工作区与 Agent"
-      class={`${dialogClass} max-w-[640px] max-h-[82%]`}
-      backdropClass="bg-scrim/30"
-    >
-      <View class="flex-row items-center gap-[8px]">
-        <Glyph mark="⚙" />
-        <Text class="text-(--size-title) font-semibold text-ink flex-1">工作区与 Agent</Text>
-        <Press
-          testID="workbench-close"
-          onPress={() => props.onOpenChange(false)}
-          label="关闭工作区与 Agent"
-          class="w-[26px] h-[26px]"
-        >
-          <Glyph mark="×" />
-        </Press>
-      </View>
-
-      <Text class="text-(--size-caption) text-subtle leading-[1.6]">
-        项目是对话可绑定的工作目录；Agent 配置可执行文件、默认项目、模型与权限。所有配置保存在当前 Home。
-      </Text>
-
-      <Tabs class="flex-row gap-[4px]" accessibilityLabel="工作区设置分区">
+    <View class="flex-col gap-[20px]">
+      <Tabs
+        class="flex-row gap-[2px] self-start p-[2px] rounded-(--radius-inner) bg-surface"
+        orientation="horizontal"
+        indicatorClass="inset-y-0 rounded-(--radius-control) bg-card border border-rule-soft"
+        accessibilityLabel={t("settings.nav.workspace")}
+      >
         <Tab
           testID="workbench-tab-projects"
           selected={section() === "projects"}
           onPress={() => section.set("projects")}
-          class="h-[30px] px-[10px] items-center justify-center rounded-(--radius-control) border border-transparent selected:border-rule-soft selected:bg-surface"
+          class={tabClass}
         >
           <Text class="text-(--size-label) text-ink">Projects · {store.projects().length}</Text>
         </Tab>
@@ -153,7 +246,7 @@ export function WorkbenchSettings(props: {
           testID="workbench-tab-agents"
           selected={section() === "agents"}
           onPress={() => section.set("agents")}
-          class="h-[30px] px-[10px] items-center justify-center rounded-(--radius-control) border border-transparent selected:border-rule-soft selected:bg-surface"
+          class={tabClass}
         >
           <Text class="text-(--size-label) text-ink">Agents · {store.agents().length}</Text>
         </Tab>
@@ -172,51 +265,83 @@ export function WorkbenchSettings(props: {
               {(project) => (
                 <View
                   testID={`project-row-${project().id}`}
-                  class="flex-row items-center gap-[8px] px-[8px] py-[6px] rounded-(--radius-control) border border-rule-soft bg-surface"
+                  class="flex-col gap-[4px] px-[8px] py-[6px] rounded-(--radius-control) border border-rule-soft bg-surface"
                 >
-                  <View class="flex-col flex-1 min-w-0 gap-[1px]">
-                    <Text class="text-(--size-label) font-medium text-ink" style={{ numberOfLines: 1 }}>
-                      {project().name}
-                    </Text>
-                    <Text class="text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
-                      {project().path}
-                    </Text>
+                  <View class="flex-row items-center gap-[8px]">
+                    <View class="flex-col flex-1 min-w-0 gap-[1px]">
+                      <Text class="text-(--size-label) font-medium text-ink" style={{ numberOfLines: 1 }}>
+                        {project().name}
+                      </Text>
+                      <Text class="text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
+                        {project().path}
+                      </Text>
+                    </View>
+                    <Press
+                      testID={`project-probe-${project().id}`}
+                      onPress={() => void probeProject(project().id)}
+                      disabled={probingProject() === project().id}
+                      label={t("workbench.checkProject", { name: project().name })}
+                      class="h-[26px] px-[7px]"
+                    >
+                      <Text class="text-(--size-caption) text-muted-foreground">
+                        {probingProject() === project().id ? t("workbench.probing") : t("workbench.probe")}
+                      </Text>
+                    </Press>
+                    <Press
+                      testID={`project-delete-${project().id}`}
+                      onPress={() => void store.deleteProject(project().id)}
+                      label={t("workbench.deleteProject", { name: project().name })}
+                      class="h-[26px] px-[7px]"
+                    >
+                      <Text class="text-(--size-caption) text-danger">{t("common.delete")}</Text>
+                    </Press>
                   </View>
-                  <Press
-                    testID={`project-delete-${project().id}`}
-                    onPress={() => void store.deleteProject(project().id)}
-                    label={`删除项目 ${project().name}`}
-                    class="h-[26px] px-[7px]"
-                  >
-                    <Text class="text-(--size-caption) text-danger">删除</Text>
-                  </Press>
+                  <If when={store.projectProbes()[project().id]}>
+                    <View class="flex-row items-center gap-[6px]">
+                      <Badge
+                        text={store.projectProbes()[project().id]?.ok ? t("common.available") : t("common.unavailable")}
+                        tone={store.projectProbes()[project().id]?.ok ? "ok" : "danger"}
+                      />
+                      <Text
+                        testID={`project-probe-result-${project().id}`}
+                        class="flex-1 min-w-0 text-(--size-caption) font-mono text-subtle"
+                        style={{ numberOfLines: 1 }}
+                      >
+                        {store.projectProbes()[project().id]?.ok
+                          ? store.projectProbes()[project().id]?.path ?? ""
+                          : store.projectProbes()[project().id]?.detail ?? ""}
+                      </Text>
+                    </View>
+                  </If>
                 </View>
               )}
             </Each>
             <If when={store.projects().length === 0}>
               <Text class="py-[10px] text-(--size-caption) text-subtle">
-                还没有项目。添加一个本机文件夹后即可运行文件、Git、终端与 Agent。
+                {t("workbench.noProjects")}
               </Text>
             </If>
           </View>
 
           <View class="border-t border-rule-soft pt-[8px] flex-col gap-[7px]">
-            <Text class="text-(--size-caption) font-mono text-subtle">添加项目</Text>
-            <Labeled label="名称">
+            <Text class="text-(--size-caption) font-mono text-subtle">{t("workbench.addProject")}</Text>
+            <Labeled label={t("workbench.name")}>
               <Input
                 testID="project-name-input"
+                accessibilityLabel={t("workbench.name")}
                 value={projectName()}
                 onChange={(event) => projectName.set(event.value)}
-                placeholder="如 fovea"
+                placeholder={t("workbench.projectNamePlaceholder")}
                 class={fieldClass}
               />
             </Labeled>
-            <Labeled label="绝对路径">
+            <Labeled label={t("workbench.projectPath")}>
               <Input
                 testID="project-path-input"
+                accessibilityLabel={t("workbench.projectPath")}
                 value={projectPath()}
                 onChange={(event) => projectPath.set(event.value)}
-                placeholder="如 C:\dev\fovea 或 /home/me/fovea"
+                placeholder={t("workbench.projectPathPlaceholder")}
                 autoCapitalize="none"
                 autoCorrect={false}
                 class={fieldClass}
@@ -228,7 +353,7 @@ export function WorkbenchSettings(props: {
               disabled={!projectName().trim() || !projectPath().trim()}
               class="h-[30px] px-[12px] self-start bg-ink"
             >
-              <Text class="text-(--size-label) text-background font-medium">添加项目</Text>
+              <Text class="text-(--size-label) text-background font-medium">{t("workbench.addProject")}</Text>
             </Press>
           </View>
         </Scroll>
@@ -243,7 +368,18 @@ export function WorkbenchSettings(props: {
                   agent={agent}
                   projectName={() => projectNameOf(agent().projectId)}
                   active={() => editingId() === agent().id}
+                  probe={() => store.agentProbes()[agent().id] ?? null}
+                  probing={() => probingId() === agent().id}
+                  modelConfig={() => store.agentModelConfig(agent().id)}
+                  commands={() => store.commandsForAgent(agent().id)}
+                  modes={() => store.agentModesForAgent(agent().id)}
                   onEdit={() => editAgent(agent())}
+                  onTui={() => {
+                    store.selectAgent(agent().id);
+                    store.rightTab.set("terminal");
+                    void store.startAgentTui();
+                  }}
+                  onProbe={() => void probeAgent(agent().id)}
                   onDelete={() => {
                     void store.deleteAgent(agent().id).then((ok) => {
                       if (ok && editingId() === agent().id) resetAgentForm();
@@ -254,15 +390,78 @@ export function WorkbenchSettings(props: {
             </Each>
             <If when={store.agents().length === 0}>
               <Text class="py-[10px] text-(--size-caption) text-subtle">
-                还没有 Agent。添加一个 ACP 可执行文件后即可在当前 Home 发消息。
+                {t("workbench.noAgents")}
               </Text>
             </If>
+          </View>
+
+          <View
+            testID="detected-agents"
+            class="flex-col gap-[7px] rounded-(--radius-control) border border-rule-soft bg-background p-[9px]"
+          >
+            <View class="flex-row items-center gap-[6px]">
+              <Text class="flex-1 text-(--size-caption) font-medium text-subtle">{t("workbench.detected")}</Text>
+              <Press
+                testID="detected-agents-refresh"
+                label={t("workbench.redetect")}
+                onPress={() => {
+                  store.detectedAgents.set([]);
+                  void store.discoverAgents();
+                }}
+                class="h-[24px] px-[6px]"
+              >
+                <Text class="text-(--size-caption) text-muted-foreground">{t("common.refresh")}</Text>
+              </Press>
+            </View>
+            <If when={store.detectingAgents()}>
+              <Text class="text-(--size-caption) text-subtle">{t("workbench.detecting")}</Text>
+            </If>
+            <If when={!store.detectingAgents() && store.detectedAgents().length === 0}>
+              <Text class="text-(--size-caption) text-subtle">{t("workbench.noAdapter")}</Text>
+            </If>
+            <Each of={store.detectedAgents()} key={(item) => item.id}>
+              {(item) => (
+                <View
+                  testID={`detected-agent-${item().id}`}
+                  class="flex-row items-center gap-[8px]"
+                >
+                  <View class="flex-1 min-w-0 flex-col gap-[1px]">
+                    <Text class="text-(--size-label) font-medium text-ink">
+                      {item().name}
+                    </Text>
+                    <Text
+                      class="text-(--size-caption) font-mono text-subtle"
+                      style={{ numberOfLines: 1 }}
+                    >
+                      {item().executable}
+                    </Text>
+                  </View>
+                  <If
+                    when={store
+                      .agents()
+                      .some((agent) => agent.executable === item().executable)}
+                    else={
+                      <Press
+                        testID={`detected-agent-add-${item().id}`}
+                        label={`添加检测到的 Agent ${item().name}`}
+                        onPress={() => void addDetected(item())}
+                        class="h-[26px] px-[9px] rounded-(--radius-control) bg-ink"
+                      >
+                        <Text class="text-(--size-caption) text-background font-medium">{t("common.add")}</Text>
+                      </Press>
+                    }
+                  >
+                    <Badge text={t("workbench.added")} tone="ok" />
+                  </If>
+                </View>
+              )}
+            </Each>
           </View>
 
           <View class="border-t border-rule-soft pt-[8px] flex-col gap-[7px]">
             <View class="flex-row items-center">
               <Text class="flex-1 text-(--size-caption) font-mono text-subtle">
-                {editingId() ? `编辑 Agent · ${editingId()}` : "新建 Agent"}
+                {editingId() ? t("workbench.editingAgent", { id: editingId() ?? "" }) : t("workbench.newAgent")}
               </Text>
               <If when={editingId()}>
                 <Press
@@ -270,33 +469,36 @@ export function WorkbenchSettings(props: {
                   onPress={resetAgentForm}
                   class="h-[24px] px-[6px]"
                 >
-                  <Text class="text-(--size-caption) text-muted-foreground">取消编辑</Text>
+                  <Text class="text-(--size-caption) text-muted-foreground">{t("workbench.cancelEdit")}</Text>
                 </Press>
               </If>
             </View>
-            <Labeled label="名称">
+            <Labeled label={t("workbench.name")}>
               <Input
                 testID="agent-name-input"
+                accessibilityLabel={t("workbench.name")}
                 value={agentName()}
                 onChange={(event) => agentName.set(event.value)}
-                placeholder="如 Claude Code"
+                placeholder="Claude Code"
                 class={fieldClass}
               />
             </Labeled>
-            <Labeled label="ACP 可执行文件（绝对路径）">
+            <Labeled label={t("workbench.executable")}>
               <Input
                 testID="agent-executable-input"
+                accessibilityLabel={t("workbench.executable")}
                 value={agentExecutable()}
                 onChange={(event) => agentExecutable.set(event.value)}
-                placeholder="如 /usr/local/bin/claude-agent-acp"
+                placeholder="/usr/local/bin/claude-agent-acp"
                 autoCapitalize="none"
                 autoCorrect={false}
                 class={fieldClass}
               />
             </Labeled>
-            <Labeled label="启动参数（每行一个）">
+            <Labeled label={t("workbench.args")}>
               <Input
                 testID="agent-args-input"
+                accessibilityLabel={t("workbench.args")}
                 value={agentArgs()}
                 onChange={(event) => agentArgs.set(event.value)}
                 placeholder={"--acp"}
@@ -306,18 +508,19 @@ export function WorkbenchSettings(props: {
                 scrollbar={false}
               />
             </Labeled>
-            <Labeled label="模型（可选）">
+            <Labeled label={t("workbench.model")}>
               <Input
                 testID="agent-model-input"
+                accessibilityLabel={t("workbench.model")}
                 value={agentModel()}
                 onChange={(event) => agentModel.set(event.value)}
-                placeholder="如 claude-sonnet-5-6"
+                placeholder="claude-sonnet-5-6"
                 autoCapitalize="none"
                 autoCorrect={false}
                 class={fieldClass}
               />
             </Labeled>
-            <Labeled label="默认项目">
+            <Labeled label={t("workbench.defaultProject")}>
               <View class="flex-row flex-wrap gap-[4px]">
                 <Press
                   testID="agent-project-none"
@@ -326,7 +529,7 @@ export function WorkbenchSettings(props: {
                     agentProjectId() === null ? "border-ring bg-surface" : "border-rule-soft"
                   }`}
                 >
-                  <Text class="text-(--size-label) text-muted-foreground">无项目</Text>
+                  <Text class="text-(--size-label) text-muted-foreground">{t("workbench.noProject")}</Text>
                 </Press>
                 <Each of={store.projects()} key={(project) => project.id}>
                   {(project, index) => (
@@ -345,15 +548,15 @@ export function WorkbenchSettings(props: {
                 </Each>
               </View>
             </Labeled>
-            <Labeled label="权限模式">
-              <Tabs class="flex-row gap-[4px]" accessibilityLabel="Agent 权限模式">
+            <Labeled label={t("workbench.permission")}>
+              <Tabs class="flex-row gap-[4px]" accessibilityLabel={t("workbench.permission")}>
                 <Tab
                   testID="agent-mode-ask"
                   selected={agentMode() === "ask"}
                   onPress={() => agentMode.set("ask")}
                   class="h-[28px] px-[10px] items-center justify-center rounded-(--radius-control) border border-rule-soft selected:border-ring selected:bg-surface"
                 >
-                  <Text class="text-(--size-label) text-ink">Ask · 询问权限</Text>
+                  <Text class="text-(--size-label) text-ink">{t("workbench.permissionAsk")}</Text>
                 </Tab>
                 <Tab
                   testID="agent-mode-full_access"
@@ -361,7 +564,7 @@ export function WorkbenchSettings(props: {
                   onPress={() => agentMode.set("full_access")}
                   class="h-[28px] px-[10px] items-center justify-center rounded-(--radius-control) border border-rule-soft selected:border-danger selected:bg-danger-bg"
                 >
-                  <Text class="text-(--size-label) text-danger">完全访问</Text>
+                  <Text class="text-(--size-label) text-danger">{t("workbench.permissionFull")}</Text>
                 </Tab>
               </Tabs>
             </Labeled>
@@ -372,22 +575,13 @@ export function WorkbenchSettings(props: {
               class="h-[30px] px-[12px] self-start bg-ink"
             >
               <Text class="text-(--size-label) text-background font-medium">
-                {editingId() ? "保存修改" : "添加 Agent"}
+                {editingId() ? t("workbench.saveAgent") : t("workbench.addAgent")}
               </Text>
             </Press>
           </View>
         </Scroll>
       </If>
 
-      <View class="flex-row items-center justify-end gap-[6px]">
-        <Press
-          onPress={() => props.onOpenChange(false)}
-          label="关闭"
-          class={`${dialogActionClass} border border-rule-soft`}
-        >
-          <Text class="text-(--size-label) text-muted-foreground">完成</Text>
-        </Press>
-      </View>
-    </Dialog>
+    </View>
   );
 }

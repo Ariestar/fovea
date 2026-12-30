@@ -433,6 +433,21 @@ impl Store {
         Ok(())
     }
 
+    /// Clears stored ACP session ids for one conversation and Agent so the
+    /// next prompt starts a fresh agent session. Fovea messages and runs stay.
+    pub fn clear_agent_session(
+        &self,
+        home_id: &str,
+        conversation_id: &str,
+        agent_id: &str,
+    ) -> Result<usize, StoreError> {
+        let conn = self.open_home_conn(home_id)?;
+        Ok(conn.execute(
+            "DELETE FROM agent_sessions WHERE conversation_id = ?1 AND agent_id = ?2",
+            params![conversation_id, agent_id],
+        )?)
+    }
+
     // -------------------------------------------------------------------- runs
 
     #[allow(clippy::too_many_arguments)]

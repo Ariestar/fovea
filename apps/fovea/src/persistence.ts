@@ -1,8 +1,35 @@
-import { selectedStyles, type StyleSelection } from "./theme";
+import { selectedStyles, type ChatWidth, type StyleSelection } from "./theme";
 import { Storage } from "nsh";
 import type { ReadingPosition, StashItem } from "./model";
 
 export type ThemeMode = "system" | "light" | "dark";
+
+export interface CapabilityChoice {
+  value: string;
+  name: string;
+}
+
+export interface CapabilityOption {
+  id: string;
+  name: string;
+  current: string | null;
+  values: CapabilityChoice[];
+}
+
+export interface CapabilityMode {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface AgentCapabilityCache {
+  current: string | null;
+  models: CapabilityChoice[];
+  options: CapabilityOption[];
+  mode: string | null;
+  modes: CapabilityMode[];
+  commands: { name: string; description: string }[];
+}
 
 export interface UiPrefs {
   url: string;
@@ -17,9 +44,34 @@ export interface UiPrefs {
   /** The Agent chosen for each conversation (and branch draft) key. */
   agentByConversation: Record<string, string>;
   drafts: Record<string, string>;
+  /** Chosen non-model Agent session config values by conversation key and option id. */
+  agentConfigByConversation: Record<string, Record<string, string>>;
+  /** Chosen ACP session mode by conversation key. */
+  agentModeByConversation: Record<string, string>;
+  /** Optional "look here first when you return" notes by conversation key. */
+  returnNotes: Record<string, string>;
+  /** Last ACP session capabilities per `home::agent`, so chips survive restarts. */
+  agentCapabilities: Record<string, AgentCapabilityCache>;
   stash: StashItem[];
   /** Conversation keys (`homeId:conversationId`) the user deferred to Snoozed. */
   snoozed: string[];
+  /** Auto-detected Agent discovery keys the user explicitly removed. */
+  dismissedAgents: string[];
+  /** Reading column width on the conversation transcript. */
+  chatWidth: ChatWidth;
+  /** Keep machine-only tasks visible under Attention in the sidebar. */
+  showMachineActivity: boolean;
+  /** Keep project/branch/context metadata under the composer after a thread starts. */
+  showComposerContext: boolean;
+  notificationsEnabled: boolean;
+  /** Desktop sidebar width in pixels. */
+  sidebarWidth: number;
+  /** Desktop right inspector width in pixels. */
+  rightWidth: number;
+  /** Height of the workspace explorer pane above the editor, in pixels. */
+  workspaceTreeHeight: number;
+  gitDiffLayout: "unified" | "split";
+  gitIgnoreWhitespace: boolean;
 }
 
 const KEY = "fovea.ui.v1";
@@ -37,8 +89,22 @@ export function defaultPrefs(): UiPrefs {
     agentByHome: {},
     agentByConversation: {},
     drafts: {},
+    agentConfigByConversation: {},
+    agentModeByConversation: {},
+    returnNotes: {},
+    agentCapabilities: {},
     stash: [],
     snoozed: [],
+    dismissedAgents: [],
+    chatWidth: "comfortable",
+    showMachineActivity: true,
+    showComposerContext: true,
+    notificationsEnabled: false,
+    sidebarWidth: 236,
+    rightWidth: 340,
+    workspaceTreeHeight: 240,
+    gitDiffLayout: "unified",
+    gitIgnoreWhitespace: false,
   };
 }
 
@@ -64,8 +130,102 @@ function positions(value: unknown): Record<string, ReadingPosition> {
     if (!item || typeof item !== "object") continue;
     const candidate = item as Record<string, unknown>;
     if (typeof candidate.index === "number" && typeof candidate.offset === "number") {
-      result[key] = { index: candidate.index, offset: candidate.offset };
+      result[key] = {
+        index: candidate.index,
+        offset: candidate.offset,
+        ...(typeof candidate.rowKey === "string" ? { rowKey: candidate.rowKey } : {}),
+      };
     }
+  }
+  return result;
+}
+
+function configSelections(value: unknown): Record<string, Record<string, string>> {
+  const raw = record<unknown>(value);
+  const result: Record<string, Record<string, string>> = {};
+  for (const [key, item] of Object.entries(raw)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const selected: Record<string, string> = {};
+    for (const [id, choice] of Object.entries(item as Record<string, unknown>)) {
+      if (typeof choice === "string" && choice.length > 0 && choice.length <= 256) {
+        selected[id] = choice;
+      }
+    }
+    if (Object.keys(selected).length > 0) result[key] = selected;
+  }
+  return result;
+}
+
+function capabilityChoices(value: unknown): CapabilityChoice[] {
+  if (!Array.isArray(value)) return [];
+  const choices: CapabilityChoice[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    if (
+      typeof record.value === "string" &&
+      record.value.length > 0 &&
+      typeof record.name === "string"
+    ) {
+      choices.push({ value: record.value, name: record.name || record.value });
+    }
+  }
+  return choices;
+}
+
+function capabilities(value: unknown): Record<string, AgentCapabilityCache> {
+  const raw = record<unknown>(value);
+  const result: Record<string, AgentCapabilityCache> = {};
+  for (const [key, item] of Object.entries(raw)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const candidate = item as Record<string, unknown>;
+    const options: CapabilityOption[] = [];
+    if (Array.isArray(candidate.options)) {
+      for (const option of candidate.options) {
+        if (!option || typeof option !== "object") continue;
+        const entry = option as Record<string, unknown>;
+        if (typeof entry.id !== "string" || entry.id.length === 0) continue;
+        options.push({
+          id: entry.id,
+          name: typeof entry.name === "string" && entry.name ? entry.name : entry.id,
+          current: typeof entry.current === "string" ? entry.current : null,
+          values: capabilityChoices(entry.values),
+        });
+      }
+    }
+    const modes: CapabilityMode[] = [];
+    if (Array.isArray(candidate.modes)) {
+      for (const mode of candidate.modes) {
+        if (!mode || typeof mode !== "object") continue;
+        const entry = mode as Record<string, unknown>;
+        if (typeof entry.id !== "string" || entry.id.length === 0) continue;
+        modes.push({
+          id: entry.id,
+          name: typeof entry.name === "string" && entry.name ? entry.name : entry.id,
+          description: typeof entry.description === "string" ? entry.description : "",
+        });
+      }
+    }
+    const commands: { name: string; description: string }[] = [];
+    if (Array.isArray(candidate.commands)) {
+      for (const command of candidate.commands) {
+        if (!command || typeof command !== "object") continue;
+        const entry = command as Record<string, unknown>;
+        if (typeof entry.name !== "string" || entry.name.length === 0) continue;
+        commands.push({
+          name: entry.name,
+          description: typeof entry.description === "string" ? entry.description : "",
+        });
+      }
+    }
+    result[key] = {
+      current: typeof candidate.current === "string" ? candidate.current : null,
+      models: capabilityChoices(candidate.models),
+      options,
+      mode: typeof candidate.mode === "string" ? candidate.mode : null,
+      modes,
+      commands,
+    };
   }
   return result;
 }
@@ -115,6 +275,18 @@ export function parsePrefs(text: string | null | undefined): UiPrefs {
   for (const [key, value] of Object.entries(record<unknown>(raw.drafts))) {
     if (typeof value === "string" && value.length > 0) drafts[key] = value;
   }
+  const agentModeByConversation: Record<string, string> = {};
+  for (const [key, value] of Object.entries(record<unknown>(raw.agentModeByConversation))) {
+    if (typeof value === "string" && value.length > 0 && value.length <= 128) {
+      agentModeByConversation[key] = value;
+    }
+  }
+  const returnNotes: Record<string, string> = {};
+  for (const [key, value] of Object.entries(record<unknown>(raw.returnNotes))) {
+    if (typeof value === "string" && value.trim().length > 0) {
+      returnNotes[key] = value.trim().slice(0, 500);
+    }
+  }
   const lastConversationByHome: Record<string, string> = {};
   for (const [key, value] of Object.entries(record<unknown>(raw.lastConversationByHome))) {
     if (typeof value === "string") lastConversationByHome[key] = value;
@@ -130,8 +302,34 @@ export function parsePrefs(text: string | null | undefined): UiPrefs {
     agentByHome,
     agentByConversation,
     drafts,
+    agentConfigByConversation: configSelections(raw.agentConfigByConversation),
+    agentModeByConversation,
+    returnNotes,
+    agentCapabilities: capabilities(raw.agentCapabilities),
     stash: stash(raw.stash),
     snoozed: Array.isArray(raw.snoozed) ? raw.snoozed.filter((item): item is string => typeof item === "string") : [],
+    dismissedAgents: Array.isArray(raw.dismissedAgents)
+      ? raw.dismissedAgents.filter((item): item is string => typeof item === "string")
+      : [],
+    chatWidth:
+      raw.chatWidth === "wide" || raw.chatWidth === "full" ? raw.chatWidth : "comfortable",
+    showMachineActivity: raw.showMachineActivity !== false,
+    showComposerContext: raw.showComposerContext !== false,
+    notificationsEnabled: raw.notificationsEnabled === true,
+    sidebarWidth:
+      typeof raw.sidebarWidth === "number" && Number.isFinite(raw.sidebarWidth)
+        ? Math.min(340, Math.max(200, Math.round(raw.sidebarWidth)))
+        : fallback.sidebarWidth,
+    rightWidth:
+      typeof raw.rightWidth === "number" && Number.isFinite(raw.rightWidth)
+        ? Math.min(560, Math.max(300, Math.round(raw.rightWidth)))
+        : fallback.rightWidth,
+    workspaceTreeHeight:
+      typeof raw.workspaceTreeHeight === "number" && Number.isFinite(raw.workspaceTreeHeight)
+        ? Math.min(460, Math.max(120, Math.round(raw.workspaceTreeHeight)))
+        : fallback.workspaceTreeHeight,
+    gitDiffLayout: raw.gitDiffLayout === "split" ? "split" : "unified",
+    gitIgnoreWhitespace: raw.gitIgnoreWhitespace === true,
   };
 }
 
@@ -150,18 +348,22 @@ export async function loadPrefs(): Promise<UiPrefs> {
 
 let saveTimer: number | undefined;
 let queued: UiPrefs | null = null;
+let reportError: ((error: unknown) => void) | undefined;
 
 /** Writes coalesce: a burst of typing or scrolling writes once, soon after. */
-export function savePrefs(prefs: UiPrefs): void {
+export function savePrefs(prefs: UiPrefs, onError?: (error: unknown) => void): void {
   queued = prefs;
+  reportError = onError;
   if (saveTimer !== undefined) return;
   saveTimer = setTimeout(() => {
     saveTimer = undefined;
     const next = queued;
+    const notify = reportError;
     queued = null;
+    reportError = undefined;
     if (!next) return;
-    void Storage.setItem(KEY, serializePrefs(next)).catch(() => {
-      // Storage is a convenience here; a full or blocked store must not break the app.
+    void Storage.setItem(KEY, serializePrefs(next)).catch((error: unknown) => {
+      notify?.(error);
     });
   }, 250) as unknown as number;
 }

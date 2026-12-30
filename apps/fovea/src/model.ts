@@ -1,4 +1,5 @@
 import type { PermissionMode } from "./transport";
+import { t } from "nsh/i18n";
 /** Pure data shapes and derivations; no signals, sockets or rendering here. */
 
 export interface HomeInfo {
@@ -154,6 +155,8 @@ export interface Run {
   tools: ToolCall[];
   /** Latest plan reported for this run, or null when none arrived. */
   plan: PlanEntry[] | null;
+  /** Streamed agent reasoning/thought text, when the agent reports it. */
+  thoughts: string;
   /** Permission requests waiting for an explicit decision. */
   permissions: PermissionPrompt[];
 }
@@ -175,6 +178,8 @@ export interface StashItem {
 }
 
 export interface ReadingPosition {
+  /** Stable across insertion of fork, history and re-entry rows. */
+  rowKey?: string;
   index: number;
   offset: number;
 }
@@ -568,7 +573,7 @@ export function reentryIndex(seenCount: number, messages: readonly ChatMessage[]
 
 export function titleFromText(text: string): string {
   const line = text.trim().split(/\r?\n/, 1)[0]?.replace(/\s+/g, " ").trim() ?? "";
-  if (!line) return "新想法";
+  if (!line) return t("branch.untitledIdea");
   return line.length > MAX_TITLE ? `${line.slice(0, MAX_TITLE - 1)}…` : line;
 }
 
@@ -1058,11 +1063,16 @@ export interface WorkspaceFile {
 export interface GitChange {
   path: string;
   status: string;
+  /** True when the change is staged in the index (porcelain X column). */
+  staged: boolean;
+  /** True when the working tree differs from the index (porcelain Y column). */
+  unstaged: boolean;
 }
 
 export interface GitStatus {
   isGit: boolean;
   branch: string | null;
+  hasUpstream: boolean;
   ahead: number;
   behind: number;
   files: GitChange[];
@@ -1070,6 +1080,25 @@ export interface GitStatus {
 
 export interface GitDiff {
   path: string | null;
+  patch: string;
+  truncated: boolean;
+}
+
+export interface GitBranch {
+  name: string;
+  current: boolean;
+}
+
+export interface GitCommit {
+  hash: string;
+  short: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
+export interface GitCommitDiff {
+  hash: string;
   patch: string;
   truncated: boolean;
 }
@@ -1085,6 +1114,94 @@ export function toWorkspaceListing(value: unknown): WorkspaceListing | null {
     entries.push({ name: entry.name, path: entry.path, kind: entry.kind });
   }
   return { path: raw.path, entries, truncated: raw.truncated === true };
+}
+
+export interface WorkspaceIndex {
+  files: WorkspaceEntry[];
+  truncated: boolean;
+}
+
+export interface MessageSearchHit {
+  conversationId: string;
+  messageId: string;
+  title: string;
+  role: string;
+  snippet: string;
+}
+
+export function toMessageSearchHits(value: unknown): MessageSearchHit[] | null {
+  if (!Array.isArray(value)) return null;
+  const hits: MessageSearchHit[] = [];
+  for (const item of value) {
+    const raw = asRecord(item);
+    if (
+      !raw ||
+      typeof raw.conversationId !== "string" ||
+      typeof raw.messageId !== "string" ||
+      typeof raw.title !== "string" ||
+      typeof raw.role !== "string" ||
+      typeof raw.snippet !== "string"
+    ) {
+      return null;
+    }
+    hits.push({
+      conversationId: raw.conversationId,
+      messageId: raw.messageId,
+      title: raw.title,
+      role: raw.role,
+      snippet: raw.snippet,
+    });
+  }
+  return hits;
+}
+
+export interface WorkspaceSearchResult {
+  path: string;
+  name: string;
+  line: number;
+  text: string;
+}
+
+export interface WorkspaceSearch {
+  results: WorkspaceSearchResult[];
+  truncated: boolean;
+}
+
+export function toWorkspaceIndex(value: unknown): WorkspaceIndex | null {
+  const raw = asRecord(value);
+  if (!raw || !Array.isArray(raw.files)) return null;
+  const files: WorkspaceEntry[] = [];
+  for (const item of raw.files) {
+    const entry = asRecord(item);
+    if (!entry || typeof entry.name !== "string" || typeof entry.path !== "string") return null;
+    files.push({ name: entry.name, path: entry.path, kind: "file" });
+  }
+  return { files, truncated: raw.truncated === true };
+}
+
+export function toWorkspaceSearch(value: unknown): WorkspaceSearch | null {
+  const raw = asRecord(value);
+  if (!raw || !Array.isArray(raw.results)) return null;
+  const results: WorkspaceSearchResult[] = [];
+  for (const item of raw.results) {
+    const result = asRecord(item);
+    if (
+      !result ||
+      typeof result.path !== "string" ||
+      typeof result.name !== "string" ||
+      typeof result.line !== "number" ||
+      typeof result.text !== "string"
+    ) {
+      return null;
+    }
+    results.push({
+      path: result.path,
+      name: result.name,
+      line: result.line,
+      text: result.text,
+    });
+  }
+  return { results, truncated: raw.truncated === true };
 }
 
 export function toWorkspaceFile(value: unknown): WorkspaceFile | null {
@@ -1107,16 +1224,66 @@ export function toGitStatus(value: unknown): GitStatus | null {
     for (const item of raw.files) {
       const file = asRecord(item);
       if (!file || typeof file.path !== "string" || typeof file.status !== "string") continue;
-      files.push({ path: file.path, status: file.status });
+      // Older daemons omit the staged/unstaged flags; treat such entries as
+      // unstaged working-tree changes (matching porcelain's Y-column default).
+      const staged = typeof file.staged === "boolean" ? file.staged : false;
+      const unstaged = typeof file.unstaged === "boolean" ? file.unstaged : !staged;
+      files.push({ path: file.path, status: file.status, staged, unstaged });
     }
   }
   return {
     isGit: raw.isGit,
     branch,
+    hasUpstream: typeof raw.hasUpstream === "boolean" ? raw.hasUpstream : true,
     ahead: typeof raw.ahead === "number" ? raw.ahead : 0,
     behind: typeof raw.behind === "number" ? raw.behind : 0,
     files,
   };
+}
+
+export function toGitBranches(value: unknown): GitBranch[] | null {
+  const raw = asRecord(value);
+  if (!raw || !Array.isArray(raw.branches)) return null;
+  const branches: GitBranch[] = [];
+  for (const item of raw.branches) {
+    const branch = asRecord(item);
+    if (!branch || typeof branch.name !== "string" || branch.name.length === 0) return null;
+    branches.push({ name: branch.name, current: branch.current === true });
+  }
+  return branches;
+}
+
+export function toGitLog(value: unknown): GitCommit[] | null {
+  const raw = asRecord(value);
+  if (!raw || !Array.isArray(raw.commits)) return null;
+  const commits: GitCommit[] = [];
+  for (const item of raw.commits) {
+    const commit = asRecord(item);
+    if (
+      !commit ||
+      typeof commit.hash !== "string" ||
+      typeof commit.short !== "string" ||
+      typeof commit.subject !== "string" ||
+      typeof commit.author !== "string" ||
+      typeof commit.date !== "string"
+    ) {
+      return null;
+    }
+    commits.push({
+      hash: commit.hash,
+      short: commit.short,
+      subject: commit.subject,
+      author: commit.author,
+      date: commit.date,
+    });
+  }
+  return commits;
+}
+
+export function toGitCommitDiff(value: unknown): GitCommitDiff | null {
+  const raw = asRecord(value);
+  if (!raw || typeof raw.hash !== "string" || typeof raw.patch !== "string") return null;
+  return { hash: raw.hash, patch: raw.patch, truncated: raw.truncated === true };
 }
 
 export function toGitDiff(value: unknown): GitDiff | null {

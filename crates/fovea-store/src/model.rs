@@ -57,6 +57,17 @@ pub struct Message {
     pub created_at: String,
 }
 
+/// One message matched by a Home-scoped content search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageSearchHit {
+    pub conversation_id: String,
+    pub message_id: String,
+    pub line_title: String,
+    pub role: MessageRole,
+    pub content: String,
+    pub created_at: String,
+}
+
 /// A manual merge record: selected conclusions from a source line adopted into a target line.
 ///
 /// A merge record is only an audit trail. Writing one never changes, moves, or deletes the

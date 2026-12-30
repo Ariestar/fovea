@@ -1,17 +1,19 @@
-import { effect, List, signal, View } from "nsh";
-import type { ContextMenuEvent, ListRef, MouseEvent, Point } from "nsh";
+import { batch, Clipboard, computed, effect, List, signal, Text, View, windowSize } from "nsh";
+import { t } from "nsh/i18n";
+import type { Bounds, ContextMenuEvent, ListRef, MouseEvent, Point } from "nsh";
 import { Composer } from "./Composer";
+import { animateLayout, transitionStyle } from "./motion";
 import { isForkDrag, openMessageMenu } from "./ContextMenu";
 import { ConversationOrigin } from "./conversation/Origin";
 import { RowCell } from "./conversation/RowCell";
+import { Glyph, Press } from "./atoms";
 import { buildRows } from "./conversation/rows";
 import type { FoveaStore } from "../store";
-import { contentMax } from "../theme";
+import { chatWidthMax } from "../theme";
 
 export interface ConversationProps {
   store: FoveaStore;
   onOpenBranch: (seed: { messageId?: string } | null) => void;
-  onShowEvidence: () => void;
   compact: boolean;
   /** Opens the Park panel supplied by Shell. */
   onOpenPark: () => void;
@@ -19,6 +21,12 @@ export interface ConversationProps {
   onMergeParent: () => void;
   /** Incremented by Shell when a command asks to focus the composer. */
   focusRequest: () => number;
+  /** Opens the dialog for the conversation's "look here first" note. */
+  onEditReturnNote: () => void;
+  /** Opens the confirmation for starting a fresh Agent session. */
+  onResetSession?: () => void;
+  /** Opens Workspace & Agents settings from the empty state. */
+  onOpenWorkspaceSettings?: () => void;
 }
 
 interface ForkGesture {
@@ -28,6 +36,8 @@ interface ForkGesture {
   armed: boolean;
 }
 
+const followThreshold = 80;
+
 export function Conversation(props: ConversationProps) {
   const store = props.store;
   let listRef: ListRef | null = null;
@@ -35,11 +45,30 @@ export function Conversation(props: ConversationProps) {
   let gesture: ForkGesture | null = null;
   const armedMessageId = signal<string | null>(null);
   const expandedTools = signal<Record<string, boolean>>({});
-  const rows = () => buildRows(store);
+  const rows = computed(() => buildRows(store));
+  let readingAnchor: { rowKey: string; offset: number } | null = null;
+  let listWidth: number | null = null;
+  let windowWidth = windowSize().width;
+  let layoutEpoch = 0;
+  let followingEnd = true;
+  let dragging = false;
+  let restoring = false;
+
+  effect(() => {
+    store.key();
+    store.lastFocusedMessageId.set(null);
+    layoutEpoch++;
+    listWidth = null;
+    gesture = null;
+    armedMessageId.set(null);
+    readingAnchor = null;
+    followingEnd = true;
+    dragging = false;
+    expandedTools.set({});
+  });
 
   effect(() => {
     const key = store.key();
-    expandedTools.set({});
     if (!key) {
       restoredKey = null;
       return;
@@ -52,39 +81,98 @@ export function Conversation(props: ConversationProps) {
     const reentry = store.reentry();
     requestAnimationFrame(() => {
       const ref = listRef;
-      if (!ref) return;
-      if (reentry && reentry.key === key && reentry.seenCount < loaded.length) {
-        ref.scrollToIndex({ index: reentry.seenCount, viewPosition: 0.08, animated: false });
-        return;
-      }
-      const position = store.readingPosition(conversationId);
-      if (position) {
-        ref.scrollToIndex({
-          index: position.index,
-          viewOffset: -position.offset,
-          animated: false,
-        });
+      if (!ref || store.key() !== key) return;
+      const divider = reentry?.key === key ? rows().findIndex((row) => row.kind === "divider") : -1;
+      if (divider >= 0 && reentry && reentry.seenCount < loaded.length) {
+        followingEnd = false;
+        ref.scrollToIndex({ index: divider, viewPosition: 0.08, animated: false });
       } else {
-        ref.scrollToEnd({ animated: false });
+        const position = store.readingPosition(conversationId);
+        if (position && rows().length > 0) {
+          followingEnd = false;
+          const index = rows().findIndex((row) => row.key === position.rowKey);
+          ref.scrollToIndex({
+            index: index >= 0 ? index : Math.max(0, Math.min(position.index, rows().length - 1)),
+            viewOffset: -position.offset,
+            animated: false,
+          });
+        } else {
+          ref.scrollToEnd({ animated: false });
+        }
       }
+      // Capture the anchored message once the list has laid this restore out.
+      requestAnimationFrame(() => {
+        if (store.key() !== key) return;
+        recordReadingAnchor(false);
+      });
     });
   });
 
-  const rememberPosition = () => {
+  effect(() => {
+    const messageId = store.focusedMessageId();
+    if (!messageId) return;
+    const key = store.key();
+    if (!key || !store.messages()[key]) return;
+    requestAnimationFrame(() => {
+      if (store.key() !== key || store.focusedMessageId() !== messageId) return;
+      const index = rows().findIndex(
+        (row) => row.kind === "message" && row.message.id === messageId,
+      );
+      if (index < 0) return;
+      followingEnd = false;
+      listRef?.scrollToIndex({ index, viewPosition: 0.3, animated: true });
+      store.clearFocusedMessage();
+    });
+  });
+
+  const recordReadingAnchor = (save: boolean) => {
     const ref = listRef;
     const key = store.key();
     if (!ref || !key) return;
-    void ref
-      .measureScrollPosition()
-      .then((position) => {
-        if (position && store.key() === key) store.saveReadingPosition(key, position);
-      })
-      .catch(() => {
-        // The list may have gone or changed; the next scroll end tries again.
+    const epoch = layoutEpoch;
+    void ref.measureScrollPosition().then((position) => {
+      if (!position || epoch !== layoutEpoch || ref !== listRef || store.key() !== key) return;
+      const rowKey = rows()[position.index]?.key;
+      if (!rowKey) return;
+      readingAnchor = { rowKey, offset: position.offset };
+      if (save) store.saveReadingPosition(key, { ...position, rowKey });
+    }, () => {
+      // The native list may already have been detached during navigation.
+    });
+  };
+
+  const onListLayout = (event: { bounds: Bounds }) => {
+    const width = event.bounds.size.width;
+    const resized = windowWidth !== windowSize().width;
+    const changed = listWidth !== null && Math.abs(width - listWidth) >= 0.5;
+    windowWidth = windowSize().width;
+    listWidth = width;
+    if (!changed) return;
+    layoutEpoch++;
+    if (!listRef || resized || dragging) return;
+    if (followingEnd) {
+      // A reader at the live edge stays pinned to the last reply even when the
+      // composer or transcript height changes during a panel reflow.
+      const ref = listRef;
+      requestAnimationFrame(() => {
+        if (ref === listRef && followingEnd) ref?.scrollToEnd({ animated: false });
       });
+      return;
+    }
+    if (!readingAnchor) return;
+    // Only correct a panel reflow. A fork or divider may have shifted the row index.
+    const target = readingAnchor;
+    const index = rows().findIndex((row) => row.key === target.rowKey);
+    if (index < 0) return;
+    // Keep the user's pre-reflow offset while our own scroll events and
+    // frame-by-frame width changes settle.
+    restoring = true;
+    listRef.scrollToIndex({ index, viewOffset: -target.offset, animated: false });
+    requestAnimationFrame(() => requestAnimationFrame(() => { restoring = false; }));
   };
 
   const clearGesture = () => {
+    if (gesture?.armed) animateLayout("instant");
     gesture = null;
     armedMessageId.set(null);
   };
@@ -92,19 +180,26 @@ export function Conversation(props: ConversationProps) {
   const forkFromMessage = (messageId: string) => {
     store.beginBranch(messageId);
     if (store.draftParentId() && store.conversationId() === null) {
-      store.showNotice("已开出子 Agent 草稿 · 基于这条消息");
+      store.showNotice(t("conversation.forkNotice"));
     }
   };
   const blankBranch = () => {
     store.beginBranch();
     if (store.draftParentId() && store.conversationId() === null) {
-      store.showNotice("已开出空白子分支草稿");
+      store.showNotice(t("conversation.blankForkNotice"));
     }
   };
   const openMenu = (messageId: string, at?: Point) => {
+    const text = store.currentMessages().find((message) => message.id === messageId)?.text ?? "";
     openMessageMenu({
       ...(at ? { at } : {}),
       canBranch: canBranch(),
+      onCopy: () => {
+        void Clipboard.writeText(text).then(
+          () => store.showNotice(t("conversation.copied")),
+          () => store.showNotice(t("conversation.copyFailed")),
+        );
+      },
       onForkMessage: () => forkFromMessage(messageId),
       onBlankBranch: blankBranch,
       onPark: props.onOpenPark,
@@ -136,6 +231,7 @@ export function Conversation(props: ConversationProps) {
       event.pagePosition,
     );
     if (armed !== active.armed) {
+      if (!armed) animateLayout("instant");
       active.armed = armed;
       armedMessageId.set(armed ? active.messageId : null);
     }
@@ -151,16 +247,18 @@ export function Conversation(props: ConversationProps) {
       { x: active.startX, y: active.startY },
       event.pagePosition,
     );
-    clearGesture();
-    if (armed) {
-      if (canBranch()) {
+    if (armed && canBranch()) {
+      // Release the source badge and mount the draft reference in one commit.
+      batch(() => {
+        gesture = null;
+        armedMessageId.set(null);
         forkFromMessage(active.messageId);
-      } else {
-        store.showNotice("连接后才能从这条消息分出子 Agent");
-      }
+      });
       return;
     }
-    openMenu(active.messageId, event.pagePosition);
+    clearGesture();
+    if (armed) store.showNotice(t("conversation.forkNeedsConnection"));
+    else openMenu(active.messageId, event.pagePosition);
   };
   const toggleTool = (callId: string) => {
     expandedTools.update((all) => ({ ...all, [callId]: !all[callId] }));
@@ -173,6 +271,38 @@ export function Conversation(props: ConversationProps) {
       onMouseUp={onPaneMouseUp}
       onMouseLeave={clearGesture}
     >
+      <If when={store.returnNote()}>
+        <View
+          testID="return-note"
+          class="shrink-0 flex-row items-start gap-[10px] px-[18px] py-[10px] border-b border-rule-soft bg-surface"
+          style={transitionStyle("background-color, border-color", "normal")}
+        >
+          <Glyph mark="◷" />
+          <View class="flex-1 min-w-0 flex-col gap-[2px]">
+            <Text class="text-(--size-caption) font-medium text-subtle">{t("conversation.returnNote")}</Text>
+            <Text class="text-(--size-label) text-ink leading-[1.55]">
+              {store.returnNote() ?? ""}
+            </Text>
+          </View>
+          <Press
+            testID="return-note-edit"
+            label={t("a11y.editReturnNote")}
+            onPress={props.onEditReturnNote}
+            class="h-[26px] px-[7px]"
+          >
+            <Text class="text-(--size-caption) text-muted-foreground">{t("common.edit")}</Text>
+          </Press>
+          <Press
+            testID="return-note-clear"
+            label={t("a11y.clearReturnNote")}
+            onPress={() => store.clearReturnNote()}
+            class="w-[26px] h-[26px]"
+          >
+            <Glyph mark="×" />
+          </Press>
+        </View>
+      </If>
+
       <If
         when={rows().length === 0}
         else={
@@ -184,18 +314,27 @@ export function Conversation(props: ConversationProps) {
             contentClass="px-[16px] pt-[8px] pb-[16px]"
             estimatedItemSize={96}
             initialScrollAtEnd
-            maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
+            maintainVisibleContentPosition={{ autoscrollToBottomThreshold: followThreshold }}
             keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"
-            onScrollEnd={rememberPosition}
+            scrollEventThrottle={120}
+            onLayout={onListLayout}
+            onScroll={({ offset, contentSize, size }) => {
+              followingEnd = contentSize.height - size.height - offset.y <= followThreshold;
+              if (!followingEnd && !restoring) recordReadingAnchor(false);
+            }}
+            onScrollDragStart={() => { dragging = true; restoring = false; }}
+            onScrollEnd={() => {
+              dragging = false;
+              if (!restoring) recordReadingAnchor(true);
+            }}
             ref={(node) => {
               listRef = node;
             }}
             header={
-              <View class="w-full self-center" style={{ maxWidth: contentMax }}>
+              <View class="w-full self-center" style={{ maxWidth: chatWidthMax(store.chatWidth()) }}>
                 <ConversationOrigin
                   store={store}
-                  onShowEvidence={props.onShowEvidence}
                   onMergeParent={props.onMergeParent}
                 />
               </View>
@@ -216,20 +355,55 @@ export function Conversation(props: ConversationProps) {
         }
       >
         <View testID="blank-line" class="flex-1 w-full self-center px-5 justify-end" style={{ maxWidth: 680 }}>
-          <ConversationOrigin
-            store={store}
-            onShowEvidence={props.onShowEvidence}
-            onMergeParent={props.onMergeParent}
-          />
+          <If
+            when={store.parentOf()}
+            else={
+              <View class="flex-1 items-center justify-center pb-[16px]">
+                <View
+                  testID="conversation-empty"
+                  class="w-full max-w-[420px] flex-col items-center gap-[9px] rounded-(--radius-panel) border border-rule-soft bg-card px-[24px] py-[26px]"
+                >
+                  <View class="w-[44px] h-[44px] items-center justify-center rounded-[13px] bg-surface">
+                    <Glyph mark="✳" class="text-ink" style={{ width: 20, height: 20 }} />
+                  </View>
+                  <Text
+                    role="header"
+                    accessibilityLevel={2}
+                    class="text-(--size-title) font-semibold tracking-[-0.02em] text-ink"
+                  >
+                    {t("conversation.emptyTitle")}
+                  </Text>
+                  <If when={!store.agent() && props.onOpenWorkspaceSettings}>
+                    <Press
+                      testID="empty-configure-workspace"
+                      label={t("conversation.configure")}
+                      onPress={props.onOpenWorkspaceSettings}
+                      class="mt-[4px] h-[30px] px-[12px] rounded-(--radius-control) bg-ink"
+                    >
+                      <Text class="text-(--size-caption) text-background font-medium">
+                        {t("conversation.configure")}
+                      </Text>
+                    </Press>
+                  </If>
+                </View>
+              </View>
+            }
+          >
+            <ConversationOrigin
+              store={store}
+              onMergeParent={props.onMergeParent}
+            />
+          </If>
         </View>
       </If>
 
       <View class="shrink-0 items-center bg-background px-[16px] pt-[4px] pb-[calc(env(keyboard-inset-height)+12px)]">
-        <View class="w-full flex-col gap-[8px]" style={{ maxWidth: rows().length ? contentMax : 680 }}>
+        <View class="w-full flex-col gap-[8px]" style={{ maxWidth: rows().length ? chatWidthMax(store.chatWidth()) : 680 }}>
           <Composer
             store={store}
             onOpenPark={props.onOpenPark}
             focusRequest={props.focusRequest}
+            onResetSession={props.onResetSession}
           />
         </View>
       </View>

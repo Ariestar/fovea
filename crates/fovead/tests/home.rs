@@ -79,3 +79,73 @@ async fn native_client_must_authenticate_before_rpc() {
     .unwrap();
     server.abort();
 }
+
+#[test]
+fn project_probe_reports_missing_directories_without_mutating_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("data")).unwrap();
+    let home = store.default_home().unwrap().id;
+    let project_dir = dir.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let project = call(
+        &mut store,
+        "projects.create",
+        json!({"homeId": home, "name": "Demo", "path": project_dir.to_string_lossy()}),
+    )
+    .unwrap();
+    let ok = call(
+        &mut store,
+        "projects.probe",
+        json!({"homeId": home, "projectId": project["id"]}),
+    )
+    .unwrap();
+    assert_eq!(ok["ok"], true);
+    assert_eq!(ok["exists"], true);
+    assert!(ok["detail"].is_null());
+
+    std::fs::remove_dir_all(&project_dir).unwrap();
+    let missing = call(
+        &mut store,
+        "projects.probe",
+        json!({"homeId": home, "projectId": project["id"]}),
+    )
+    .unwrap();
+    assert_eq!(missing["ok"], false);
+    assert_eq!(missing["exists"], false);
+    assert!(missing["detail"].as_str().unwrap().contains("not found"));
+    let listed = call(&mut store, "projects.list", json!({"homeId": home})).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn local_mode_prints_a_private_ephemeral_handshake() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fovead"));
+    command
+        .arg("--local")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    command.env("LOCALAPPDATA", dir.path());
+    #[cfg(not(target_os = "windows"))]
+    command
+        .env("XDG_DATA_HOME", dir.path())
+        .env("HOME", dir.path());
+    let mut child = command.spawn().expect("spawn local fovead");
+    let stdout = child.stdout.take().unwrap();
+    let mut line = String::new();
+    BufReader::new(stdout).read_line(&mut line).unwrap();
+    let handshake: Value = serde_json::from_str(line.trim()).expect("handshake JSON");
+    assert_eq!(handshake["type"], "local");
+    let url = handshake["url"].as_str().unwrap();
+    assert!(url.starts_with("ws://127.0.0.1:"), "{url}");
+    assert!(url.ends_with("/ws"), "{url}");
+    assert_eq!(handshake["token"].as_str().unwrap().len(), 64);
+    let data_root = dir.path().join("Fovea").join("daemon");
+    assert!(data_root.join("catalog.json").is_file());
+    let _ = child.kill();
+    let _ = child.wait();
+}

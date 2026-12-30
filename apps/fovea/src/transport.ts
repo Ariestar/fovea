@@ -71,7 +71,47 @@ export type Request =
     };
 
 /** An event fovead sends back, or a local transport error. */
+export interface ModelChoice {
+  value: string;
+  name: string;
+}
+
+export interface AgentCommandInfo {
+  name: string;
+  description: string;
+}
+
+export interface AgentConfigOptionInfo {
+  id: string;
+  name: string;
+  current: string | null;
+  values: ModelChoice[];
+}
+
+export interface AgentModeInfo {
+  id: string;
+  name: string;
+  description: string;
+}
+
 export type AgentEvent =
+  | {
+      type: "commands";
+      id: string;
+      seq?: number;
+      commands: AgentCommandInfo[];
+    }
+  | {
+      type: "config";
+      id: string;
+      seq?: number;
+      current: string | null;
+      models: ModelChoice[];
+      configs: AgentConfigOptionInfo[];
+      mode: string | null;
+      modes: AgentModeInfo[];
+    }
+  | { type: "thought"; id: string; text: string; seq: number }
   | { type: "delta"; id: string; text: string; seq: number }
   | {
       type: "tool";

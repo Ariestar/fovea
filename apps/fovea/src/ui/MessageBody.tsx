@@ -1,5 +1,6 @@
 import type { ContextMenuEvent } from "nsh";
 import { TextView } from "nsh/base";
+import { t } from "nsh/i18n";
 
 /** Reading typography of message bodies, built on the theme's semantic tokens. */
 const CLASSES = {
@@ -33,8 +34,7 @@ const CLASSES = {
 
 const OPTIONS = { preserveLineBreaks: true };
 const STREAM_OPTIONS = { streaming: true, preserveLineBreaks: true };
-const CODE_ACTIONS = [{ id: "copy", label: "复制" }];
-const CONTEXT_MENU = [{ id: "copy", label: "复制" }];
+const copyActions = () => [{ id: "copy", label: t("common.copy") }];
 
 /**
  * A message body: Markdown paragraphs, lists and code blocks with native
@@ -57,8 +57,8 @@ export function MessageBody(props: {
       selectable
       options={props.streaming ? STREAM_OPTIONS : OPTIONS}
       classes={CLASSES}
-      codeBlockActions={CODE_ACTIONS}
-      contextMenu={props.onContextMenu ? [] : CONTEXT_MENU}
+      codeBlockActions={copyActions()}
+      contextMenu={props.onContextMenu ? [] : copyActions()}
       onContextMenu={props.onContextMenu}
     />
   );

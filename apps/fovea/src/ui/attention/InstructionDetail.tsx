@@ -1,8 +1,7 @@
-import { signal, Text, View } from "nsh";
-import { Dialog } from "nsh/base";
+import { createMotion, Scroll, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Badge, Dot, Glyph, Press } from "../atoms";
-import { transitionStyle } from "../motion";
-import { dialogClass } from "../dialogParts";
+import { motionTokens, transitionStyle } from "../motion";
 import {
   acceptanceStateLabel,
   attentionReason,
@@ -16,16 +15,27 @@ import type { InstructionView } from "../../model";
 import type { FoveaStore } from "../../store";
 
 function SectionLabel(props: { text: string }) {
-  return <Text class="text-(--size-caption) font-mono text-subtle pt-[2px]">{props.text}</Text>;
+  return <Text class="text-(--size-caption) font-medium text-subtle">{props.text}</Text>;
 }
 
-/** Details of one directive; only real `availableActions` become buttons (cancel today). */
+/**
+ * Full-card details of one directive. It shares the sidebar row's border key
+ * in the same native layer; only real `availableActions` become buttons.
+ */
 export function InstructionDetailDialog(props: {
   store: FoveaStore;
   instructionId: string;
   onClose: () => void;
 }) {
   const store = props.store;
+  const detailMotion = createMotion({
+    initial: { opacity: 0, translateX: -28, scale: 0.94 },
+    enter: {
+      duration: motionTokens.duration.emphasized,
+      easing: motionTokens.easing.enter,
+      keyframes: { opacity: [0, 1], translateX: [-28, 0], scale: [0.94, 1] },
+    },
+  });
   const busy = signal(false);
   const error = signal<string | null>(null);
   const item = () => store.findInstruction(props.instructionId);
@@ -48,196 +58,213 @@ export function InstructionDetailDialog(props: {
   };
 
   return (
-    <Dialog
-      animation="fade"
-      style={transitionStyle("background-color, border-color", "normal")}
-      open
-      onOpenChange={(event) => {
-        if (!event.open) props.onClose();
-      }}
-      accessibilityLabel="Directive 细节"
-      accessibilityDescription="查看条件、验收标准与尝试预算；取消是唯一可用的修改。"
-      class={`${dialogClass} max-w-[520px] max-h-[82%]`}
-      backdropClass="bg-scrim/30"
+    <View
+      testID="instruction-detail-page"
+      class="flex-1 min-h-0 bg-background"
+      style={transitionStyle("background-color", "normal")}
     >
       <If
         when={item()}
         else={
-          <Text class="text-(--size-label) text-muted-foreground">指令已不在当前列表中。</Text>
-        }
-      >
-        <View class="flex-col gap-[10px]">
-          <View class="flex-row items-start gap-[7px]">
-            <Dot
-              tone={
-                current().status === "needsHuman"
-                  ? info().tone === "danger"
-                    ? "error"
-                    : "run"
-                  : current().status === "completed"
-                    ? "ok"
-                    : "idle"
-              }
-              class="mt-[7px]"
-            />
-            <Text
-              testID="instruction-detail-title"
-              class="flex-1 min-w-0 text-(--size-title) font-semibold text-ink"
-              style={{ numberOfLines: 2 }}
+          <View class="flex-1 items-center justify-center px-[24px]">
+            <Text class="text-(--size-body) text-muted-foreground">{t("directive.gone")}</Text>
+            <Press
+              onPress={props.onClose}
+              testID="instruction-close"
+              label={t("directive.back")}
+              class="mt-[12px] h-[32px] px-[12px]"
             >
-              {current().title}
-            </Text>
-            <Press onPress={props.onClose} testID="instruction-close" label="关闭" class="w-[24px] h-[24px]">
-              <Glyph mark="×" />
+              <Text class="text-(--size-label) text-ink">{t("directive.back")}</Text>
             </Press>
           </View>
+        }
+      >
+        <Scroll class="flex-1 min-h-0" contentClass="items-center px-[24px] py-[28px]">
+          <View
+            class="w-full max-w-[680px] self-center flex-col gap-[20px] rounded-[18px] border border-rule-soft bg-card px-[28px] pt-[22px] pb-[28px]"
+            style={{
+              ...detailMotion.style,
+              transformOrigin: "0% 0%",
+              boxShadow: "0 12px 36px rgba(0, 0, 0, 0.06)",
+              ...transitionStyle("background-color, border-color", "normal"),
+            }}
+          >
+            <View class="flex-row items-center justify-between gap-[10px]">
+              <Text class="text-(--size-caption) font-medium text-subtle">Directive</Text>
+              <Press
+                onPress={props.onClose}
+                testID="instruction-close"
+                label={t("common.close")}
+                class="w-[30px] h-[30px] rounded-full"
+              >
+                <Glyph mark="×" />
+              </Press>
+            </View>
 
-          <View class="flex-row items-center gap-[6px]">
-            <Badge
-              text={instructionStatusLabel(current())}
-              tone={statusTone(current())}
-            />
-            <Text
-              testID="instruction-detail-reason"
-              class={`flex-1 text-(--size-caption) ${toneTextClass(info().tone)}`}
-              style={{ numberOfLines: 1 }}
-            >
-              {info().label}
-            </Text>
-          </View>
-
-          <If when={current().description}>
-            <View selectable>
-              <Text class="text-(--size-body) leading-[1.7] text-ink">
-                {current().description ?? ""}
+            <View class="flex-row items-start gap-[10px]">
+              <Dot
+                tone={
+                  current().status === "needsHuman"
+                    ? info().tone === "danger"
+                      ? "error"
+                      : "run"
+                    : current().status === "completed"
+                      ? "ok"
+                      : "idle"
+                }
+                class="mt-[10px]"
+              />
+              <Text
+                testID="instruction-detail-title"
+                class="flex-1 min-w-0 text-(--size-heading) font-semibold tracking-[-0.025em] leading-[1.25] text-ink"
+                style={{ numberOfLines: 3 }}
+              >
+                {current().title}
               </Text>
             </View>
-          </If>
 
-          <If when={current().detail || info().hint}>
-            <View class="flex-col gap-[2px]">
-              <SectionLabel text="DETAIL" />
-              <Text class="text-(--size-label) leading-[1.6] text-muted-foreground">
-                {info().hint ?? current().detail ?? ""}
+            <View class="flex-row items-center gap-[8px]">
+              <Badge text={instructionStatusLabel(current())} tone={statusTone(current())} />
+              <Text
+                testID="instruction-detail-reason"
+                class={`flex-1 text-(--size-label) ${toneTextClass(info().tone)}`}
+                style={{ numberOfLines: 2 }}
+              >
+                {info().label}
               </Text>
-              <If when={info().hint && current().detail && info().hint !== current().detail}>
-                <Text class="text-(--size-caption) leading-[1.6] text-subtle">
-                  fovead：{current().detail ?? ""}
+            </View>
+
+            <If when={current().description}>
+              <View selectable>
+                <Text class="text-(--size-body) leading-[1.7] text-ink">
+                  {current().description ?? ""}
                 </Text>
+              </View>
+            </If>
+
+            <If when={current().detail || info().hint}>
+              <View class="flex-col gap-[6px] border-t border-rule-soft pt-[18px]">
+                <SectionLabel text={t("directive.details")} />
+                <Text class="text-(--size-label) leading-[1.65] text-muted-foreground">
+                  {info().hint ?? current().detail ?? ""}
+                </Text>
+                <If when={info().hint && current().detail && info().hint !== current().detail}>
+                  <Text class="text-(--size-caption) leading-[1.6] text-subtle">
+                    fovead：{current().detail ?? ""}
+                  </Text>
+                </If>
+              </View>
+            </If>
+
+            <If when={current().requiredCapability || current().neededCapability}>
+              <View class="flex-row items-center gap-[8px] border-t border-rule-soft pt-[18px]">
+                <Text class="text-(--size-caption) font-medium text-subtle">{t("directive.requiredCapability")}</Text>
+                <Text
+                  testID="instruction-capability"
+                  class="flex-1 text-(--size-label) font-mono text-muted-foreground"
+                >
+                  {current().neededCapability ?? current().requiredCapability ?? ""}
+                </Text>
+              </View>
+            </If>
+
+            <If when={rows().length > 0}>
+              <View class="flex-col gap-[8px] border-t border-rule-soft pt-[18px]">
+                <SectionLabel text={t("directive.condition")} />
+                <Each of={rows()} key="index">
+                  {(row) => {
+                    const status = () => row().status;
+                    return (
+                      <View class="flex-col gap-[2px]">
+                        <View class="flex-row items-center gap-[8px]">
+                          <Text class="text-(--size-caption) text-subtle">
+                            {row().kind === "condition" ? t("directive.conditionKind") : t("directive.instructionKind")}
+                          </Text>
+                          <Text class="flex-1 text-(--size-label) text-ink">{row().label}</Text>
+                          <Text class="text-(--size-caption) text-muted-foreground">
+                            {status() ? dependencyStatusLabel(status()!) : "—"}
+                          </Text>
+                        </View>
+                        <If when={row().detail}>
+                          <Text class="text-(--size-caption) text-subtle">{row().detail ?? ""}</Text>
+                        </If>
+                      </View>
+                    );
+                  }}
+                </Each>
+              </View>
+            </If>
+
+            <View class="flex-col gap-[8px] border-t border-rule-soft pt-[18px]">
+              <View class="flex-row items-center gap-[8px]">
+                <SectionLabel text={t("directive.criteria")} />
+                <Text
+                  testID="instruction-acceptance"
+                  class="flex-1 text-right text-(--size-caption) text-muted-foreground"
+                >
+                  {acceptanceStateLabel(current().acceptanceState)}
+                </Text>
+              </View>
+              <Each of={current().acceptanceCriteria} key={(criterion) => criterion.id}>
+                {(criterion) => (
+                  <View class="flex-row items-start gap-[10px] py-[2px]">
+                    <Text class="w-[92px] shrink-0 text-(--size-caption) font-mono text-subtle">
+                      {criterion().id}
+                    </Text>
+                    <Text class="flex-1 text-(--size-label) leading-[1.55] text-ink">
+                      {criterion().description}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+              <If when={current().acceptanceCriteria.length === 0}>
+                <Text class="text-(--size-caption) text-subtle">{t("directive.noCriteria")}</Text>
               </If>
             </View>
-          </If>
 
-          <If when={current().requiredCapability || current().neededCapability}>
-            <View class="flex-row items-center gap-[6px]">
-              <Text class="text-(--size-caption) font-mono text-subtle">REQUIRED CAPABILITY</Text>
+            <View class="flex-row items-center gap-[8px] border-t border-rule-soft pt-[18px]">
+              <SectionLabel text={t("directive.attempts")} />
               <Text
-                testID="instruction-capability"
-                class="flex-1 text-(--size-label) font-mono text-muted-foreground"
+                testID="instruction-attempts"
+                class="flex-1 text-(--size-label) text-muted-foreground"
               >
-                {current().neededCapability ?? current().requiredCapability ?? ""}
+                {t("directive.attemptsUsed", { used: current().attempts, max: current().maxAttempts, remaining: current().attemptsRemaining })}
               </Text>
             </View>
-          </If>
 
-          <If when={rows().length > 0}>
-            <View class="flex-col gap-[3px]">
-              <SectionLabel text="CONDITIONS" />
-              <Each of={rows()} key="index">
-                {(row) => {
-                  const status = () => row().status;
-                  return (
-                    <View class="flex-col gap-[1px]">
-                      <View class="flex-row items-center gap-[6px]">
-                        <Text class="text-(--size-caption) font-mono text-subtle">
-                          {row().kind === "condition" ? "condition" : "instruction"}
-                        </Text>
-                        <Text class="flex-1 text-(--size-label) text-ink">{row().label}</Text>
-                        <Text class="text-(--size-caption) text-muted-foreground">
-                          {status() ? dependencyStatusLabel(status()!) : "—"}
-                        </Text>
-                      </View>
-                      <If when={row().detail}>
-                        <Text class="text-(--size-caption) text-subtle">{row().detail ?? ""}</Text>
-                      </If>
-                    </View>
-                  );
-                }}
-              </Each>
-            </View>
-          </If>
-
-          <View class="flex-col gap-[3px]">
-            <View class="flex-row items-center gap-[6px]">
-              <SectionLabel text="ACCEPTANCE" />
-              <Text
-                testID="instruction-acceptance"
-                class="flex-1 text-right text-(--size-caption) text-muted-foreground"
-              >
-                {acceptanceStateLabel(current().acceptanceState)}
+            <If when={current().lastError}>
+              <Text class="text-(--size-caption) text-danger leading-[1.5]">
+                {t("directive.lastError", { error: current().lastError ?? "" })}
               </Text>
+            </If>
+
+            <If when={error()}>
+              <Text testID="instruction-error" class="text-(--size-label) text-danger">
+                {error() ?? ""}
+              </Text>
+            </If>
+
+            <View class="flex-row items-center gap-[12px] border-t border-rule-soft pt-[18px]">
+              <View class="flex-1" />
+              <If when={canCancel()}>
+                <Press
+                  onPress={() => {
+                    void cancel();
+                  }}
+                  disabled={busy()}
+                  testID="instruction-cancel"
+                  label={t("directive.cancel")}
+                  class="h-[32px] px-[14px] rounded-(--radius-control) border border-rule-soft"
+                >
+                  <Text class="text-(--size-label) text-danger">
+                    {busy() ? t("directive.cancelling") : t("directive.cancel")}
+                  </Text>
+                </Press>
+              </If>
             </View>
-            <Each of={current().acceptanceCriteria} key={(criterion) => criterion.id}>
-              {(criterion) => (
-                <View class="flex-row items-start gap-[6px]">
-                  <Text class="w-[82px] shrink-0 text-(--size-caption) font-mono text-subtle">
-                    {criterion().id}
-                  </Text>
-                  <Text class="flex-1 text-(--size-label) leading-[1.5] text-ink">
-                    {criterion().description}
-                  </Text>
-                </View>
-              )}
-            </Each>
-            <If when={current().acceptanceCriteria.length === 0}>
-              <Text class="text-(--size-caption) text-subtle">没有验收标准记录。</Text>
-            </If>
           </View>
-
-          <View class="flex-row items-center gap-[6px]">
-            <SectionLabel text="ATTEMPTS" />
-            <Text
-              testID="instruction-attempts"
-              class="flex-1 text-(--size-label) text-muted-foreground"
-            >
-              已用 {current().attempts} / {current().maxAttempts} · 剩余 {current().attemptsRemaining}
-            </Text>
-          </View>
-
-          <If when={current().lastError}>
-            <Text class="text-(--size-caption) text-danger leading-[1.5]">
-              上次错误：{current().lastError ?? ""}
-            </Text>
-          </If>
-
-          <If when={error()}>
-            <Text testID="instruction-error" class="text-(--size-label) text-danger">
-              {error() ?? ""}
-            </Text>
-          </If>
-
-          <View class="flex-row items-center gap-[6px] pt-[2px]">
-            <Text class="flex-1 text-(--size-caption) text-subtle">
-              授权与验收由 fovead 记录，界面只做查看与取消。
-            </Text>
-            <If when={canCancel()}>
-              <Press
-                onPress={() => {
-                  void cancel();
-                }}
-                disabled={busy()}
-                testID="instruction-cancel"
-                label="取消指令"
-                class="h-[30px] px-[12px] border border-rule-soft"
-              >
-                <Text class="text-(--size-label) text-danger">
-                  {busy() ? "取消中…" : "取消指令"}
-                </Text>
-              </Press>
-            </If>
-          </View>
-        </View>
+        </Scroll>
       </If>
-    </Dialog>
+    </View>
   );
 }

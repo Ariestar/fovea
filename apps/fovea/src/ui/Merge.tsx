@@ -1,8 +1,10 @@
 import { signal, Text, View } from "nsh";
-import { Dialog, Input } from "nsh/base";
+import { Input } from "nsh/base";
+import { t } from "nsh/i18n";
+import { PageDialog } from "./PageDialog";
 import { Glyph, Press } from "./atoms";
 import { transitionStyle } from "./motion";
-import { areaClass, dialogActionClass, dialogClass } from "./dialogParts";
+import { areaClass, dialogActionClass } from "./dialogParts";
 import type { FoveaStore } from "../store";
 
 export interface MergeSeed {
@@ -46,26 +48,15 @@ export function MergeDialog(props: { store: FoveaStore; seed: MergeSeed; onClose
   };
 
   return (
-    <Dialog
-      animation="fade"
-      style={transitionStyle("background-color, border-color", "normal")}
-      open
+    <PageDialog
       onOpenChange={(event) => {
         if (!event.open) props.onClose();
       }}
-      accessibilityLabel="Merge into parent"
-      accessibilityDescription="把当前分支的结论合入父分支；不会改写源分支。"
-      class={`${dialogClass} max-w-[520px]`}
-      backdropClass="bg-scrim/30"
+      title={t("dialog.merge.title")}
+      leading={<Glyph mark="⑂" />}
+      backTestID="merge-close"
+      class="max-w-[620px]"
     >
-      <View class="flex-row items-center gap-[7px]">
-        <Glyph mark="⑂" />
-        <Text class="flex-1 text-(--size-title) font-semibold text-ink">Merge into parent</Text>
-        <Press onPress={props.onClose} testID="merge-close" label="关闭" class="w-[24px] h-[24px]">
-          <Glyph mark="×" />
-        </Press>
-      </View>
-
       <View class="flex-row items-center gap-[6px] min-w-0">
         <Text
           class="shrink text-(--size-caption) text-muted-foreground"
@@ -79,18 +70,14 @@ export function MergeDialog(props: { store: FoveaStore; seed: MergeSeed; onClose
         </Text>
       </View>
 
-      <Text class="text-(--size-caption) text-muted-foreground leading-[1.6]">
-        合入只记录在父分支末尾，不改写当前分支，也不会伪装成 Agent 消息。
-      </Text>
-
       <View class="flex-col gap-[4px]">
-        <Text class="text-(--size-caption) font-mono text-subtle">SUMMARY</Text>
+        <Text class="text-(--size-caption) font-mono text-subtle">{t("dialog.merge.summary").toUpperCase()}</Text>
         <Input
           testID="merge-summary"
-          accessibilityLabel="合入摘要"
+          accessibilityLabel={t("a11y.mergeSummary")}
           value={summary()}
           onChange={(event) => summary.set(event.value)}
-          placeholder="写一句要合入父分支的结论"
+          placeholder={t("dialog.merge.placeholder")}
           multiline
           submitBehavior="newline"
           autoFocus
@@ -100,15 +87,15 @@ export function MergeDialog(props: { store: FoveaStore; seed: MergeSeed; onClose
       </View>
 
       <If when={error()}>
-        <Text testID="merge-error" class="text-(--size-label) text-danger">
+        <Text testID="merge-error" accessibilityLiveRegion="assertive" class="text-(--size-label) text-danger">
           {error() ?? ""}
         </Text>
       </If>
 
       <View class="flex-row items-center gap-[6px] pt-[2px]">
         <View class="flex-1" />
-        <Press onPress={props.onClose} label="取消" class={dialogActionClass}>
-          <Text class="text-(--size-label) text-muted-foreground">取消</Text>
+        <Press onPress={props.onClose} label={t("common.cancel")} class={dialogActionClass}>
+          <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
         </Press>
         <Press
           onPress={() => {
@@ -116,14 +103,14 @@ export function MergeDialog(props: { store: FoveaStore; seed: MergeSeed; onClose
           }}
           disabled={!canMerge()}
           testID="merge-confirm"
-          label="确认合入"
+          label={t("dialog.merge.confirm")}
           class="h-[30px] px-[13px] bg-ink"
         >
           <Text class="text-(--size-label) text-background font-medium">
-            {busy() ? "合入中…" : "确认合入"}
+            {busy() ? t("dialog.merge.busy") : t("dialog.merge.confirm")}
           </Text>
         </Press>
       </View>
-    </Dialog>
+    </PageDialog>
   );
 }

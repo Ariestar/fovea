@@ -11,6 +11,9 @@ import type {
 } from "./protocol";
 import { FoveaStore } from "./store";
 import { FakeTransport } from "./testing/fake-transport";
+import { setLocale } from "nsh/i18n";
+
+setLocale("zh-CN");
 
 interface FakeLine {
   id: string;
@@ -397,6 +400,38 @@ test("defaults to the first available Agent and remembers choices per conversati
   expect(store.selectAgent(null)).toBe(true);
   expect(store.selectedAgentId()).toBe("a1");
   expect(transport.prompts.length).toBe(0);
+});
+
+test("reading anchors and display preferences survive preference round trips", () => {
+  const prefs = defaultPrefs();
+  expect(prefs.chatWidth).toBe("comfortable");
+  expect(prefs.showMachineActivity).toBe(true);
+  expect(prefs.showComposerContext).toBe(true);
+  expect(prefs.notificationsEnabled).toBe(false);
+  prefs.readingPositions = {
+    "h1:c1": { index: 7, offset: 16, rowKey: "msg-12" },
+    "h1:c2": { index: 3, offset: -8 },
+  };
+  prefs.chatWidth = "wide";
+  prefs.showMachineActivity = false;
+  prefs.showComposerContext = false;
+  prefs.notificationsEnabled = true;
+  prefs.agentConfigByConversation = { "h1:c1": { thought_level: "high" }, "h1:bad": { x: 42 as never } };
+  prefs.agentModeByConversation = { "h1:c1": "plan", "h1:empty": "" };
+  prefs.returnNotes = { "h1:c1": "  先看发布清单  ", "h1:blank": "   " };
+  prefs.sidebarWidth = 280;
+  prefs.rightWidth = 420;
+  const restored = parsePrefs(serializePrefs(prefs));
+  expect(restored.readingPositions).toEqual(prefs.readingPositions);
+  expect(restored.chatWidth).toBe("wide");
+  expect(restored.showMachineActivity).toBe(false);
+  expect(restored.showComposerContext).toBe(false);
+  expect(restored.notificationsEnabled).toBe(true);
+  expect(restored.agentConfigByConversation).toEqual({ "h1:c1": { thought_level: "high" } });
+  expect(restored.agentModeByConversation).toEqual({ "h1:c1": "plan" });
+  expect(restored.returnNotes).toEqual({ "h1:c1": "先看发布清单" });
+  expect(restored.sidebarWidth).toBe(280);
+  expect(restored.rightWidth).toBe(420);
 });
 
 test("online Send without an Agent keeps the draft and never records or fakes a run", async () => {
@@ -867,8 +902,65 @@ test("workspace files save with the loaded revision and reject stale edits", asy
   expect(store.workspaceError()).toBeNull();
   store.workspaceFile.set({ ...store.workspaceFile()!, revision: "stale" });
   expect(await store.saveWorkspaceFile("# Lost\n")).toBe(false);
-  expect(store.workspaceError()).toContain("changed on disk");
+  expect(store.workspaceConflict()?.path).toBe("README.md");
+  expect(store.workspaceConflict()?.localText).toBe("# Lost\n");
   expect(store.workspaceFile()?.text).toBe("# Updated\n");
+  store.resolveWorkspaceConflictUseDisk();
+  expect(store.workspaceConflict()).toBeNull();
+  expect(store.workspaceFile()?.text).toBe("# Updated\n");
+  store.workspaceFile.set({ ...store.workspaceFile()!, revision: "stale-again" });
+  expect(await store.saveWorkspaceFile("# Keep mine\n")).toBe(false);
+  expect(store.workspaceConflict()?.localText).toBe("# Keep mine\n");
+  expect(await store.resolveWorkspaceConflictKeepLocal()).toBe(true);
+  expect(store.workspaceFile()?.text).toBe("# Keep mine\n");
+  expect(store.workspaceConflict()).toBeNull();
+  store.disconnect();
+});
+
+test("unsaved workspace edits survive a workspace refresh", async () => {
+  const transport = new FakeTransport();
+  const store = new FoveaStore({
+    connect: () => transport,
+    prefs: defaultPrefs(),
+    persist: () => {},
+  });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
+  await store.openWorkspaceFile("README.md");
+  store.beginWorkspaceEdit();
+  store.setWorkspaceDraft("# Unsaved draft\n");
+  expect(store.workspaceDirty()).toBe(true);
+  await store.refreshWorkspace();
+  expect(store.workspaceFile()?.path).toBe("README.md");
+  expect(store.workspaceEditing()).toBe(true);
+  expect(store.workspaceDraft()).toBe("# Unsaved draft\n");
+  expect(await store.saveWorkspaceFile()).toBe(true);
+  expect(store.workspaceEditing()).toBe(false);
+  expect(store.workspaceFile()?.text).toBe("# Unsaved draft\n");
+  store.disconnect();
+});
+
+test("terminals stay scoped to the conversation they were started in", async () => {
+  const transport = new FakeTransport();
+  const store = new FoveaStore({
+    connect: () => transport,
+    prefs: defaultPrefs(),
+    persist: () => {},
+  });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
+  const home = store.homeId()!;
+  const agent = store.agent()!;
+  const first = store.conversationId()!;
+  const id = await store.startTerminal(home, agent.id);
+  expect(id).not.toBeNull();
+  const firstScope = store.terminalScopeKey()!;
+  expect(store.terminalsFor(home, agent.id, firstScope).map((item) => item.id)).toEqual([id]);
+  const other = store.conversations().find((item) => item.id !== first)!.id;
+  await store.selectConversation(other);
+  const otherScope = store.terminalScopeKey()!;
+  expect(otherScope).not.toBe(firstScope);
+  expect(store.terminalsFor(home, agent.id, otherScope)).toEqual([]);
+  await store.selectConversation(first);
+  expect(store.terminalsFor(home, agent.id, firstScope).map((item) => item.id)).toEqual([id]);
   store.disconnect();
 });
 
@@ -951,4 +1043,187 @@ test("active runs and persisted run history are loaded for the open conversation
   expect(history[0]?.tools[0]?.title).toBe("Run tests");
   expect(history[0]?.plan?.[0]?.content).toBe("Inspect repo");
   store.disconnect();
+});
+
+test("advertised config and mode selections drive later and draft prompts", async () => {
+  const transport = new FakeTransport();
+  const store = new FoveaStore({
+    connect: () => transport,
+    prefs: defaultPrefs(),
+    persist: () => {},
+  });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
+  expect(await store.send("列出可选模型")).toBe("prompted");
+  await new Promise((resolve) => setTimeout(resolve, 160));
+  expect(store.agentModelConfig()?.options.map((option) => option.id)).toEqual(["thought_level"]);
+  expect(store.agentModesForAgent().map((mode) => mode.id)).toEqual([
+    "default",
+    "plan",
+    "accept_edits",
+  ]);
+  store.setAgentConfig("thought_level", "high");
+  store.setAgentMode("plan");
+  expect(await store.send("再次列出可选模型")).toBe("prompted");
+  await new Promise((resolve) => setTimeout(resolve, 160));
+  expect(
+    store
+      .currentMessages()
+      .some((message) => message.text.includes("thought_level=high,mode=plan")),
+  ).toBe(true);
+
+  // A branch draft carries its selections into the newly created conversation.
+  store.beginBranch();
+  expect(store.conversationId()).toBeNull();
+  store.setAgentConfig("thought_level", "low");
+  store.setAgentMode("default");
+  expect(await store.send("草稿里的选项")).toBe("prompted");
+  await new Promise((resolve) => setTimeout(resolve, 160));
+  expect(
+    store
+      .currentMessages()
+      .some((message) => message.text.includes("thought_level=low,mode=default")),
+  ).toBe(true);
+  store.disconnect();
+});
+
+test("transcriptMarkdown, return notes, and Agent session reset update local state", async () => {
+  const transport = new FakeTransport();
+  const store = new FoveaStore({
+    connect: () => transport,
+    prefs: defaultPrefs(),
+    persist: () => {},
+  });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
+
+  const markdown = store.transcriptMarkdown();
+  expect(markdown.startsWith("# Attention shell\n")).toBe(true);
+  expect(markdown).toContain("## 你\n\n把注意力放在结果上");
+  expect(markdown).toContain("## Agent\n\n先说结果");
+
+  store.setReturnNote("  先确认权限边界  ");
+  expect(store.returnNote()).toBe("先确认权限边界");
+  expect(Object.values(store.snapshotPrefs().returnNotes)).toContain("先确认权限边界");
+  store.clearReturnNote();
+  expect(store.returnNote()).toBeNull();
+
+  expect(await store.send("列出可选模型")).toBe("prompted");
+  await new Promise((resolve) => setTimeout(resolve, 160));
+  expect(store.agentModelConfig()?.options.length).toBe(1);
+  expect(await store.send("列出命令")).toBe("prompted");
+  await new Promise((resolve) => setTimeout(resolve, 160));
+  expect(store.commandsForAgent().length).toBe(2);
+  expect(await store.resetAgentSession("line_attention", "agent_claude")).toBe(true);
+  expect(store.agentModelConfig()).toBeNull();
+  expect(store.commandsForAgent()).toEqual([]);
+  store.disconnect();
+});
+
+test("ACP capabilities and slash commands survive preference round trips", async () => {
+  const transport = new FakeTransport();
+  const store = new FoveaStore({
+    connect: () => transport,
+    prefs: defaultPrefs(),
+    persist: () => {},
+  });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
+  expect(await store.send("列出可选模型")).toBe("prompted");
+  await new Promise((resolve) => setTimeout(resolve, 160));
+  expect(await store.send("列出命令")).toBe("prompted");
+  await new Promise((resolve) => setTimeout(resolve, 160));
+  expect(store.agentModelConfig()?.options.length).toBe(1);
+  expect(store.commandsForAgent().length).toBe(2);
+  const restoredPrefs = parsePrefs(serializePrefs(store.snapshotPrefs()));
+  expect(Object.keys(restoredPrefs.agentCapabilities).length).toBe(1);
+  store.disconnect();
+
+  const restored = new FoveaStore({
+    connect: () => new FakeTransport(),
+    prefs: restoredPrefs,
+    persist: () => {},
+  });
+  expect(await restored.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
+  expect(restored.agentModelConfig()?.options[0]?.id).toBe("thought_level");
+  expect(restored.agentModesForAgent().map((mode) => mode.id)).toContain("plan");
+  expect(restored.commandsForAgent().map((command) => command.name)).toEqual([
+    "compact",
+    "review",
+  ]);
+  restored.disconnect();
+});
+
+test("auto-provisions detected ACP adapters with their launch args", async () => {
+  const transport = new FakeTransport();
+  transport.extraDetected.push({
+    id: "opencode",
+    name: "OpenCode",
+    executable: "/usr/local/bin/opencode",
+    args: ["acp"],
+  });
+  const store = new FoveaStore({
+    connect: () => transport,
+    prefs: defaultPrefs(),
+    persist: () => {},
+  });
+  const ok = await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64));
+  expect(ok).toBe(true);
+  expect(store.detectedAgents().map((item) => item.id)).toContain("opencode");
+  const added = store.agents().find((agent) => agent.name === "OpenCode");
+  expect(added?.executable).toBe("/usr/local/bin/opencode");
+  expect(added?.args).toEqual(["acp"]);
+});
+
+test("open workspace files stay as tabs and closing the active tab selects a neighbour", async () => {
+  const transport = new FakeTransport();
+  const store = new FoveaStore({
+    connect: () => transport,
+    prefs: defaultPrefs(),
+    persist: () => {},
+  });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64))).toBe(true);
+  await store.openWorkspaceFile("README.md");
+  await store.openWorkspaceFile("src/main.ts");
+  expect(store.workspaceTabs()).toEqual(["README.md", "src/main.ts"]);
+  await store.closeWorkspaceTab("src/main.ts");
+  expect(store.workspaceTabs()).toEqual(["README.md"]);
+  expect(store.workspaceFile()?.path).toBe("README.md");
+  await store.closeWorkspaceTab("README.md");
+  expect(store.workspaceTabs()).toEqual([]);
+  expect(store.workspaceFile()).toBeNull();
+  store.disconnect();
+});
+
+test("dismissed auto-detected agents are not re-added after restart", async () => {
+  const transport = new FakeTransport();
+  transport.extraDetected.push({
+    id: "opencode",
+    name: "OpenCode",
+    executable: "/usr/local/bin/opencode",
+    args: ["acp"],
+  });
+  const prefs = defaultPrefs();
+  const store = new FoveaStore({ connect: () => transport, prefs, persist: () => {} });
+  expect(await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64))).toBe(true);
+  const added = store.agents().find((agent) => agent.name === "OpenCode");
+  expect(added).toBeTruthy();
+  expect(await store.deleteAgent(added!.id)).toBe(true);
+  expect(store.agents().some((agent) => agent.name === "OpenCode")).toBe(false);
+  const saved = parsePrefs(serializePrefs(store.snapshotPrefs()));
+  expect(saved.dismissedAgents.length).toBeGreaterThan(0);
+
+  const transport2 = new FakeTransport();
+  transport2.extraDetected.push({
+    id: "opencode",
+    name: "OpenCode",
+    executable: "/usr/local/bin/opencode",
+    args: ["acp"],
+  });
+  const restored = new FoveaStore({ connect: () => transport2, prefs: saved, persist: () => {} });
+  expect(await restored.connect("ws://127.0.0.1:47831/ws", "t".repeat(64))).toBe(true);
+  expect(restored.agents().some((agent) => agent.name === "OpenCode")).toBe(false);
+});
+
+test("workspace explorer height is clamped when prefs are restored", () => {
+  expect(parsePrefs(JSON.stringify({ workspaceTreeHeight: 9999 })).workspaceTreeHeight).toBe(460);
+  expect(parsePrefs(JSON.stringify({ workspaceTreeHeight: -5 })).workspaceTreeHeight).toBe(120);
+  expect(parsePrefs(JSON.stringify({ workspaceTreeHeight: 300 })).workspaceTreeHeight).toBe(300);
 });

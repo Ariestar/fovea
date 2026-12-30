@@ -1,54 +1,176 @@
-# Fovea engineering workflow
+# AI Agent Instructions
 
-Read `docs/DESIGN.md` for product intent. The HTML prototype is a design reference, not a specification for storage or execution. Discuss major changes in interaction, permission boundaries and data ownership before implementing them.
+This file is the single source of truth for AI coding assistants working on this project. Tool-specific instruction files, such as `CLAUDE.md`, should point here instead of duplicating these rules.
 
-## Toolchain
+Keep this file limited to durable, cross-session guidance. Current progress, temporary state, and session scratch do not belong here.
 
-- Work in the actual Cargo workspace. Keep `Cargo.lock` under version control. Do not copy crates into temporary workspaces to report passing checks.
-- Respect the developer's Cargo configuration, target directory, compiler wrapper, job count and linker. Inspect `cargo metadata --format-version 1 --no-deps` and `sccache --show-stats` to diagnose caching. Do not hard-code machine paths, disable caches, run `cargo clean`, or install a toolchain without approval.
-- Use the installed Rust toolchain. If the host linker is unavailable, report it and identify the toolchain used for validation. Do not claim coverage for untested targets.
-- Use NSH's own check, test and build commands. `nsh run apps/fovea` is the only supported development launch; do not reintroduce wrapper scripts, hidden token environment injection (`FOVEA_LOCAL_*` or similar), or `--auto-reload` as a default. Use pnpm or Bun for JS tooling, uv for Python; prefer Scoop then winget for new tools.
-- Root `package.json` scripts are the aggregate entry points: `bun run dev`, `bun run check`, `bun run test`, `bun run build` (no dependencies are installed; pnpm can run the same scripts). `rust-toolchain.toml` pins stable with rustfmt and clippy; report if a host needs a different installed linker toolchain.
+## Project
+
+- Purpose:
+- Stack:
+- Package manager:
+
+## Commands
+
+- Install:
+- Dev:
+- Test:
+- Check:
+
+## Communication
+
+- Use Simplified Chinese for user-facing explanations, questions, progress updates, and summaries.
+- Keep code, identifiers, comments, logs, test names, and commit messages in English.
+- Match the surrounding language when editing existing documentation.
+
+## Working Agreement
+
+- Stay within the stated scope. Do not add, refactor, or improve unrelated functionality.
+- Preserve unrelated working-tree changes and never discard user work.
+- Follow the project's existing structure, conventions, and patterns.
+- Adding, updating, or removing dependencies is allowed and encouraged when it benefits the project. Always propose the change first and wait for the user's explicit approval before applying it.
+- If a request is ambiguous, risky, or has materially different approaches, explain the trade-offs and ask before changing files.
+- If the safest path is clear and within scope, proceed and state any important assumption.
+- Treat a request containing `dry-run` as read-only. Explain what would be done without modifying files or configuration.
+
+## Engineering Principles
+
+- Make the smallest precise change that solves the problem; avoid unrelated refactoring.
+- Identify business invariants and express each invariant in one authoritative place.
+- Centralize shared validation, configuration, authorization, caching, and API contracts.
+- Do not use broad `try/catch` blocks to swallow errors.
+- Do not hide failures behind silent fallbacks.
+- Prefer readable business flow over fragmented helper methods.
+- Do not split a cohesive workflow into many one-use private methods.
+- Introduce abstractions only for real reuse, a clear reduction in complexity, or an excessively long method.
+- Use the Unix toolchain integrated into the terminal when it is the best fit for the task.
+
+## Tool Routing
+
+- Use CodeGraph for structural code questions: symbol definitions and signatures, callers and callees, execution flow, and change impact.
+- Use `rg` for literal text, comments, log messages, and filenames.
+- The terminal provides the Unix command set via **uutils-coreutils** (installed through Scoop `main` bucket at `D:\Workspace\Apps\Scoop\apps\uutils-coreutils\current\`). Use Unix commands when they are the best fit for the task. Note: in PowerShell, `ls`, `cat`, `cp`, `mv`, `rm` etc. are shadowed by aliases to native cmdlets (`Get-ChildItem`, `Get-Content`, ...) — invoke the Unix binaries by full path, or use the PowerShell cmdlets directly.
+- Prefer integrated CodeGraph MCP tools. If `.codegraph/` is missing, run `codegraph init -i` yourself; if it is stale, run the project's sync/refresh command. Never skip CodeGraph just because it is not initialized or synced.
+- Use Sivtr before asking the user to repeat terminal output, prior decisions, validation evidence, debugging history, or earlier agent context.
+- Search Sivtr narrowly and expand only the relevant records. Treat retrieved memory as evidence, then verify current files or commands before making claims about current state.
+- Use `gh` for all GitHub API and pull-request access (`gh api`, `gh pr`, `gh issue`, ...). `gh` authenticates automatically from the `GH_TOKEN`/`GITHUB_TOKEN` user environment variable; never pass tokens on the command line.
+- Authentication lives in exactly one place: the `GH_TOKEN`/`GITHUB_TOKEN` user environment variable. Do not add duplicate auth paths or fallbacks (netrc entries, hardcoded tokens, per-shell wrapper functions).
+- Never hit `api.github.com` with raw `curl` or `Invoke-RestMethod`: unauthenticated calls share a low anonymous rate limit and fail with HTTP 403. Route through `gh api` instead.
 
 ## Verification
 
-During iteration scope Rust checks to the changed package with `-p`. Before review, run from the repository root:
+- Run the relevant project checks after making changes.
+- Fix failures caused by the current change, then rerun the checks.
+- If a relevant check cannot be run, state the reason explicitly.
+- Review the final diff and ensure it contains only task-related changes.
 
-```sh
-cargo fmt --all -- --check
-cargo build --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo nextest run --workspace --locked
-cargo test --workspace --locked --doc
-bun test tests/daemon.test.ts
+## Git Workflow
+
+- Inspect the working tree before creating a commit. Never include unrelated or unrecognized dirty files.
+- Create commits only when the user explicitly asks. Committing, pushing, or opening a pull request is never part of finishing a task: "done" means files changed, checks run, and the diff summarized, with the working tree left uncommitted. Group each commit around one coherent change.
+- Commit messages must follow Conventional Commits (full format in the [Conventional Commits](#conventional-commits) section).
+- Do not push unless the user explicitly requests it.
+- Never delete remote branches, including merged feature branches.
+- Never force-push or rewrite shared branch history.
+
+### Per-change workflow
+
+- Before any set of edits goes into commits, cut a working branch from `main` (`git checkout -b <type>/<short-topic>`). Commit directly on `main` only when the change is a one-off fix that will not become a PR.
+- Split the work into one commit per coherent unit (feature / refactor / docs / chore), never one big mixed commit, and never commit unrelated changes together.
+- Group related units that belong to the same module or feature area into one branch. When the user explicitly asks, open one draft PR per branch. A PR's title is a Conventional Commit and becomes the squash subject on merge.
+
+## Conventional Commits
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/):
+
+```text
+<type>[scope][!]: <short summary>
+
+[body]
+
+[footer(s)]
 ```
 
-Nextest does not run doctests. For client or protocol changes, also run from the repository root:
+- **type** — lowercase: `feat`, `fix`, `refactor`, `chore`, `docs`, `test`, `ci`, `perf`, `build`, `revert`.
+- **scope** (optional) — affected area in parentheses, e.g. `feat(parser):`.
+- **`!`** — breaking change, e.g. `feat!:`. Equivalent: `BREAKING CHANGE:` in the footer.
+- **summary** — imperative, lowercase, ≤ 50 chars: `fix crash on empty input`.
+- **footer** (optional) — `BREAKING CHANGE: <desc>`, `Fixes #123`, `Refs #456`.
 
-```sh
-nsh check apps/fovea
-bun test apps/fovea/src/bridge.test.ts
-bun test tests/daemon.test.ts
-nsh test apps/fovea
-nsh build apps/fovea
+Example:
+
+```text
+feat(api)!: require auth token on all endpoints
+
+BREAKING CHANGE: unauthenticated requests are now rejected with 401.
 ```
 
-Start the desktop client with `nsh run apps/fovea`. It opens offline and connects through the Connect panel; keep the daemon token out of source, logs, and wrapper scripts. The app has no hidden credential path: no environment token is read, and the token lives only in process memory. Its `nsh.json` grants clipboard plus WebSocket-handshake-only network rules (loopback `ws` for local daemon or SSH forward ports; `GET https /ws` for user-entered remote `wss` hosts). Keep those rules narrow when changing them.
+Version-bump mapping per type lives in [Version Management](#version-management).
 
-## Test layers and mocks
+## Pull Request Workflow
 
-- Rust unit tests live in `crates/*/src`; integration tests live in `crates/*/tests`.
-- `fovea-acp` and `fovead` ACP tests spawn a compiled mock ACP agent (`crates/fovea-acp/tests/fixtures/mock_agent.rs`), not a live external agent. `fovea-connect` tests use a fake `CommandRunner`; `fovea-store` tests use temporary fixtures.
-- `tests/daemon.test.ts` starts the real `fovead` binary (build it first) and uses the Bun WebSocket client. `bun test apps/fovea/src/bridge.test.ts` uses an in-process fake WebSocket server.
-- `nsh test apps/fovea` renders real NSH views against the in-process `src/testing/fake-transport.ts` (no socket). No automated test drives a real external ACP agent or a physical phone.
-- GitHub Actions (`.github/workflows/ci.yml`) runs only Rust fmt, Clippy and tests on Ubuntu; it does not install NSH or Bun. Client and protocol commands above are local checks.
+- Open or update a pull request only when the user explicitly asks.
+- Use a dedicated branch and follow any repository-specific branch naming convention. Do not perform feature work directly on the default branch.
+- When one branch depends on another unmerged branch, stack the PRs with `gh stack init <bottom> ... <top>` then `gh stack submit --auto` (draft PRs; `--open` only when the user asks for ready-for-review); each PR's base points at its dependency so diffs stay minimal until the base merges. `gh stack sync` keeps the stack in sync after upstream merges. **Prerequisites:** `gh stack` comes from the `github/gh-stack` extension — install it with `gh extension install github/gh-stack`; `gh` must be authenticated and have push permission on the remote repository; and GitHub Stacked PRs must be enabled for the repository (otherwise `gh stack submit` fails non-interactively with exit code 9). **Fallback:** push all branches, then create the PRs individually with `gh pr create --draft --base <base> --head <branch>` — bottom PR base on `main`, each successive PR base on its direct dependency branch. Omit `--draft` only when the user explicitly asks for ready-for-review PRs.
+- Before opening a pull request, inspect the working tree, commits, and complete diff against the intended base branch. Remove unrelated changes from the pull request scope.
+- Run the relevant checks before opening the pull request. Open every pull request as a draft and keep it a draft until the user explicitly asks to mark it ready for review — pushing commits or opening a non-draft pull request triggers GitHub's automated AI review, so do not trigger it before the user asks for review.
+- Follow the repository's existing pull request template. Do not replace or bypass project-specific requirements.
+- Write the pull request title in Conventional Commits style.
+- Keep the pull request body factual and concise. Include the purpose, main changes, validation actually performed, related issue when known, and any material risks or follow-up work.
+- After review feedback, address comments within scope, rerun affected checks, and summarize the resolution. Do not silently introduce unrelated changes.
+- CodeRabbit auto-review behavior follows the repository's `.coderabbit.yaml` configuration (`auto_review.enabled`, `labels`, `base_branches`, `auto_incremental_review`). A fixing commit does not guarantee a re-review — only when `auto_incremental_review` is enabled. If auto-review is paused, use `@coderabbitai resume` to resume; for a manual incremental review, use `@coderabbitai review` (do not treat `resume` as a general replacement for `auto_review.enabled: false`). Reply to each review thread: when a finding is valid, fix it and reply naming the fixing commit; when it is not applicable, reply with the reason — CodeRabbit may push back with specifics, suggest alternatives, or insist, then either fix, open a follow-up issue for valid but out-of-scope work, or hold the position. Resolve every thread before merge.
+- Do not merge, enable auto-merge, close, reopen, or change the base branch unless the user explicitly requests it.
+- Keep the remote source branch after merge.
 
-For dependency changes review the lockfile diff and run `cargo audit` against an up-to-date advisory DB. Explicitly report skipped checks, failures, mock-only coverage, and platform limitations. Do not weaken assertions or bypass hooks to make checks pass.
+## Version Management
 
-## Commits and pull requests
+How this project versions and releases changes. AI agents must follow this when preparing or performing releases.
 
-- Commit, publish, change remotes, or merge only when explicitly authorized. Check `git status -sb`, the intended base, and the staged diff before each commit. Exclude credentials, local configuration, caches, generated binaries, and unrelated edits.
-- Work on short-lived `<type>/<topic>` branches. Use English Conventional Commits, e.g. `feat(store): preserve selected context across home migration`. Keep tests with the change they verify. Each commit should build and have one purpose.
-- Use GitCafe (`cafe`) as the primary forge. Verify bidirectional GitHub synchronization before relying on a mirror. Do not independently publish duplicate PRs or force divergent histories into sync.
-- Inspect the full base-to-head diff and run applicable checks before opening a draft PR. Use a Conventional Commit title suitable for squash merge. Document user-visible behavior, evidence, permission changes, and migration or rollback requirements. Keep related changes together; stack dependent PRs only when necessary.
-- Track checks and review threads on the latest head. Address feedback with focused follow-up commits. Do not mark ready, merge, rewrite published history or delete branches without authorization. After an authorized squash merge, verify the resulting commit and mirror state.
+### Version numbers (SemVer)
+
+- Versions are `MAJOR.MINOR.PATCH` per SemVer. In the `0.x` phase: MINOR carries new user-visible features (it may include breaking changes); PATCH is reserved for backwards-compatible bug fixes and hotfixes; MAJOR stays unused until the API/config surface is stable enough to commit to `1.0.0`.
+- Pre-release suffixes (`-alpha.N`, `-beta.N`, `-rc.N`) mark unstable builds. Keep them few and converge quickly; do not let a release candidate drag on.
+
+### Release cadence
+
+Single track: the release tooling opens a Release PR whenever a versionable commit (`feat`/`fix`) lands on `main`, and later `feat`/`fix` accumulate in that same PR without bumping the version again. Merging the Release PR is the release; cadence is a merge-timing decision, not a configuration one:
+
+- **PATCH (fix) — ship promptly.** When the open Release PR only contains `fix:` commits (version bumps to `0.x.y`), merge it soon after CI passes so hotfixes land without waiting on features.
+- **MINOR (feat) — batch.** When the open Release PR contains `feat:` / `feat!` commits (version bumps to `0.x.0`), hold it until enough features have piled up (rule of thumb: 3+ `feat` commits, or 2+ weeks since the last MINOR), then merge. Do not batch so long that hotfix PATCH releases pile up inside one MINOR (see Common traps).
+- Either way, re-run the release workflow (`workflow_dispatch`) to refresh the Release PR if the push event missed it.
+
+### Branch discipline
+
+- One branch per task; merge back to main within 2–3 days. No long-lived parallel branches.
+- Branch naming: `<type>/<short-topic>` (e.g. `feat/search-index-cache`, `fix/daemon-start`), lowercased with dashes. Do not use a user's name, dates, or arbitrary numbers.
+- Delete branches and prune worktrees immediately after merging. Never leave worktree checkouts behind.
+- main must always be releasable; green CI is the merge gate. No feature work directly on main.
+
+### Commits and changelog
+
+- Conventional Commits (see [Conventional Commits](#conventional-commits) for the full syntax) drive version bumps: `feat:` → MINOR; `fix:` → PATCH; `feat!:` (breaking change) → still MINOR in 0.x, but flag it in the changelog; `chore`/`docs`/`ci`/`refactor`/`test`/`perf`/`build` → no release.
+- Record every user-visible change in the changelog. Derive entries from `git log --oneline <last-tag>..HEAD` rather than from memory.
+
+### Common traps
+
+- Hoarding changes into one big release → release per feature batch instead.
+- PATCH creep (many patches within one MINOR) → it is time for a new MINOR; PATCH is for hotfixes.
+- Branch pile-up (unmerged branches, abandoned worktrees) → merge and clean up.
+- Hotfix not merged back into main → the bug returns in the next release.
+- Version mismatch between tag and manifests → the release pipeline fails; bump all manifests together.
+
+## Project Invariants
+
+- Add project-specific constraints here.
+
+## Durable Handoff
+
+- Record durable architecture, contracts, workflows, known limitations, and recurring gotchas in the appropriate project documentation.
+- Do not turn durable documentation into a session journal.
+- Keep any documentation touched during the task accurate within its scope.
+
+## Done
+
+- Relevant checks pass, or any unrun checks are explained.
+- The diff contains only task-related changes.
+- The completion summary states what changed, key decisions, verification performed, and any remaining risks.

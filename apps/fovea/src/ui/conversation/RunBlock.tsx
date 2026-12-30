@@ -1,8 +1,11 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Dot, Press } from "../atoms";
+import { Collapsible } from "nsh/base";
+import { Dot, Glyph, Press } from "../atoms";
+import { enterMotion, motionSpring, transitionStyle } from "../motion";
 import { MessageBody } from "../MessageBody";
 import type { PersistedRun, PlanEntry, Run, ToolCall } from "../../model";
 import type { FoveaStore } from "../../store";
+import { t } from "nsh/i18n";
 
 function planStatus(status?: string): { mark: string; className: string } {
   const value = (status ?? "").toLowerCase();
@@ -49,13 +52,13 @@ function toolStatus(status?: string): { tone: "idle" | "run" | "error" | "ok"; l
   const value = (status ?? "").toLowerCase();
   if (!value) return { tone: "idle", label: "" };
   if (value === "completed" || value === "done" || value === "success") {
-    return { tone: "ok", label: "完成" };
+    return { tone: "ok", label: t("status.completed") };
   }
-  if (value === "failed" || value === "error") return { tone: "error", label: "失败" };
-  if (value === "cancelled" || value === "canceled") return { tone: "idle", label: "已取消" };
-  if (value === "pending") return { tone: "run", label: "等待中" };
+  if (value === "failed" || value === "error") return { tone: "error", label: t("status.failed") };
+  if (value === "cancelled" || value === "canceled") return { tone: "idle", label: t("status.cancelled") };
+  if (value === "pending") return { tone: "run", label: t("status.pending") };
   if (value === "in_progress" || value === "running" || value === "active") {
-    return { tone: "run", label: "进行中" };
+    return { tone: "run", label: t("status.running") };
   }
   return { tone: "idle", label: status ?? "" };
 }
@@ -67,12 +70,32 @@ function ToolRow(props: {
 }) {
   const details = () => props.tool().details ?? "";
   const hasDetails = () => details().trim().length > 0;
+  const open = () => props.expanded() && hasDetails();
   const status = () => toolStatus(props.tool().status);
   return (
-    <View class="flex-col">
+    <Collapsible
+      open={open()}
+      reveal
+      revealSpring={motionSpring("reveal")}
+      class="flex-col"
+      content={
+        <View class="px-[6px] pb-[6px]">
+          <View class="rounded-(--radius-control) border border-rule-soft bg-surface px-[9px] py-[7px]">
+            <Scroll class="max-h-[220px]" contentClass="gap-[2px]">
+              <View selectable>
+                <Text class="font-mono text-(--size-caption) leading-[1.55] text-muted-foreground">
+                  {details()}
+                </Text>
+              </View>
+            </Scroll>
+          </View>
+        </View>
+      }
+    >
       <Press
         testID={`tool-${props.tool().callId}`}
-        label={`工具调用：${props.tool().title}`}
+        label={props.tool().title}
+        expanded={hasDetails() ? open() : undefined}
         onPress={() => {
           if (hasDetails()) props.onToggle();
         }}
@@ -103,23 +126,16 @@ function ToolRow(props: {
         </If>
         <View class="flex-1" />
         <If when={hasDetails()}>
-          <Text class="text-(--size-caption) text-subtle">
-            {props.expanded() ? "▾" : "▸"}
-          </Text>
+          <Glyph
+            mark="›"
+            style={{
+              transform: open() ? "rotate(90deg)" : "rotate(0deg)",
+              ...transitionStyle("transform", "normal", "standard"),
+            }}
+          />
         </If>
       </Press>
-      <If when={props.expanded() && hasDetails()}>
-        <View class="mx-[6px] mb-[6px] rounded-(--radius-control) border border-rule-soft bg-surface px-[9px] py-[7px]">
-          <Scroll class="max-h-[220px]" contentClass="gap-[2px]">
-            <View selectable>
-              <Text class="font-mono text-(--size-caption) leading-[1.55] text-muted-foreground">
-                {details()}
-              </Text>
-            </View>
-          </Scroll>
-        </View>
-      </If>
-    </View>
+    </Collapsible>
   );
 }
 
@@ -131,23 +147,67 @@ export function RunBlock(props: {
   onToggleTool: (callId: string) => void;
 }) {
   const run = () => props.run();
+  const thoughtOpen = signal(false);
+  const motion = enterMotion("rise", "normal");
   return (
-    <View class="flex-col py-[8px]">
+    <View class="flex-col py-[8px]" style={motion.style}>
       <View class="flex-row items-center gap-[8px] mb-[4px]">
         <Dot tone="run" />
         <Text class="text-(--size-caption) font-medium text-muted-foreground">{run().agentName}</Text>
         <Text class="text-(--size-caption) text-subtle">
-          {run().status === "cancelling" ? "正在取消…" : "正在写"}
+          {run().status === "cancelling" ? t("conversation.cancelling") : t("conversation.agentWriting")}
         </Text>
         <View class="flex-1" />
         <Press
           onPress={() => props.store.cancelRun()}
-          label="取消回复"
+          label={t("conversation.cancelReply")}
           class="h-[24px] px-[8px] border border-rule-soft"
         >
-          <Text class="text-(--size-caption) text-muted-foreground">取消</Text>
+          <Text class="text-(--size-caption) text-muted-foreground">{t("common.stop")}</Text>
         </Press>
       </View>
+      <If when={run().thoughts.length > 0}>
+        <View
+          testID="run-thoughts"
+          class="mb-[8px] rounded-(--radius-control) border border-rule-soft bg-surface px-[8px]"
+        >
+          <Press
+            testID="toggle-thoughts"
+            label={thoughtOpen() ? t("conversation.hideThinking") : t("conversation.showThinking")}
+            expanded={thoughtOpen()}
+            onPress={() => thoughtOpen.set(!thoughtOpen())}
+            class="min-h-[30px] flex-row items-center gap-[6px] py-[4px]"
+          >
+            <Glyph mark="✳" />
+            <Text class="flex-1 text-(--size-caption) font-medium text-muted-foreground">
+              {t("conversation.thinking", { count: run().thoughts.length })}
+            </Text>
+            <Glyph
+              mark="›"
+              style={{
+                transform: thoughtOpen() ? "rotate(90deg)" : "rotate(0deg)",
+                ...transitionStyle("transform", "normal", "standard"),
+              }}
+            />
+          </Press>
+          <Collapsible
+            open={thoughtOpen()}
+            reveal
+            revealSpring={motionSpring("reveal")}
+            content={
+              <View class="pb-[7px]">
+                <Scroll class="max-h-[180px]" contentClass="pr-[4px]">
+                  <View selectable>
+                    <Text class="text-(--size-caption) leading-[1.6] text-muted-foreground">
+                      {run().thoughts}
+                    </Text>
+                  </View>
+                </Scroll>
+              </View>
+            }
+          />
+        </View>
+      </If>
       <If when={(run().plan?.length ?? 0) > 0}>
         <PlanCard plan={() => run().plan ?? []} />
       </If>
@@ -209,11 +269,11 @@ export function PersistedRunMeta(props: { run: () => PersistedRun }) {
 }
 
 function persistedStatus(status: PersistedRun["status"]): { tone: "idle" | "run" | "error" | "ok"; label: string } {
-  if (status === "completed") return { tone: "ok", label: "已完成" };
-  if (status === "cancelled") return { tone: "idle", label: "已取消" };
-  if (status === "interrupted") return { tone: "error", label: "已中断" };
-  if (status === "running") return { tone: "run", label: "运行中" };
-  return { tone: "error", label: "失败" };
+  if (status === "completed") return { tone: "ok", label: t("status.doneLower") };
+  if (status === "cancelled") return { tone: "idle", label: t("status.cancelled") };
+  if (status === "interrupted") return { tone: "error", label: t("status.interrupted") };
+  if (status === "running") return { tone: "run", label: t("status.runningLower") };
+  return { tone: "error", label: t("status.failed") };
 }
 
 /** A persisted run without a stored assistant message (failed/cancelled/interrupted). */

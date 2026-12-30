@@ -1,5 +1,6 @@
-import { selectedStyles, type Scheme } from "./theme";
-import { batch, signal } from "nsh";
+import { chatWidths, selectedStyles, type ChatWidth, type Scheme } from "./theme";
+import { Notifications, batch, signal } from "nsh";
+import { currentWindow, isAvailable as hasDesktop } from "nsh/desktop";
 import { FoveaClient, frameId } from "./client";
 import type {
   PromptRequest,
@@ -24,13 +25,17 @@ import {
   toAgent,
   toAttention,
   toConversation,
+  toGitBranches,
+  toGitCommitDiff,
   toGitDiff,
+  toGitLog,
   toGitStatus,
   toHome,
   toInstruction,
   toMerge,
   toMergeList,
   toMessage,
+  toMessageSearchHits,
   toPermissionSnapshots,
   toPersistedRun,
   toPlanEntries,
@@ -38,7 +43,9 @@ import {
   toScopeFields,
   toToolCalls,
   toWorkspaceFile,
+  toWorkspaceIndex,
   toWorkspaceListing,
+  toWorkspaceSearch,
   upsertPermissionPrompt,
   withInstruction,
 } from "./model";
@@ -49,10 +56,14 @@ import type {
   ChatMessage,
   Conversation,
   ConversationMerge,
+  GitBranch,
+  GitCommit,
+  GitCommitDiff,
   GitDiff,
   GitStatus,
   HomeInfo,
   InstructionView,
+  MessageSearchHit,
   PendingMessage,
   PermissionPrompt,
   PersistedRun,
@@ -63,77 +74,59 @@ import type {
   RunNote,
   StashItem,
   ToolCall,
+  WorkspaceEntry,
   WorkspaceFile,
+  WorkspaceIndex,
   WorkspaceListing,
+  WorkspaceSearch,
 } from "./model";
-import type { ThemeMode, UiPrefs } from "./persistence";
+import type { AgentCapabilityCache, ThemeMode, UiPrefs } from "./persistence";
 import { savePrefs, stashItem } from "./persistence";
+import { agentTuiCommand } from "./agent-tui";
+import { t } from "nsh/i18n";
+import { WorkspaceDocumentState } from "./store/workspace-document";
+import { NotificationPolicy } from "./store/notification-policy";
+import {
+  parseHomes,
+  parseAgents,
+  parseProjects,
+  parseConversations,
+  dropAnsweredPermissions,
+  draftSlotKey,
+  parseDetectedAgents,
+  toAgentProbe,
+  messageOf,
+  titleOfRun,
+} from "./store/parse";
+import { MAX_TERMINAL_OUTPUT, TERMINAL_TRIM_CHARS } from "./store/types";
+import type {
+  SendOutcome,
+  QueuedPrompt,
+  BranchContext,
+  ReentryState,
+  InstructionCreateInput,
+  InstructionResult,
+  MergeResult,
+  TerminalStatus,
+  TerminalSession,
+  AgentCommand,
+  ProjectProbe,
+  DetectedAgent,
+  AgentProbe,
+  AgentConfigOption,
+  AgentModeOption,
+  AgentModelConfig,
+  StoreOptions,
+} from "./store/types";
 
-export type SendOutcome = "prompted" | "stashed" | "busy" | "no-agent" | "ignored";
-
-export interface BranchContext {
-  parentId: string;
-  parentTitle: string;
-  picked: ChatMessage[];
-  missing: number;
-}
-
-export interface ReentryState {
-  key: string;
-  seenCount: number;
-  total: number;
-  at: number;
-}
-
-export interface InstructionCreateInput {
-  title: string;
-  description?: string;
-  conditionKey?: string;
-  requiredCapability?: string;
-  acceptanceCriteria: AcceptanceCriterion[];
-  maxAttempts?: number;
-}
-
-export interface InstructionResult {
-  instruction: InstructionView | null;
-  error: string | null;
-}
-
-export interface MergeResult {
-  merge: ConversationMerge | null;
-  error: string | null;
-}
-
-export type TerminalStatus = "starting" | "running" | "reconnecting" | "exited" | "error";
-
-export interface TerminalSession {
-  id: string;
-  homeId: string;
-  agentId: string;
-  /** Retained output; oldest characters drop once it exceeds the cap. */
-  output: string;
-  /** Number of characters dropped from the front of `output`. */
-  outputStart: number;
-  status: TerminalStatus;
-  exitCode: number | null;
-  error: string | null;
-}
-
-const MAX_TERMINAL_OUTPUT = 512 * 1024;
-const TERMINAL_TRIM_CHARS = 128 * 1024;
-
-export interface StoreOptions {
-  connect(config: TransportConfig): TransportLike;
-  prefs: UiPrefs;
-  persist?(prefs: UiPrefs): void;
-  now?(): number;
-  /** Override reconnect backoff/timers for tests. */
-  reconnect?: ReconnectOptions;
-}
-
+export * from "./store/types";
 export class FoveaStore {
   readonly connection = signal<ConnectionState>("offline");
   readonly connectionError = signal<string | null>(null);
+  readonly localDaemon = signal<{
+    state: "idle" | "starting" | "online" | "failed";
+    detail: string | null;
+  }>({ state: "idle", detail: null });
   readonly endpoint = signal("");
   readonly homes = signal<HomeInfo[]>([]);
   readonly homeId = signal<string | null>(null);
@@ -148,6 +141,8 @@ export class FoveaStore {
   readonly pendingMessages = signal<Record<string, PendingMessage[]>>({});
   readonly runs = signal<Record<string, Run>>({});
   readonly notes = signal<Record<string, RunNote[]>>({});
+  /** Local follow-ups waiting for the active run's reply to finish. */
+  readonly queued = signal<Record<string, QueuedPrompt[]>>({});
   readonly branchContexts = signal<Record<string, BranchContext>>({});
   readonly reentry = signal<ReentryState | null>(null);
   /** Latest `attention.list` snapshot for the open Home; null until real data arrives. */
@@ -159,9 +154,35 @@ export class FoveaStore {
   readonly stash = signal<StashItem[]>([]);
   readonly snoozed = signal<string[]>([]);
   readonly workspace = signal<WorkspaceListing | null>(null);
+  readonly workspaceTreeVersion = signal(0);
+  readonly workspaceIndex = signal<WorkspaceIndex | null>(null);
+  private workspaceDirs = new Map<string, WorkspaceEntry[]>();
+  private workspaceOwner = "";
+  private workspaceStamp = "";
+  private dismissedAgents = new Set<string>();
+  private workspacePolling = false;
+  private notificationPolicy = new NotificationPolicy();
+  readonly workspaceSearch = signal<WorkspaceSearch | null>(null);
+  readonly workspaceSearching = signal(false);
+  /** Conversation message content matches for the sidebar search query. */
+  readonly messageSearch = signal<MessageSearchHit[]>([]);
+  /** Message the transcript should reveal after a content-search jump. */
+  readonly focusedMessageId = signal<string | null>(null);
+  /** Last transcript message that received keyboard focus. */
+  readonly lastFocusedMessageId = signal<string | null>(null);
+  readonly messageSearching = signal(false);
   readonly workspaceFile = signal<WorkspaceFile | null>(null);
+  readonly workspaceDocument = new WorkspaceDocumentState();
+  get workspaceEditing() { return this.workspaceDocument.editing; }
+  get workspaceDraft() { return this.workspaceDocument.draft; }
+  get workspaceTabs() { return this.workspaceDocument.tabs; }
+  get workspaceConflict() { return this.workspaceDocument.conflict; }
+  readonly workspaceRevealLine = signal<number | null>(null);
   readonly gitStatus = signal<GitStatus | null>(null);
   readonly gitDiff = signal<GitDiff | null>(null);
+  readonly gitLog = signal<GitCommit[]>([]);
+  readonly gitBranches = signal<GitBranch[]>([]);
+  readonly gitCommitDiff = signal<GitCommitDiff | null>(null);
   readonly workspaceError = signal<string | null>(null);
   readonly persistedRuns = signal<Record<string, PersistedRun[]>>({});
   readonly draftProjectId = signal<string | null>(null);
@@ -170,9 +191,38 @@ export class FoveaStore {
   readonly draftPermissionMode = signal<PermissionMode | null>(null);
   readonly terminals = signal<Record<string, TerminalSession>>({});
   readonly activeTerminal = signal<string | null>(null);
+  /** Active tab of the right panel (Context / Files / Git / Terminal). */
+  readonly rightTab = signal<"files" | "git" | "terminal">("files");
+  /** Agent-reported model selectors learned from live ACP sessions. */
+  readonly agentModelConfigs = signal<Record<string, AgentModelConfig>>({});
+  /** Slash commands advertised by the active agent's ACP session. */
+  readonly agentCommands = signal<Record<string, AgentCommand[]>>({});
+  /** Per-conversation non-model Agent session config selections. */
+  readonly agentConfig = signal<Record<string, Record<string, string>>>({});
+  /** Per-conversation ACP session mode selections. */
+  readonly agentMode = signal<Record<string, string>>({});
+  /** Saved "look here first" notes per conversation key. */
+  readonly returnNotes = signal<Record<string, string>>({});
+  /** Last explicit executable probe result per Agent. */
+  readonly agentProbes = signal<Record<string, AgentProbe>>({});
+  /** Last explicit directory probe result per Project. */
+  readonly projectProbes = signal<Record<string, ProjectProbe>>({});
+  /** Known ACP adapters detected on PATH for quick onboarding. */
+  readonly detectedAgents = signal<DetectedAgent[]>([]);
+  readonly detectingAgents = signal(false);
   private readonly agentSelection = signal<string | null>(null);
   readonly styles = signal(selectedStyles());
   readonly theme = signal<ThemeMode>("system");
+  readonly chatWidth = signal<ChatWidth>("comfortable");
+  readonly showMachineActivity = signal(true);
+  readonly showComposerContext = signal(true);
+  readonly notificationsEnabled = signal(false);
+  readonly readingPositionCount = signal(0);
+  readonly sidebarWidth = signal(236);
+  readonly rightWidth = signal(340);
+  readonly workspaceTreeHeight = signal(240);
+  readonly gitDiffLayout = signal<"unified" | "split">("unified");
+  readonly gitIgnoreWhitespace = signal(false);
   readonly notice = signal<string | null>(null);
 
   private readonly options: StoreOptions;
@@ -183,15 +233,53 @@ export class FoveaStore {
   private mergeVersion: Record<string, number> = {};
   private attentionVersion = 0;
   private workspaceVersion = 0;
+  private workspaceSearchVersion = 0;
+  private messageSearchVersion = 0;
   private noticeToken = 0;
   private readonly terminalQueues = new Map<string, { pending: string; busy: boolean }>();
 
   constructor(options: StoreOptions) {
     this.options = options;
     this.prefs = options.prefs;
+    this.dismissedAgents = new Set(options.prefs.dismissedAgents ?? []);
     this.endpoint.set(options.prefs.url);
     this.theme.set(options.prefs.theme);
     this.styles.set(options.prefs.styles);
+    this.chatWidth.set(options.prefs.chatWidth);
+    this.showMachineActivity.set(options.prefs.showMachineActivity);
+    this.showComposerContext.set(options.prefs.showComposerContext);
+    this.notificationsEnabled.set(options.prefs.notificationsEnabled);
+    this.agentConfig.set(options.prefs.agentConfigByConversation);
+    this.agentMode.set(options.prefs.agentModeByConversation);
+    this.returnNotes.set(options.prefs.returnNotes);
+    const cachedConfigs: Record<string, AgentModelConfig> = {};
+    const cachedCommands: Record<string, AgentCommand[]> = {};
+    for (const [key, cache] of Object.entries(options.prefs.agentCapabilities ?? {})) {
+      if (
+        cache.current !== null ||
+        cache.mode !== null ||
+        cache.models.length > 0 ||
+        cache.options.length > 0 ||
+        cache.modes.length > 0
+      ) {
+        cachedConfigs[key] = {
+          current: cache.current,
+          models: cache.models,
+          options: cache.options,
+          mode: cache.mode,
+          modes: cache.modes,
+        };
+      }
+      if (cache.commands.length > 0) cachedCommands[key] = cache.commands;
+    }
+    this.agentModelConfigs.set(cachedConfigs);
+    this.agentCommands.set(cachedCommands);
+    this.readingPositionCount.set(Object.keys(options.prefs.readingPositions).length);
+    this.sidebarWidth.set(options.prefs.sidebarWidth);
+    this.rightWidth.set(options.prefs.rightWidth);
+    this.workspaceTreeHeight.set(options.prefs.workspaceTreeHeight ?? 240);
+    this.gitDiffLayout.set(options.prefs.gitDiffLayout ?? "unified");
+    this.gitIgnoreWhitespace.set(options.prefs.gitIgnoreWhitespace === true);
     this.drafts.set({ ...options.prefs.drafts });
     this.stash.set(options.prefs.stash.slice());
     this.snoozed.set(options.prefs.snoozed.slice());
@@ -259,6 +347,34 @@ export class FoveaStore {
     return this.runs()[conversationKey(home, conversationId)] ?? null;
   }
 
+  /** Every permission request awaiting a human across all open conversations. */
+  pendingPermissions(): Array<{
+    conversationId: string;
+    conversationTitle: string;
+    requestId: string;
+    title: string;
+  }> {
+    const pending: Array<{
+      conversationId: string;
+      conversationTitle: string;
+      requestId: string;
+      title: string;
+    }> = [];
+    for (const run of Object.values(this.runs())) {
+      for (const prompt of run.permissions) {
+        pending.push({
+          conversationId: run.conversationId,
+          conversationTitle:
+            this.conversations().find((item) => item.id === run.conversationId)?.title ??
+            t("dialog.branch.untitled"),
+          requestId: prompt.requestId,
+          title: prompt.title,
+        });
+      }
+    }
+    return pending;
+  }
+
   notesFor(conversationId?: string): RunNote[] {
     const key = this.key(null, conversationId);
     return key ? this.notes()[key] ?? [] : [];
@@ -319,6 +435,157 @@ export class FoveaStore {
   }
 
   /** Effective model: conversation override, draft override, then Agent. */
+  /** Slash commands advertised by the active agent, if any. */
+  commandsForAgent(agentId?: string | null): AgentCommand[] {
+    const home = this.homeId();
+    const id = agentId ?? this.agent()?.id;
+    return home && id ? this.agentCommands()[`${home}::${id}`] ?? [] : [];
+  }
+
+  /** Non-model select config options advertised by the active agent. */
+  configOptionsForAgent(agentId?: string | null): AgentConfigOption[] {
+    return this.agentModelConfig(agentId)?.options ?? [];
+  }
+
+  /** Saved non-model config selections for the open conversation or draft. */
+  agentConfigOverrides(): Record<string, string> {
+    const key = this.key() ?? this.draftKey();
+    return key ? this.agentConfig()[key] ?? {} : {};
+  }
+
+  /** Reentry note for the open conversation, if the user left one. */
+  returnNote(): string | null {
+    const key = this.key();
+    return key ? this.returnNotes()[key] ?? null : null;
+  }
+
+  /** Stores or clears the open conversation's reentry note. */
+  setReturnNote(text: string): void {
+    const key = this.key();
+    if (!key) return;
+    const clean = text.trim().slice(0, 500);
+    this.returnNotes.update((all) => {
+      const next = { ...all };
+      if (clean) next[key] = clean;
+      else delete next[key];
+      return next;
+    });
+    this.prefs.returnNotes = this.returnNotes();
+    this.touch();
+  }
+
+  clearReturnNote(): void {
+    this.setReturnNote("");
+  }
+
+  setSidebarWidth(width: number): void {
+    const next = Math.min(340, Math.max(200, Math.round(width)));
+    this.sidebarWidth.set(next);
+    this.prefs.sidebarWidth = next;
+    this.touch();
+  }
+
+  setRightWidth(width: number): void {
+    const next = Math.min(560, Math.max(300, Math.round(width)));
+    this.rightWidth.set(next);
+    this.prefs.rightWidth = next;
+    this.touch();
+  }
+
+  clearReturnNotes(): void {
+    this.returnNotes.set({});
+    this.prefs.returnNotes = {};
+    this.touch();
+  }
+
+  /** ACP session modes advertised by the active agent. */
+  agentModesForAgent(agentId?: string | null): AgentModeOption[] {
+    return this.agentModelConfig(agentId)?.modes ?? [];
+  }
+
+  /** Saved mode override for the open conversation or draft. */
+  agentModeOverride(): string | null {
+    const key = this.key() ?? this.draftKey();
+    return key ? this.agentMode()[key] ?? null : null;
+  }
+
+  /** Effective ACP session mode: saved override or agent-reported current. */
+  agentModeValue(agentId?: string | null): string | null {
+    const config = this.agentModelConfig(agentId);
+    const modes = config?.modes ?? [];
+    if (modes.length === 0) return null;
+    const override = this.agentModeOverride();
+    if (override && modes.some((mode) => mode.id === override)) return override;
+    if (config?.mode && modes.some((mode) => mode.id === config.mode)) return config.mode;
+    return modes[0]?.id ?? null;
+  }
+
+  /** Stores or clears the per-conversation ACP session mode selection. */
+  setAgentMode(modeId: string | null): void {
+    const key = this.key() ?? this.draftKey();
+    if (!key) return;
+    this.agentMode.update((all) => {
+      const next = { ...all };
+      if (modeId === null || modeId === "") delete next[key];
+      else next[key] = modeId;
+      return next;
+    });
+    this.prefs.agentModeByConversation = this.agentMode();
+    this.touch();
+  }
+
+  /** Effective value of one advertised config option: override or agent current. */
+  agentConfigValue(option: AgentConfigOption): string {
+    const override = this.agentConfigOverrides()[option.id];
+    if (override && option.values.some((choice) => choice.value === override)) return override;
+    if (option.current && option.values.some((choice) => choice.value === option.current)) {
+      return option.current;
+    }
+    return option.values[0]?.value ?? "";
+  }
+
+  /** Stores or clears a per-conversation non-model config selection. */
+  setAgentConfig(id: string, value: string | null): void {
+    const key = this.key() ?? this.draftKey();
+    if (!key || !id) return;
+    this.agentConfig.update((all) => {
+      const current = { ...(all[key] ?? {}) };
+      if (value === null || value === "") delete current[id];
+      else current[id] = value;
+      const next = { ...all };
+      if (Object.keys(current).length > 0) next[key] = current;
+      else delete next[key];
+      return next;
+    });
+    this.prefs.agentConfigByConversation = this.agentConfig();
+    this.touch();
+  }
+
+  private promptConfigValues(
+    agentId: string,
+    key: string | null,
+    fallback?: Record<string, string>,
+  ): { id: string; value: string }[] {
+    const options = this.configOptionsForAgent(agentId);
+    if (options.length === 0) return [];
+    const selected = (key ? this.agentConfig()[key] : undefined) ?? fallback ?? {};
+    const values: { id: string; value: string }[] = [];
+    for (const option of options) {
+      const value = selected[option.id];
+      if (value && option.values.some((choice) => choice.value === value)) {
+        values.push({ id: option.id, value });
+      }
+    }
+    return values;
+  }
+
+  /** Model selector advertised by the active agent's latest ACP session, if any. */
+  agentModelConfig(agentId?: string | null): AgentModelConfig | null {
+    const home = this.homeId();
+    const id = agentId ?? this.agent()?.id;
+    return home && id ? this.agentModelConfigs()[`${home}::${id}`] ?? null : null;
+  }
+
   effectiveModel(): string | null {
     const conversation = this.conversation();
     if (conversation?.model) return conversation.model;
@@ -388,11 +655,11 @@ export class FoveaStore {
     const cleanUrl = url.trim();
     const cleanToken = token.trim();
     if (!cleanUrl) {
-      this.failConnection("请填写 fovead 地址");
+      this.failConnection(t("store.addressRequired"));
       return false;
     }
     if (!cleanToken) {
-      this.failConnection("请填写访问令牌");
+      this.failConnection(t("store.tokenRequired"));
       return false;
     }
     this.teardownRuns();
@@ -439,6 +706,7 @@ export class FoveaStore {
   disconnect(): void {
     this.runtime.disconnect();
     this.teardownRuns();
+    this.localDaemon.set({ state: "idle", detail: null });
     this.connection.set("offline");
     this.connectionError.set(null);
   }
@@ -455,7 +723,7 @@ export class FoveaStore {
         {
           id: frameId("note"),
           kind: "disconnected",
-          message: `连接断开时「${titleOfRun(run)}」仍在进行，结果未知。`,
+          message: t("store.disconnectRunUnknown", { title: titleOfRun(run) }),
           at: now,
         },
       ];
@@ -473,7 +741,7 @@ export class FoveaStore {
     const rawHomes = await client.rpc<unknown[]>("homes.list");
     if (session !== this.session) return;
     const homes = parseHomes(rawHomes);
-    if (homes.length === 0) throw new Error("这个 fovead 还没有 Home");
+    if (homes.length === 0) throw new Error(t("store.noHome"));
     this.homes.set(homes);
     // Endpoint and token stay in memory only; nothing here is persisted.
     this.endpoint.set(config.url);
@@ -497,7 +765,7 @@ export class FoveaStore {
     const rawHomes = await client.rpc<unknown[]>("homes.list");
     if (session !== this.session) return;
     const homes = parseHomes(rawHomes);
-    if (homes.length === 0) throw new Error("这个 fovead 还没有 Home");
+    if (homes.length === 0) throw new Error(t("store.noHome"));
     const currentHome = this.homeId();
     const chosenHome =
       homes.find((home) => home.id === currentHome) ??
@@ -551,6 +819,7 @@ export class FoveaStore {
     }
     await this.refreshAttention(homeId, session);
     if (session !== this.session) return;
+    void this.autoProvisionAgents(client, homeId, session);
     this.touch();
   }
 
@@ -575,13 +844,13 @@ export class FoveaStore {
     try {
       await this.loadHome(homeId, this.session);
     } catch (error) {
-      this.showNotice(`切换 Home 失败：${messageOf(error)}`);
+      this.showNotice(t("store.failed.switchHome", { message: messageOf(error) }));
     }
   }
 
   private async loadHome(homeId: string, session: number): Promise<void> {
     const client = this.client;
-    if (!client) throw new Error("尚未连接");
+    if (!client) throw new Error(t("store.notConnected"));
     const version = ++this.homeVersion;
     const [rawAgents, rawConversations, rawProjects] = await Promise.all([
       client.rpc<unknown[]>("agents.list", { homeId }),
@@ -616,6 +885,9 @@ export class FoveaStore {
     await this.openConversation(target?.id ?? null, { initial: true, session });
     if (session !== this.session || version !== this.homeVersion) return;
     await this.refreshAttention(homeId, session);
+    if (session !== this.session || version !== this.homeVersion) return;
+    await this.autoProvisionAgents(client, homeId, session);
+    if (session !== this.session || version !== this.homeVersion) return;
     this.touch();
   }
 
@@ -626,7 +898,7 @@ export class FoveaStore {
     try {
       const value = await client.rpc<unknown>("homes.create", { name: clean });
       const home = toHome(value);
-      if (!home) throw new Error("fovead 返回的 Home 无效");
+      if (!home) throw new Error(t("store.invalidHome"));
       const homes = await client.rpc<unknown[]>("homes.list");
       const list = Array.isArray(homes)
         ? homes.map(toHome).filter((item): item is HomeInfo => item !== null)
@@ -635,7 +907,7 @@ export class FoveaStore {
       await this.loadHome(home.id, this.session);
       return home;
     } catch (error) {
-      this.showNotice(`新建 Home 失败：${messageOf(error)}`);
+      this.showNotice(t("store.failed.createHome", { message: messageOf(error) }));
       return null;
     }
   }
@@ -705,7 +977,7 @@ export class FoveaStore {
       this.applyScope(conversationId, raw);
       return true;
     } catch (error) {
-      if (client === this.client) this.showNotice(`更新对话执行设置失败：${messageOf(error)}`);
+      if (client === this.client) this.showNotice(t("store.failed.updateRunSettings", { message: messageOf(error) }));
       return false;
     }
   }
@@ -736,7 +1008,7 @@ export class FoveaStore {
       return true;
     } catch (error) {
       if (client === this.client) {
-        this.showNotice(`绑定项目失败：${messageOf(error)}`);
+        this.showNotice(t("store.failed.bindProject", { message: messageOf(error) }));
       }
       return false;
     }
@@ -757,7 +1029,7 @@ export class FoveaStore {
       void this.refreshWorkspace();
       return true;
     } catch (error) {
-      if (client === this.client) this.showNotice(`移除 Worktree 失败：${messageOf(error)}`);
+      if (client === this.client) this.showNotice(t("store.failed.removeWorktree", { message: messageOf(error) }));
       return false;
     }
   }
@@ -794,11 +1066,11 @@ export class FoveaStore {
         path: path.trim(),
       });
       const project = toProject(raw);
-      if (!project) throw new Error("fovead 返回的项目无效");
+      if (!project) throw new Error(t("store.invalidProject"));
       this.projects.update((list) => [...list, project]);
       return project;
     } catch (error) {
-      this.showNotice(`添加项目失败：${messageOf(error)}`);
+      this.showNotice(t("store.failed.addProject", { message: messageOf(error) }));
       return null;
     }
   }
@@ -811,9 +1083,15 @@ export class FoveaStore {
       await client.rpc<unknown>("projects.delete", { homeId: home, projectId });
       if (client !== this.client) return false;
       this.projects.update((list) => list.filter((project) => project.id !== projectId));
+      this.projectProbes.update((all) => {
+        if (!(projectId in all)) return all;
+        const next = { ...all };
+        delete next[projectId];
+        return next;
+      });
       return true;
     } catch (error) {
-      this.showNotice(`删除项目失败：${messageOf(error)}`);
+      this.showNotice(t("store.failed.deleteProject", { message: messageOf(error) }));
       return false;
     }
   }
@@ -847,14 +1125,34 @@ export class FoveaStore {
       );
       if (client !== this.client) return null;
       const agent = toAgent(raw);
-      if (!agent) throw new Error("fovead 返回的 Agent 无效");
+      if (!agent) throw new Error(t("store.invalidAgent"));
       this.agents.update((list) =>
         input.id ? list.map((item) => (item.id === agent.id ? agent : item)) : [...list, agent],
       );
+      this.agentProbes.update((all) => {
+        if (!(agent.id in all)) return all;
+        const next = { ...all };
+        delete next[agent.id];
+        return next;
+      });
+      const configKey = `${home}::${agent.id}`;
+      this.agentModelConfigs.update((all) => {
+        if (!(configKey in all)) return all;
+        const next = { ...all };
+        delete next[configKey];
+        return next;
+      });
+      this.agentCommands.update((all) => {
+        if (!(configKey in all)) return all;
+        const next = { ...all };
+        delete next[configKey];
+        return next;
+      });
+      this.persistCapabilities();
       void this.refreshWorkspace();
       return agent;
     } catch (error) {
-      this.showNotice(`保存 Agent 失败：${messageOf(error)}`);
+      this.showNotice(t("store.failed.saveAgent", { message: messageOf(error) }));
       return null;
     }
   }
@@ -864,19 +1162,214 @@ export class FoveaStore {
     const home = this.homeId();
     if (!client || !home) return false;
     try {
+      const removed = this.agents().find((agent) => agent.id === agentId);
       await client.rpc<unknown>("agents.delete", { homeId: home, agentId });
       if (client !== this.client) return false;
+      if (removed) {
+        this.dismissedAgents.add(
+          this.discoveryKey(home, removed.name, removed.executable ?? ""),
+        );
+        this.prefs.dismissedAgents = Array.from(this.dismissedAgents);
+        this.touch();
+      }
       this.agents.update((list) => list.filter((agent) => agent.id !== agentId));
+      this.agentProbes.update((all) => {
+        if (!(agentId in all)) return all;
+        const next = { ...all };
+        delete next[agentId];
+        return next;
+      });
+      const configKey = `${home}::${agentId}`;
+      this.agentModelConfigs.update((all) => {
+        if (!(configKey in all)) return all;
+        const next = { ...all };
+        delete next[configKey];
+        return next;
+      });
+      this.agentCommands.update((all) => {
+        if (!(configKey in all)) return all;
+        const next = { ...all };
+        delete next[configKey];
+        return next;
+      });
+      this.persistCapabilities();
       if (this.selectedAgentId() === agentId) this.agentSelection.set(null);
       void this.refreshWorkspace();
       return true;
     } catch (error) {
-      this.showNotice(`删除 Agent 失败：${messageOf(error)}`);
+      this.showNotice(t("store.failed.deleteAgent", { message: messageOf(error) }));
       return false;
     }
   }
 
+  /** Scans PATH for known ACP adapters the user can add as Agents. */
+  async discoverAgents(): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home || this.detectingAgents()) return;
+    this.detectingAgents.set(true);
+    try {
+      const raw = await client.rpc<unknown>("agents.discover", { homeId: home });
+      if (client !== this.client) return;
+      if (!Array.isArray(raw)) throw new Error("agents.discover response invalid");
+      this.detectedAgents.set(parseDetectedAgents(raw));
+    } catch {
+      if (client === this.client) this.detectedAgents.set([]);
+    } finally {
+      if (client === this.client) this.detectingAgents.set(false);
+    }
+  }
+
+  /**
+   * Detects installed ACP adapters and configures the missing ones for this
+   * Home automatically, so a fresh install is ready to prompt without setup.
+   */
+  private discoveryKey(homeId: string, name: string, executable: string): string {
+    return `${homeId}::${name.trim().toLowerCase()}::${executable.replace(/\\/g, "/").trim().toLowerCase()}`;
+  }
+
+  private async autoProvisionAgents(
+    client: FoveaClient,
+    homeId: string,
+    session: number,
+  ): Promise<void> {
+    let raw: unknown;
+    try {
+      raw = await client.rpc<unknown>("agents.discover", { homeId });
+    } catch {
+      return;
+    }
+    const current = () =>
+      session === this.session && client === this.client && homeId === this.homeId();
+    if (!current()) return;
+    const found = parseDetectedAgents(raw);
+    this.detectedAgents.set(found);
+    const normalize = (value: string) => value.replace(/\\/g, "/").trim().toLowerCase();
+    for (const item of found) {
+      if (!current()) return;
+      const name = item.name.trim().toLowerCase();
+      const executable = normalize(item.executable);
+      const exists = this.agents().some(
+        (agent) =>
+          agent.name.trim().toLowerCase() === name ||
+          normalize(agent.executable ?? "") === executable,
+      );
+      if (exists || this.dismissedAgents.has(this.discoveryKey(homeId, item.name, item.executable))) {
+        continue;
+      }
+      try {
+        const created = await client.rpc<unknown>("agents.create", {
+          homeId,
+          name: item.name,
+          executable: item.executable,
+          args: item.args,
+          projectId: this.projects().length === 1 ? this.projects()[0].id : null,
+          model: null,
+          permissionMode: "ask",
+        });
+        if (!current()) return;
+        const agent = toAgent(created);
+        if (!agent) continue;
+        this.agents.update((list) => [...list, agent]);
+        if (this.selectedAgentId() === null) {
+          this.agentSelection.set(this.resolveStoredAgent(homeId, null));
+        }
+      } catch (error) {
+        this.showNotice(t("store.failed.saveAgent", { message: messageOf(error) }));
+      }
+    }
+    if (current()) void this.refreshWorkspace();
+  }
+
+  /** Checks that a configured Project directory still exists. */
+  async probeProject(projectId: string): Promise<ProjectProbe | null> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return null;
+    let probe: ProjectProbe;
+    try {
+      const raw = await client.rpc<unknown>("projects.probe", { homeId: home, projectId });
+      if (client !== this.client) return null;
+      const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+      const text = (value: unknown) => (typeof value === "string" && value.length > 0 ? value : null);
+      probe = {
+        projectId: text(record.projectId) ?? projectId,
+        name: text(record.name) ?? "",
+        path: text(record.path) ?? "",
+        exists: record.exists === true,
+        ok: record.ok === true,
+        detail: text(record.detail),
+      };
+    } catch (error) {
+      probe = {
+        projectId,
+        name: "",
+        path: "",
+        exists: false,
+        ok: false,
+        detail: messageOf(error),
+      };
+    }
+    this.projectProbes.update((all) => ({ ...all, [projectId]: probe }));
+    return probe;
+  }
+
+  /** Checks the configured Agent executable and asks it for its version. */
+  async probeAgent(agentId: string): Promise<AgentProbe | null> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return null;
+    let probe: AgentProbe;
+    try {
+      const raw = await client.rpc<unknown>("agents.probe", { homeId: home, agentId });
+      if (client !== this.client) return null;
+      probe = toAgentProbe(raw, agentId);
+    } catch (error) {
+      probe = {
+        agentId,
+        executable: "",
+        exists: false,
+        ok: false,
+        version: null,
+        detail: messageOf(error),
+      };
+    }
+    this.agentProbes.update((all) => ({ ...all, [agentId]: probe }));
+    return probe;
+  }
+
   // ---------------------------------------------------------- conversations
+
+  /** Renames a branch; the server validates title bounds and updates storage. */
+  async renameConversation(conversationId: string, title: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return false;
+    const clean = title.trim();
+    if (!clean) {
+      this.showNotice(t("store.branchTitleRequired"));
+      return false;
+    }
+    try {
+      const raw = await client.rpc<unknown>("conversations.rename", {
+        homeId: home,
+        conversationId,
+        title: clean,
+      });
+      if (client !== this.client) return false;
+      const record =
+        raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+      const nextTitle =
+        typeof record?.title === "string" && record.title.trim() ? record.title : clean;
+      this.conversations.update((list) =>
+        list.map((item) => (item.id === conversationId ? { ...item, title: nextTitle } : item)),
+      );
+      return true;
+    } catch (error) {
+      this.showNotice(t("store.failed.renameBranch", { message: messageOf(error) }));
+      return false;
+    }
+  }
 
   async selectConversation(conversationId: string): Promise<void> {
     if (conversationId === this.conversationId()) return;
@@ -1000,6 +1493,7 @@ export class FoveaStore {
         startedAt: this.now(),
         tools: toToolCalls(record.tools),
         plan: toPlanEntries(record.plan),
+        thoughts: "",
         permissions: toPermissionSnapshots(record.permissions),
       };
       this.runs.update((all) => ({ ...all, [key]: run }));
@@ -1025,7 +1519,7 @@ export class FoveaStore {
     } catch (error) {
       if (session !== this.session) return;
       this.observeTransport(messageOf(error));
-      this.showNotice(`读取消息失败：${messageOf(error)}`);
+      this.showNotice(t("store.failed.readMessages", { message: messageOf(error) }));
     }
   }
 
@@ -1063,11 +1557,11 @@ export class FoveaStore {
     const home = this.homeId();
     const title = input.title.trim();
     if (!client || !home) {
-      this.showNotice("连接后才能新建分支");
+      this.showNotice(t("store.connectToCreateBranch"));
       return null;
     }
     if (!title) {
-      this.showNotice("分支需要一个名字");
+      this.showNotice(t("store.branchNameRequired"));
       return null;
     }
     try {
@@ -1078,7 +1572,7 @@ export class FoveaStore {
       }
       const value = await client.rpc<unknown>("conversations.create", params);
       const conversation = toConversation(value);
-      if (!conversation) throw new Error("fovead 返回的分支无效");
+      if (!conversation) throw new Error(t("store.invalidConversation"));
       this.conversations.update((list) => [...list, conversation]);
       const scope = input.scope ?? {
         agentId: this.selectedAgentId() ?? "",
@@ -1102,7 +1596,7 @@ export class FoveaStore {
       if (!bound) return null;
       return this.conversation() ?? conversation;
     } catch (error) {
-      this.showNotice(`新建分支失败：${messageOf(error)}`);
+      this.showNotice(t("store.failed.createBranch", { message: messageOf(error) }));
       return null;
     }
   }
@@ -1185,7 +1679,7 @@ export class FoveaStore {
         ...all,
         [key]: {
           parentId: conversation.parentId as string,
-          parentTitle: parent?.title ?? "来源对话",
+          parentTitle: parent?.title ?? t("branch.sourceConversation"),
           picked,
           missing,
         },
@@ -1208,7 +1702,7 @@ export class FoveaStore {
       if (session !== this.session || version !== this.attentionVersion) return false;
       if (this.homeId() !== home) return false;
       const snapshot = toAttention(raw, home);
-      if (!snapshot) throw new Error("fovead 返回的 Attention 数据无效");
+      if (!snapshot) throw new Error(t("store.invalidAttention"));
       batch(() => {
         this.attention.set(snapshot);
         this.attentionError.set(null);
@@ -1230,24 +1724,24 @@ export class FoveaStore {
   async createInstruction(input: InstructionCreateInput): Promise<InstructionResult> {
     const client = this.client;
     const home = this.homeId();
-    if (!client || !home) return { instruction: null, error: "连接后才能创建指令" };
+    if (!client || !home) return { instruction: null, error: t("store.connectToCreateDirective") };
     const title = input.title.trim();
-    if (!title) return { instruction: null, error: "指令需要标题" };
+    if (!title) return { instruction: null, error: t("store.directiveTitleRequired") };
     if (input.acceptanceCriteria.length === 0) {
-      return { instruction: null, error: "至少需要一条验收标准" };
+      return { instruction: null, error: t("store.criteriaRequired") };
     }
     const criteria: AcceptanceCriterion[] = [];
     for (const item of input.acceptanceCriteria) {
       const id = item.id.trim();
       const description = item.description.trim();
-      if (!id || !description) return { instruction: null, error: "验收标准需要 id 与 description" };
+      if (!id || !description) return { instruction: null, error: t("store.criterionDetailsRequired") };
       criteria.push({ id, description });
     }
     if (
       input.maxAttempts !== undefined &&
       (!Number.isInteger(input.maxAttempts) || input.maxAttempts < 1)
     ) {
-      return { instruction: null, error: "maxAttempts 必须是 ≥1 的整数" };
+      return { instruction: null, error: t("store.maxAttemptsInvalid") };
     }
     const params: Record<string, unknown> = { homeId: home, title, acceptanceCriteria: criteria };
     const description = input.description?.trim();
@@ -1262,7 +1756,7 @@ export class FoveaStore {
       const rawInstruction =
         raw && typeof raw === "object" ? (raw as Record<string, unknown>).instruction : null;
       const instruction = toInstruction(rawInstruction, home);
-      if (!instruction) throw new Error("fovead 返回的指令无效");
+      if (!instruction) throw new Error(t("store.invalidDirective"));
       this.applyInstruction(home, instruction);
       await this.refreshAttention(home);
       return { instruction, error: null };
@@ -1275,7 +1769,7 @@ export class FoveaStore {
   async cancelInstruction(instructionId: string, reason?: string): Promise<InstructionResult> {
     const client = this.client;
     const home = this.homeId();
-    if (!client || !home) return { instruction: null, error: "连接后才能取消指令" };
+    if (!client || !home) return { instruction: null, error: t("store.connectToCancelDirective") };
     const params: Record<string, unknown> = { homeId: home, instructionId };
     const cleanReason = reason?.trim();
     if (cleanReason) params.reason = cleanReason;
@@ -1284,7 +1778,7 @@ export class FoveaStore {
       const rawInstruction =
         raw && typeof raw === "object" ? (raw as Record<string, unknown>).instruction : null;
       const instruction = toInstruction(rawInstruction, home);
-      if (!instruction) throw new Error("fovead 返回的指令无效");
+      if (!instruction) throw new Error(t("store.invalidDirective"));
       this.applyInstruction(home, instruction);
       await this.refreshAttention(home);
       return { instruction, error: null };
@@ -1357,9 +1851,9 @@ export class FoveaStore {
   }): Promise<MergeResult> {
     const client = this.client;
     const home = this.homeId();
-    if (!client || !home) return { merge: null, error: "连接后才能合入父分支" };
+    if (!client || !home) return { merge: null, error: t("store.connectToMerge") };
     const summary = input.summary.trim();
-    if (!summary) return { merge: null, error: "写一句合入摘要" };
+    if (!summary) return { merge: null, error: t("store.mergeSummaryRequired") };
     try {
       const params: Record<string, unknown> = {
         homeId: home,
@@ -1373,7 +1867,7 @@ export class FoveaStore {
       const rawMerge =
         raw && typeof raw === "object" ? (raw as Record<string, unknown>).merge : null;
       const merge = toMerge(rawMerge);
-      if (!merge) throw new Error("fovead 返回的 Merge 记录无效");
+      if (!merge) throw new Error(t("store.invalidMerge"));
       const targetKey = conversationKey(home, input.targetId);
       this.merges.update((all) => {
         const existing = all[targetKey] ?? [];
@@ -1389,10 +1883,88 @@ export class FoveaStore {
 
   // ------------------------------------------------------------------ events
 
+  private persistCapabilities(): void {
+    const cache: Record<string, AgentCapabilityCache> = {};
+    const configs = this.agentModelConfigs();
+    const commands = this.agentCommands();
+    const keys = new Set([...Object.keys(configs), ...Object.keys(commands)]);
+    for (const key of keys) {
+      const config = configs[key];
+      const list = commands[key] ?? [];
+      if (!config && list.length === 0) continue;
+      cache[key] = {
+        current: config?.current ?? null,
+        models: config?.models ?? [],
+        options: config?.options ?? [],
+        mode: config?.mode ?? null,
+        modes: config?.modes ?? [],
+        commands: list.map((command) => ({
+          name: command.name,
+          description: command.description,
+        })),
+      };
+    }
+    this.prefs.agentCapabilities = cache;
+    this.touch();
+  }
+
   private handleRunEvent(event: RunEvent): void {
     const entry = Object.entries(this.runs()).find(([, run]) => run.id === event.id);
     if (!entry) return;
     const [key, run] = entry;
+    if (event.type === "commands") {
+      const commandKey = `${run.homeId}::${run.agentId}`;
+      this.agentCommands.update((all) => ({
+        ...all,
+        [commandKey]: event.commands.map((command) => ({
+          name: command.name,
+          description: command.description,
+        })),
+      }));
+      this.persistCapabilities();
+      return;
+    }
+    if (event.type === "config") {
+      const configKey = `${run.homeId}::${run.agentId}`;
+      this.agentModelConfigs.update((all) => ({
+        ...all,
+        [configKey]: {
+          current: event.current,
+          models: event.models.map((choice) => ({
+            value: choice.value,
+            name: choice.name,
+          })),
+          options: event.configs.map((option) => ({
+            id: option.id,
+            name: option.name,
+            current: option.current,
+            values: option.values.map((choice) => ({
+              value: choice.value,
+              name: choice.name,
+            })),
+          })),
+          mode: event.mode,
+          modes: event.modes.map((mode) => ({
+            id: mode.id,
+            name: mode.name,
+            description: mode.description,
+          })),
+        },
+      }));
+      this.persistCapabilities();
+      return;
+    }
+    if (event.type === "thought") {
+      this.runs.update((all) => {
+        const current = all[key];
+        if (!current || current.id !== event.id) return all;
+        return {
+          ...all,
+          [key]: { ...current, thoughts: current.thoughts + event.text },
+        };
+      });
+      return;
+    }
     if (event.type === "delta") {
       this.runs.update((all) => {
         const current = all[key];
@@ -1490,6 +2062,7 @@ export class FoveaStore {
           },
         };
       });
+      this.notify(t("notify.permissionTitle"), event.title, `permission:${event.requestId}`);
     }
   }
 
@@ -1504,25 +2077,70 @@ export class FoveaStore {
       // fovea-acp answers a cancel with Event::Error { message: "cancelled" }.
       // Any other error while cancelling means the cancel did not settle the run.
       if (run.status === "cancelling" && error === "cancelled") {
-        this.addNote(key, "cancelled", "已取消。");
+        this.addNote(key, "cancelled", t("run.cancelledNote"));
       } else if (run.status === "cancelling") {
-        this.addNote(key, "error", `取消未送达：${error}`);
+        this.addNote(key, "error", t("run.cancelUndelivered", { error: error ?? "" }));
       } else {
         this.addNote(key, "error", error);
       }
     }
     // The refresh clears the local echo once the stored message is visible.
-    void this.refreshMessages(run.homeId, run.conversationId);
+    void this.refreshMessages(run.homeId, run.conversationId).then(() => {
+      if (!error && this.queued()[key]?.length) this.dispatchQueued(key);
+    });
     void this.loadRuns(run.homeId, run.conversationId);
     // A completed (or failed) turn may change what needs attention.
     void this.refreshAttention(run.homeId);
+    const title = this.conversations().find((item) => item.id === run.conversationId)?.title ?? t("common.conversation");
+    const outcome = error ? t("run.failedWith", { error: [...error].slice(0, 160).join("") }) : t("run.completed");
+    this.notify(t("notify.runTitle"), `${title} · ${outcome}`, `run:${run.id}`);
+  }
+
+  private dispatchQueued(key: string): void {
+    if (this.key() !== key || this.runs()[key]) return;
+    const next = this.queued()[key]?.[0];
+    if (!next) return;
+    this.queued.update((all) => {
+      const rest = (all[key] ?? []).slice(1);
+      const updated = { ...all };
+      if (rest.length > 0) updated[key] = rest;
+      else delete updated[key];
+      return updated;
+    });
+    void this.send(next.text);
+  }
+
+  queuedFor(conversationId?: string | null): QueuedPrompt[] {
+    const key = this.key(null, conversationId);
+    return key ? this.queued()[key] ?? [] : [];
+  }
+
+  removeQueued(id: string): void {
+    this.queued.update((all) => {
+      const updated: Record<string, QueuedPrompt[]> = {};
+      for (const [key, items] of Object.entries(all)) {
+        const rest = items.filter((item) => item.id !== id);
+        if (rest.length > 0) updated[key] = rest;
+      }
+      return updated;
+    });
+  }
+
+  async sendQueued(id: string): Promise<SendOutcome> {
+    const key = this.key();
+    if (!key) return "ignored";
+    if (this.runs()[key]) return "busy";
+    const item = (this.queued()[key] ?? []).find((entry) => entry.id === id);
+    if (!item) return "ignored";
+    this.removeQueued(id);
+    return this.send(item.text);
   }
 
   private settleRejectedRun(runId: string, message: string): void {
     const entry = Object.entries(this.runs()).find(([, run]) => run.id === runId);
     if (!entry) return;
     const [key, run] = entry;
-    this.finishRun(key, run, `运行已中断且无法恢复：${message}`);
+    this.finishRun(key, run, t("run.interruptedUnrecoverable", { message }));
   }
 
   private addNote(key: string, kind: RunNote["kind"], message: string): void {
@@ -1594,17 +2212,17 @@ export class FoveaStore {
     const home = this.homeId();
     const scratch = this.draftKey();
     if (this.connection() !== "online" || !this.client || !home) {
-      const item = stashItem(frameId("stash"), trimmed, "离线");
+      const item = stashItem(frameId("stash"), trimmed, t("composer.offline"));
       this.stash.update((items) => [item, ...items]);
       this.prefs.stash = this.stash();
       if (scratch) this.setDraft(scratch, "");
       this.touch();
-      this.showNotice("离线：想法已 Park 到本机，不会自动发送");
+      this.showNotice(t("store.parkedOffline"));
       return "stashed";
     }
     const agent = this.agent();
     if (!agent) {
-      this.showNotice("请选择 Agent，或先 Park 这条想法");
+      this.showNotice(t("store.pickAgentOrPark"));
       return "no-agent";
     }
     const draftScope = {
@@ -1613,6 +2231,8 @@ export class FoveaStore {
       model: this.draftModel(),
       permissionMode: this.draftPermissionMode(),
     };
+    const scratchConfig = scratch ? this.agentConfig()[scratch] : undefined;
+    const scratchMode = scratch ? this.agentMode()[scratch] : undefined;
     let conversationId = this.conversationId();
     if (!conversationId) {
       const created = await this.createConversationForText(trimmed, {
@@ -1623,9 +2243,31 @@ export class FoveaStore {
       conversationId = created.id;
     }
     const activeKey = conversationKey(home, conversationId);
+    if (scratch && scratch !== activeKey && scratchConfig && Object.keys(scratchConfig).length > 0) {
+      this.agentConfig.update((all) => {
+        const next = { ...all, [activeKey]: { ...(all[activeKey] ?? {}), ...scratchConfig } };
+        delete next[scratch];
+        return next;
+      });
+      this.prefs.agentConfigByConversation = this.agentConfig();
+    }
+    if (scratch && scratch !== activeKey && scratchMode) {
+      this.agentMode.update((all) => {
+        const next = { ...all, [activeKey]: all[activeKey] ?? scratchMode };
+        delete next[scratch];
+        return next;
+      });
+      this.prefs.agentModeByConversation = this.agentMode();
+    }
     if (this.runs()[activeKey]) {
-      this.showNotice("当前回复尚未结束；可取消或先 Park 这条想法");
-      return "busy";
+      const item: QueuedPrompt = { id: frameId("queued"), text: trimmed };
+      this.queued.update((all) => ({
+        ...all,
+        [activeKey]: [...(all[activeKey] ?? []), item],
+      }));
+      if (scratch) this.setDraft(scratch, "");
+      this.setDraft(activeKey, "");
+      return "queued";
     }
     // The chosen Agent follows the first message into the new conversation.
     this.agentSelection.set(agent.id);
@@ -1649,6 +2291,7 @@ export class FoveaStore {
       startedAt: this.now(),
       tools: [],
       plan: null,
+      thoughts: "",
       permissions: [],
     };
     batch(() => {
@@ -1658,6 +2301,11 @@ export class FoveaStore {
         [activeKey]: [...(all[activeKey] ?? []), { id: runId, text: trimmed, baseline }],
       }));
     });
+    const config = this.promptConfigValues(agent.id, activeKey, scratchConfig);
+    const modes = this.agentModesForAgent(agent.id);
+    const requestedMode = this.agentMode()[activeKey] ?? scratchMode ?? null;
+    const mode =
+      requestedMode && modes.some((item) => item.id === requestedMode) ? requestedMode : undefined;
     const request: PromptRequest = {
       type: "prompt",
       id: runId,
@@ -1667,6 +2315,8 @@ export class FoveaStore {
       text: trimmed,
       ...(effectiveMode ? { permissionMode: effectiveMode } : {}),
       ...(effectiveModel ? { model: effectiveModel } : {}),
+      ...(config.length > 0 ? { config } : {}),
+      ...(mode ? { mode } : {}),
     };
     this.runtime.sendPrompt(request);
     return "prompted";
@@ -1685,7 +2335,7 @@ export class FoveaStore {
     const home = this.homeId();
     if (!client || !home) return false;
     if (scope.isolate && !scope.projectId) {
-      this.showNotice("独立 Worktree 需要先选择项目");
+      this.showNotice(t("store.worktreeNeedsProject"));
       return false;
     }
     if (scope.projectId || scope.isolate) {
@@ -1699,7 +2349,7 @@ export class FoveaStore {
         if (client !== this.client) return false;
         this.applyScope(conversationId, raw);
       } catch (error) {
-        if (client === this.client) this.showNotice(`绑定项目失败：${messageOf(error)}`);
+        if (client === this.client) this.showNotice(t("store.failed.bindProject", { message: messageOf(error) }));
         return false;
       }
     }
@@ -1711,7 +2361,7 @@ export class FoveaStore {
       if (client !== this.client) return false;
       this.applyScope(conversationId, raw);
     } catch (error) {
-      if (client === this.client) this.showNotice(`绑定 Agent 失败：${messageOf(error)}`);
+      if (client === this.client) this.showNotice(t("store.failed.bindAgent", { message: messageOf(error) }));
       return false;
     }
     return true;
@@ -1784,17 +2434,71 @@ export class FoveaStore {
     };
   }
 
+  /** Cached direct children of one workspace directory, filled lazily by the file tree. */
+  workspaceChildren(path: string): WorkspaceEntry[] {
+    return this.workspaceDirs.get(path) ?? [];
+  }
+
+  private bumpWorkspaceDirs(): void {
+    this.workspaceTreeVersion.update((version) => version + 1);
+  }
+
+  private stashWorkspaceDraft(): void {
+    this.workspaceDocument.stash(this.workspaceOwner, this.workspaceFile());
+  }
+
   private clearWorkspace(): void {
+    this.stashWorkspaceDraft();
+    this.workspaceOwner = "";
+    this.workspaceStamp = "";
+    this.workspaceDirs.clear();
+    this.bumpWorkspaceDirs();
     batch(() => {
       this.workspace.set(null);
+      this.workspaceIndex.set(null);
+      this.workspaceSearchVersion += 1;
+      this.workspaceSearch.set(null);
+      this.workspaceSearching.set(false);
       this.workspaceFile.set(null);
+      this.workspaceDocument.reset();
+      this.workspaceRevealLine.set(null);
       this.gitStatus.set(null);
       this.gitDiff.set(null);
+      this.gitLog.set([]);
+      this.gitBranches.set([]);
+      this.gitCommitDiff.set(null);
       this.workspaceError.set(null);
     });
   }
 
-  /** Loads the selected agent's workspace listing and read-only git status. */
+  /** Polls the workspace fingerprint and refreshes when files or Git changed externally. */
+  async pollWorkspaceChanges(): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent || this.workspacePolling) return;
+    this.workspacePolling = true;
+    try {
+      const raw = await client.rpc<unknown>("workspace.stamp", this.workspaceTarget(agent.id));
+      if (client !== this.client) return;
+      const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+      const stamp = typeof record?.stamp === "string" ? record.stamp : null;
+      if (!stamp) return;
+      const previous = this.workspaceStamp;
+      this.workspaceStamp = stamp;
+      if (previous !== "" && previous !== stamp && !this.workspaceDirty()) {
+        await this.refreshWorkspace();
+        const openPath = this.workspaceFile()?.path;
+        if (openPath && !this.workspaceDirty()) await this.openWorkspaceFile(openPath);
+      }
+    } catch {
+      // Fingerprint polling is an enhancement; workspace RPC errors are surfaced by explicit refresh.
+    } finally {
+      this.workspacePolling = false;
+    }
+  }
+
+  /** Loads workspace files first, then Git state; a Git failure never hides files. */
   async refreshWorkspace(): Promise<void> {
     const client = this.client;
     const home = this.homeId();
@@ -1804,37 +2508,77 @@ export class FoveaStore {
       this.clearWorkspace();
       return;
     }
+    const target = this.workspaceTarget(agent.id);
+    const owner = JSON.stringify(target);
+    let filesError: string | null = null;
     try {
-      const target = this.workspaceTarget(agent.id);
-      const [rawListing, rawStatus] = await Promise.all([
+      const [rawListing, rawIndex] = await Promise.all([
         client.rpc<unknown>("workspace.files", { ...target, path: "" }),
-        client.rpc<unknown>("git.status", target),
+        client.rpc<unknown>("workspace.index", target),
       ]);
       if (version !== this.workspaceVersion || client !== this.client) return;
       const listing = toWorkspaceListing(rawListing);
-      const status = toGitStatus(rawStatus);
-      if (!listing || !status) throw new Error("workspace response invalid");
+      const index = toWorkspaceIndex(rawIndex);
+      if (!listing || !index) throw new Error("workspace response invalid");
+      const ownerChanged = owner !== this.workspaceOwner;
+      if (ownerChanged) {
+        this.stashWorkspaceDraft();
+        this.workspaceStamp = "";
+      }
+      this.workspaceOwner = owner;
+      this.workspaceDirs = new Map([["", listing.entries]]);
+      this.bumpWorkspaceDirs();
       batch(() => {
         this.workspace.set(listing);
-        this.workspaceFile.set(null);
-        this.gitStatus.set(status);
-        this.gitDiff.set(null);
+        this.workspaceIndex.set(index);
+        this.workspaceSearchVersion += 1;
+        this.workspaceSearch.set(null);
+        this.workspaceSearching.set(false);
+        if (ownerChanged) {
+          this.workspaceFile.set(null);
+          this.workspaceDocument.reset();
+        }
         this.workspaceError.set(null);
       });
     } catch (error) {
-      if (version === this.workspaceVersion && client === this.client) {
+      if (version !== this.workspaceVersion || client !== this.client) return;
+      filesError = messageOf(error);
+    }
+    try {
+      const [rawStatus, rawLog, rawBranches] = await Promise.all([
+        client.rpc<unknown>("git.status", target),
+        client.rpc<unknown>("git.log", target),
+        client.rpc<unknown>("git.branches", target),
+      ]);
+      if (version !== this.workspaceVersion || client !== this.client) return;
+      const status = toGitStatus(rawStatus);
+      const log = toGitLog(rawLog);
+      const branches = toGitBranches(rawBranches);
+      if (!status || !log || !branches) throw new Error("git response invalid");
+      batch(() => {
+        this.gitStatus.set(status);
+        this.gitDiff.set(null);
+        this.gitLog.set(log);
+        this.gitBranches.set(branches);
+        this.gitCommitDiff.set(null);
+        this.workspaceError.set(filesError);
+      });
+    } catch (error) {
+      if (version !== this.workspaceVersion || client !== this.client) return;
+      if (filesError) {
         this.clearWorkspace();
-        this.workspaceError.set(messageOf(error));
       }
+      this.workspaceError.set(filesError ?? messageOf(error));
     }
   }
 
-  async loadWorkspaceDir(path: string): Promise<void> {
+  /** Loads one directory's children into the file-tree cache without closing the open file. */
+  async loadWorkspaceChildren(path: string): Promise<void> {
     const client = this.client;
     const home = this.homeId();
     const agent = this.agent();
-    if (!client || !home || !agent) return;
-    const version = ++this.workspaceVersion;
+    if (!client || !home || !agent || this.workspaceDirs.has(path)) return;
+    const version = this.workspaceVersion;
     try {
       const raw = await client.rpc<unknown>("workspace.files", {
         ...this.workspaceTarget(agent.id),
@@ -1843,11 +2587,8 @@ export class FoveaStore {
       if (version !== this.workspaceVersion || client !== this.client) return;
       const listing = toWorkspaceListing(raw);
       if (!listing) throw new Error("workspace response invalid");
-      batch(() => {
-        this.workspace.set(listing);
-        this.workspaceFile.set(null);
-        this.workspaceError.set(null);
-      });
+      this.workspaceDirs.set(path, listing.entries);
+      this.bumpWorkspaceDirs();
     } catch (error) {
       if (version === this.workspaceVersion && client === this.client) {
         this.workspaceError.set(messageOf(error));
@@ -1870,6 +2611,7 @@ export class FoveaStore {
       const file = toWorkspaceFile(raw);
       if (!file) throw new Error("file response invalid");
       this.workspaceFile.set(file);
+      this.workspaceDocument.open(this.workspaceOwner, file);
       this.workspaceError.set(null);
     } catch (error) {
       if (version === this.workspaceVersion && client === this.client) {
@@ -1878,35 +2620,254 @@ export class FoveaStore {
     }
   }
 
+  /** Closes one open file tab; closing the active tab reveals the nearest remaining tab. */
+  async closeWorkspaceTab(path: string): Promise<void> {
+    const tabs = this.workspaceTabs();
+    const index = tabs.indexOf(path);
+    if (index < 0) return;
+    const remaining = tabs.filter((tab) => tab !== path);
+    this.workspaceTabs.set(remaining);
+    if (this.workspaceFile()?.path !== path) return;
+    const next = remaining[Math.min(index, remaining.length - 1)] ?? null;
+    if (next) await this.openWorkspaceFile(next);
+    else {
+      this.workspaceFile.set(null);
+      this.workspaceDocument.clearOpen();
+    }
+  }
+
+  /** Markdown transcript of the open branch for copying or external handoff. */
+  transcriptMarkdown(): string {
+    const title = this.conversation()?.title ?? t("dialog.branch.untitled");
+    const messages = this.currentMessages();
+    const lines = [`# ${title}`, ""];
+    if (messages.length === 0) {
+      lines.push(t("store.transcriptEmpty"), "");
+    } else {
+      for (const message of messages) {
+        lines.push(message.role === "user" ? "## 你" : "## Agent", "", message.text.trim(), "");
+      }
+    }
+    return `${lines.join("\n").trimEnd()}\n`;
+  }
+
+  /** Clears the stored ACP session for this conversation/Agent so the next prompt starts fresh. */
+  async resetAgentSession(conversationId: string, agentId: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return false;
+    try {
+      await client.rpc<unknown>("conversations.resetSession", {
+        homeId: home,
+        conversationId,
+        agentId,
+      });
+      if (client !== this.client) return false;
+      const key = `${home}::${agentId}`;
+      this.agentModelConfigs.update((all) => {
+        if (!(key in all)) return all;
+        const next = { ...all };
+        delete next[key];
+        return next;
+      });
+      this.agentCommands.update((all) => {
+        if (!(key in all)) return all;
+        const next = { ...all };
+        delete next[key];
+        return next;
+      });
+      this.persistCapabilities();
+      return true;
+    } catch (error) {
+      if (client === this.client) this.showNotice(t("store.failed.resetSession", { message: messageOf(error) }));
+      return false;
+    }
+  }
+
+  /** Opens a branch and asks its transcript to reveal one matched message. */
+  async focusMessageInConversation(conversationId: string, messageId: string): Promise<void> {
+    this.focusedMessageId.set(messageId);
+    if (this.conversationId() !== conversationId) {
+      await this.selectConversation(conversationId);
+    }
+  }
+
+  clearFocusedMessage(): void {
+    this.focusedMessageId.set(null);
+  }
+
+  /** Searches messages across the current Home for a literal string. */
+  async searchMessages(query: string): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return;
+    const clean = query.trim();
+    if (clean.length < 2) {
+      this.clearMessageSearch();
+      return;
+    }
+    const version = ++this.messageSearchVersion;
+    this.messageSearching.set(true);
+    this.messageSearch.set([]);
+    try {
+      const raw = await client.rpc<unknown>("conversations.search", {
+        homeId: home,
+        query: clean,
+      });
+      if (version !== this.messageSearchVersion || client !== this.client) return;
+      const hits = toMessageSearchHits(raw);
+      if (!hits) throw new Error("conversation search response invalid");
+      this.messageSearch.set(hits);
+    } catch (error) {
+      if (version === this.messageSearchVersion && client === this.client) {
+        this.messageSearch.set([]);
+        this.showNotice(t("store.failed.searchMessages", { message: messageOf(error) }));
+      }
+    } finally {
+      if (version === this.messageSearchVersion && client === this.client) {
+        this.messageSearching.set(false);
+      }
+    }
+  }
+
+  clearMessageSearch(): void {
+    this.messageSearchVersion += 1;
+    this.messageSearch.set([]);
+    this.messageSearching.set(false);
+  }
+
+  /** Searches indexed text files for a literal string (case-insensitive). */
+  async searchWorkspaceContent(query: string): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return;
+    const clean = query.trim();
+    if (!clean) {
+      this.clearWorkspaceSearch();
+      return;
+    }
+    const version = ++this.workspaceSearchVersion;
+    this.workspaceSearching.set(true);
+    try {
+      const raw = await client.rpc<unknown>("workspace.search", {
+        ...this.workspaceTarget(agent.id),
+        query: clean,
+      });
+      if (version !== this.workspaceSearchVersion || client !== this.client) return;
+      const found = toWorkspaceSearch(raw);
+      if (!found) throw new Error("workspace search response invalid");
+      this.workspaceSearch.set(found);
+      this.workspaceError.set(null);
+    } catch (error) {
+      if (version === this.workspaceSearchVersion && client === this.client) {
+        this.workspaceSearch.set(null);
+        this.workspaceError.set(messageOf(error));
+      }
+    } finally {
+      if (version === this.workspaceSearchVersion && client === this.client) {
+        this.workspaceSearching.set(false);
+      }
+    }
+  }
+
+  clearWorkspaceSearch(): void {
+    this.workspaceSearchVersion += 1;
+    this.workspaceSearch.set(null);
+    this.workspaceSearching.set(false);
+  }
+
+  /** Loads the file's ancestor folders into the tree cache and opens the file. */
+  async revealWorkspaceFile(path: string): Promise<void> {
+    const parts = path.split("/");
+    let current = "";
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      current = current ? `${current}/${parts[index]}` : parts[index];
+      await this.loadWorkspaceChildren(current);
+    }
+    await this.openWorkspaceFile(path);
+  }
+
+  workspaceDirty(): boolean {
+    return this.workspaceDocument.dirty(this.workspaceFile());
+  }
+
+  beginWorkspaceEdit(): void {
+    this.workspaceDocument.beginEdit(this.workspaceOwner, this.workspaceFile());
+  }
+
+  cancelWorkspaceEdit(): void {
+    this.workspaceDocument.cancelEdit(this.workspaceOwner, this.workspaceFile());
+  }
+
+  setWorkspaceDraft(text: string): void {
+    this.workspaceDocument.setDraft(this.workspaceOwner, text, this.workspaceFile());
+  }
+
   /** Saves the open text file atomically; rejects if it changed on disk. */
-  async saveWorkspaceFile(text: string): Promise<boolean> {
+  async saveWorkspaceFile(text?: string): Promise<boolean> {
     const client = this.client;
     const home = this.homeId();
     const agent = this.agent();
     const file = this.workspaceFile();
     if (!client || !home || !agent || !file) return false;
+    const nextText = text ?? this.workspaceDraft();
     if (!file.revision) {
-      this.workspaceError.set("当前文件不可编辑");
+      this.workspaceError.set(t("store.fileNotEditable"));
       return false;
     }
     try {
       const raw = await client.rpc<unknown>("workspace.write", {
         ...this.workspaceTarget(agent.id),
         path: file.path,
-        text,
+        text: nextText,
         baseRevision: file.revision,
       });
       if (client !== this.client) return false;
       const saved = toWorkspaceFile(raw);
       if (!saved) throw new Error("file response invalid");
       this.workspaceFile.set(saved);
+      this.workspaceDocument.saved(this.workspaceOwner, saved);
       this.workspaceError.set(null);
       void this.refreshGit();
       return true;
     } catch (error) {
-      if (client === this.client) this.workspaceError.set(messageOf(error));
+      if (client !== this.client) return false;
+      try {
+        const rawDisk = await client.rpc<unknown>("workspace.read", {
+          ...this.workspaceTarget(agent.id),
+          path: file.path,
+        });
+        if (client !== this.client) return false;
+        const disk = toWorkspaceFile(rawDisk);
+        if (disk && disk.revision !== file.revision) {
+          this.workspaceConflict.set({ path: file.path, disk, localText: nextText });
+          this.workspaceError.set(null);
+          return false;
+        }
+      } catch {
+        // Fall through to the original save error when the disk copy cannot be read.
+      }
+      this.workspaceError.set(messageOf(error));
       return false;
     }
+  }
+
+  /** Keeps the on-disk version and discards the local draft. */
+  resolveWorkspaceConflictUseDisk(): void {
+    const conflict = this.workspaceConflict();
+    if (!conflict) return;
+    this.workspaceFile.set(conflict.disk);
+    this.workspaceDocument.useDisk(this.workspaceOwner, conflict);
+  }
+
+  /** Overwrites the changed disk copy with the user's local draft. */
+  async resolveWorkspaceConflictKeepLocal(): Promise<boolean> {
+    const conflict = this.workspaceConflict();
+    if (!conflict) return false;
+    this.workspaceFile.set(conflict.disk);
+    this.workspaceDocument.keepLocal(conflict);
+    return this.saveWorkspaceFile(conflict.localText);
   }
 
   private async refreshGit(): Promise<void> {
@@ -1925,6 +2886,404 @@ export class FoveaStore {
       });
     } catch (error) {
       if (client === this.client) this.workspaceError.set(messageOf(error));
+    }
+  }
+
+  /** Stages one changed path; the daemon replies with the new Git status. */
+  async stageGitFile(path: string): Promise<boolean> {
+    return this.mutateGitFile("git.stage", path);
+  }
+
+  /** Unstages one changed path; the daemon replies with the new Git status. */
+  async unstageGitFile(path: string): Promise<boolean> {
+    return this.mutateGitFile("git.unstage", path);
+  }
+
+  /** Stages every change in the workspace, including untracked files. */
+  async stageAllGit(): Promise<boolean> {
+    return this.mutateGitAll("git.stageAll");
+  }
+
+  /** Unstages every change in the workspace. */
+  async unstageAllGit(): Promise<boolean> {
+    return this.mutateGitAll("git.unstageAll");
+  }
+
+  private async mutateGitAll(
+    method: "git.stageAll" | "git.unstageAll",
+  ): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return false;
+    try {
+      const raw = await client.rpc<unknown>(method, this.workspaceTarget(agent.id));
+      if (client !== this.client) return false;
+      const status = toGitStatus(raw);
+      if (!status) throw new Error("git response invalid");
+      batch(() => {
+        this.gitStatus.set(status);
+        this.gitDiff.set(null);
+        this.gitCommitDiff.set(null);
+        this.workspaceError.set(null);
+      });
+      return true;
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+      return false;
+    }
+  }
+
+  private async mutateGitFile(
+    method: "git.stage" | "git.unstage",
+    path: string,
+  ): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return false;
+    if (!path.trim()) {
+      this.workspaceError.set(t("store.pathRequired"));
+      return false;
+    }
+    try {
+      const raw = await client.rpc<unknown>(method, {
+        ...this.workspaceTarget(agent.id),
+        path,
+      });
+      if (client !== this.client) return false;
+      const status = toGitStatus(raw);
+      if (!status) throw new Error("git response invalid");
+      batch(() => {
+        this.gitStatus.set(status);
+        this.gitDiff.set(null);
+        this.workspaceError.set(null);
+      });
+      return true;
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+      return false;
+    }
+  }
+
+  /** Commits staged changes with the given message; replies with the new status. */
+  async commitGit(message: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return false;
+    const trimmed = message.trim();
+    if (!trimmed) {
+      this.workspaceError.set(t("store.commitMessageRequired"));
+      return false;
+    }
+    try {
+      const raw = await client.rpc<unknown>("git.commit", {
+        ...this.workspaceTarget(agent.id),
+        message: trimmed,
+      });
+      if (client !== this.client) return false;
+      const status = toGitStatus(raw);
+      if (!status) throw new Error("git response invalid");
+      batch(() => {
+        this.gitStatus.set(status);
+        this.gitDiff.set(null);
+        this.gitCommitDiff.set(null);
+        this.workspaceError.set(null);
+      });
+      void this.loadGitLog();
+      return true;
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+      return false;
+    }
+  }
+
+  /** Reloads recent commit history for the selected workspace. */
+  async loadGitLog(): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return;
+    try {
+      const raw = await client.rpc<unknown>("git.log", this.workspaceTarget(agent.id));
+      if (client !== this.client) return;
+      const log = toGitLog(raw);
+      if (!log) throw new Error("git log response invalid");
+      this.gitLog.set(log);
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+    }
+  }
+
+  /** Switches the clean workspace to another local branch. */
+  async switchGitBranch(branch: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return false;
+    if (!branch.trim()) return false;
+    try {
+      const target = this.workspaceTarget(agent.id);
+      const raw = await client.rpc<unknown>("git.switch", { ...target, branch });
+      if (client !== this.client) return false;
+      const status = toGitStatus(raw);
+      if (!status) throw new Error("git response invalid");
+      batch(() => {
+        this.gitStatus.set(status);
+        this.gitDiff.set(null);
+        this.gitCommitDiff.set(null);
+        this.workspaceError.set(null);
+      });
+      // The working tree files, index and history may all differ on the new branch.
+      await this.refreshWorkspace();
+      if (client === this.client) this.workspaceError.set(null);
+      return true;
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+      return false;
+    }
+  }
+
+  /** Loads the unified patch for one commit. */
+  async loadGitCommit(hash: string): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return;
+    try {
+      const raw = await client.rpc<unknown>("git.show", {
+        ...this.workspaceTarget(agent.id),
+        hash,
+      });
+      if (client !== this.client) return;
+      const shown = toGitCommitDiff(raw);
+      if (!shown) throw new Error("git show response invalid");
+      batch(() => {
+        this.gitCommitDiff.set(shown);
+        this.workspaceError.set(null);
+      });
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+    }
+  }
+
+  /** Pushes the current branch to its configured upstream (never forced). */
+  async pushGit(): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return false;
+    try {
+      const raw = await client.rpc<unknown>("git.push", this.workspaceTarget(agent.id));
+      if (client !== this.client) return false;
+      const status = toGitStatus(raw);
+      if (!status) throw new Error("git response invalid");
+      batch(() => {
+        this.gitStatus.set(status);
+        this.workspaceError.set(null);
+      });
+      return true;
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+      return false;
+    }
+  }
+
+  /** Creates an empty workspace file, opens it, and refreshes its directory listing. */
+  async createWorkspaceFile(path: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return false;
+    const trimmed = path.trim();
+    if (!trimmed) {
+      this.workspaceError.set(t("store.fileNameRequired"));
+      return false;
+    }
+    try {
+      const target = this.workspaceTarget(agent.id);
+      const raw = await client.rpc<unknown>("workspace.create", { ...target, path: trimmed });
+      if (client !== this.client) return false;
+      const created = toWorkspaceFile(raw);
+      if (!created) throw new Error("file response invalid");
+      this.workspaceFile.set(created);
+      this.workspaceError.set(null);
+      const parent = trimmed.includes("/") ? trimmed.slice(0, trimmed.lastIndexOf("/")) : "";
+      try {
+        const rawListing = await client.rpc<unknown>("workspace.files", {
+          ...target,
+          path: parent,
+        });
+        if (client !== this.client) return true;
+        const listing = toWorkspaceListing(rawListing);
+        if (listing) {
+          this.workspaceDirs.set(parent, listing.entries);
+          if (parent === "") this.workspace.set(listing);
+          this.bumpWorkspaceDirs();
+        }
+      } catch (error) {
+        if (client === this.client) this.workspaceError.set(messageOf(error));
+      }
+      return true;
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+      return false;
+    }
+  }
+
+  private async reloadWorkspaceAfterMutation(
+    client: FoveaClient,
+    target: Record<string, unknown>,
+    agentId: string,
+    directory: string,
+  ): Promise<void> {
+    try {
+      const [rawListing, rawIndex] = await Promise.all([
+        client.rpc<unknown>("workspace.files", { ...target, path: directory }),
+        client.rpc<unknown>("workspace.index", target),
+      ]);
+      if (client !== this.client || this.agent()?.id !== agentId) return;
+      const listing = toWorkspaceListing(rawListing);
+      if (listing) {
+        this.workspaceDirs.set(listing.path, listing.entries);
+        if (listing.path === "") this.workspace.set(listing);
+        this.bumpWorkspaceDirs();
+      }
+      const index = toWorkspaceIndex(rawIndex);
+      if (index) this.workspaceIndex.set(index);
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+    }
+  }
+
+  async renameWorkspaceFile(path: string, next: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return false;
+    const from = path.trim();
+    const to = next.trim();
+    if (!from || !to) {
+      this.workspaceError.set(t("store.pathRequired"));
+      return false;
+    }
+    try {
+      const target = this.workspaceTarget(agent.id);
+      const directory = from.includes("/") ? from.slice(0, from.lastIndexOf("/")) : "";
+      const destination = to.includes("/") ? to.slice(0, to.lastIndexOf("/")) : "";
+      const wasOpen = this.workspaceFile()?.path === from;
+      await client.rpc<unknown>("workspace.rename", { ...target, from, to });
+      if (client !== this.client) return false;
+      await this.reloadWorkspaceAfterMutation(client, target, agent.id, directory);
+      if (client !== this.client) return true;
+      if (destination !== directory) {
+        await this.reloadWorkspaceAfterMutation(client, target, agent.id, destination);
+      }
+      if (client !== this.client) return true;
+      this.workspaceDocument.rename(this.workspaceOwner, from, to);
+      if (wasOpen) {
+        const raw = await client.rpc<unknown>("workspace.read", { ...target, path: to });
+        if (client !== this.client) return true;
+        const file = toWorkspaceFile(raw);
+        if (file) {
+          this.workspaceFile.set(file);
+          this.workspaceDocument.saved(this.workspaceOwner, file);
+        } else {
+          this.workspaceFile.set(null);
+          this.workspaceDocument.clearOpen();
+        }
+      } else if (this.workspaceFile()?.path === from) {
+        this.workspaceFile.set(null);
+      }
+      this.workspaceError.set(null);
+      return true;
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+      return false;
+    }
+  }
+
+  async deleteWorkspaceFile(path: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) return false;
+    try {
+      const target = this.workspaceTarget(agent.id);
+      const directory = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+      const wasOpen = this.workspaceFile()?.path === path;
+      await client.rpc<unknown>("workspace.delete", { ...target, path });
+      if (client !== this.client) return false;
+      this.workspaceDocument.removeTab(path);
+      this.workspaceDocument.forget(this.workspaceOwner, path);
+      if (wasOpen) {
+        this.workspaceFile.set(null);
+        this.workspaceDocument.clearOpen();
+      }
+      await this.reloadWorkspaceAfterMutation(client, target, agent.id, directory);
+      if (client === this.client) this.workspaceError.set(null);
+      return true;
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+      return false;
+    }
+  }
+
+  /** Creates and switches to a new Git branch in the workspace repository. */
+  async createGitBranch(name: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    const clean = name.trim();
+    if (!client || !home || !agent || !clean) return false;
+    try {
+      await client.rpc<unknown>("git.branch.create", {
+        ...this.workspaceTarget(agent.id),
+        name: clean,
+      });
+      if (client !== this.client) return false;
+      await this.refreshWorkspace();
+      this.workspaceError.set(null);
+      return true;
+    } catch (error) {
+      if (client === this.client) this.workspaceError.set(messageOf(error));
+      return false;
+    }
+  }
+
+  /** Creates a GitCafe pull request through the installed cafe CLI. */
+  async createGitPr(input: {
+    title: string;
+    body: string;
+    base: string | null;
+    draft: boolean;
+    submissionKey?: string | null;
+  }): Promise<{ url: string | null; error: string | null }> {
+    const client = this.client;
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!client || !home || !agent) {
+      return { url: null, error: t("store.notConnected") };
+    }
+    try {
+      const raw = await client.rpc<unknown>("git.pr.create", {
+        ...this.workspaceTarget(agent.id),
+        title: input.title,
+        body: input.body,
+        base: input.base,
+        draft: input.draft,
+        submissionKey: input.submissionKey ?? null,
+      });
+      if (client !== this.client) return { url: null, error: null };
+      const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+      const url = typeof record.url === "string" ? record.url : null;
+      this.workspaceError.set(null);
+      return { url, error: null };
+    } catch (error) {
+      const message = messageOf(error);
+      this.workspaceError.set(message);
+      return { url: null, error: message };
     }
   }
 
@@ -1952,9 +3311,20 @@ export class FoveaStore {
 
   // ------------------------------------------------------------------ terminal
 
-  terminalsFor(homeId: string, agentId: string): TerminalSession[] {
+  /** Identifies the workspace target new terminals and workspace RPCs share. */
+  terminalScopeKey(): string | null {
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!home || !agent) return null;
+    return JSON.stringify(this.workspaceTarget(agent.id));
+  }
+
+  terminalsFor(homeId: string, agentId: string, scopeKey: string): TerminalSession[] {
     return Object.values(this.terminals()).filter(
-      (terminal) => terminal.homeId === homeId && terminal.agentId === agentId,
+      (terminal) =>
+        terminal.homeId === homeId &&
+        terminal.agentId === agentId &&
+        terminal.scopeKey === scopeKey,
     );
   }
 
@@ -1996,11 +3366,26 @@ export class FoveaStore {
           this.updateTerminal(terminal.id, (current) => ({
             ...current,
             status: "error",
-            error: `终端已结束或无法重连：${messageOf(error)}`,
+            error: t("store.terminalEnded", { message: messageOf(error) }),
           }));
         }
       }),
     );
+  }
+
+  /** Starts a workspace shell and launches the agent's interactive TUI when known. */
+  async startAgentTui(): Promise<string | null> {
+    const home = this.homeId();
+    const agent = this.agent();
+    if (!home || !agent) return null;
+    const command = agentTuiCommand(agent);
+    if (!command) {
+      this.showNotice(t("store.noTuiCommand", { name: agent.name }));
+      return null;
+    }
+    const id = await this.startTerminal(home, agent.id);
+    if (id) this.terminalInput(id, `${command}\r`);
+    return id;
   }
 
   selectTerminal(id: string): void {
@@ -2012,10 +3397,13 @@ export class FoveaStore {
     const client = this.client;
     if (!client) return null;
     const id = frameId("term");
+    const target = this.workspaceTarget(agentId);
+    const scopeKey = JSON.stringify(target);
     const session: TerminalSession = {
       id,
       homeId,
       agentId,
+      scopeKey,
       output: "",
       outputStart: 0,
       status: "starting",
@@ -2028,7 +3416,7 @@ export class FoveaStore {
     });
     try {
       await client.rpc("terminal.start", {
-        ...this.workspaceTarget(agentId),
+        ...target,
         homeId,
         agentId,
         terminalId: id,
@@ -2148,7 +3536,9 @@ export class FoveaStore {
         agentId: terminal.agentId,
         id,
       })
-      .catch(() => {});
+      .catch(() => {
+        // Closing a disconnected terminal is best-effort; the local session is already gone.
+      });
   }
 
   private updateTerminal(
@@ -2192,6 +3582,127 @@ export class FoveaStore {
 
   saveReadingPosition(key: string, position: ReadingPosition): void {
     this.prefs.readingPositions[key] = position;
+    this.readingPositionCount.set(Object.keys(this.prefs.readingPositions).length);
+    this.touch();
+  }
+
+  clearReadingPositions(): void {
+    this.prefs.readingPositions = {};
+    this.readingPositionCount.set(0);
+    this.touch();
+  }
+
+  setChatWidth(width: ChatWidth): void {
+    if (!(width in chatWidths)) return;
+    this.chatWidth.set(width);
+    this.prefs.chatWidth = width;
+    this.touch();
+  }
+
+  setShowMachineActivity(value: boolean): void {
+    this.showMachineActivity.set(value);
+    this.prefs.showMachineActivity = value;
+    this.touch();
+  }
+
+  setShowComposerContext(value: boolean): void {
+    this.showComposerContext.set(value);
+    this.prefs.showComposerContext = value;
+    this.touch();
+  }
+
+  setNotificationsEnabled(value: boolean): void {
+    this.notificationsEnabled.set(value);
+    this.prefs.notificationsEnabled = value;
+    this.touch();
+  }
+
+  async enableNotifications(): Promise<boolean> {
+    try {
+      const permission = await Notifications.requestPermission();
+      if (permission === "granted") {
+        this.setNotificationsEnabled(true);
+        return true;
+      }
+      this.showNotice(
+        permission === "denied"
+          ? t("store.notifyDenied")
+          : t("store.notifyUnsupported"),
+      );
+      return false;
+    } catch (error) {
+      this.showNotice(t("store.notifyPermissionFailed", { message: messageOf(error) }));
+      return false;
+    }
+  }
+
+  /** Sends a visible test notification regardless of window focus. */
+  async sendTestNotification(): Promise<boolean> {
+    if (!this.notificationsEnabled()) {
+      this.showNotice(t("store.notifyEnableFirst"));
+      return false;
+    }
+    try {
+      let permission = await Notifications.permission();
+      if (permission !== "granted") {
+        permission = await Notifications.requestPermission();
+      }
+      if (permission !== "granted") {
+        this.showNotice(
+          permission === "denied"
+            ? t("store.notifyDenied")
+            : t("store.notifyUnsupported"),
+        );
+        return false;
+      }
+      const shown = await Notifications.show({
+        id: `fovea:test:${Date.now()}`,
+        title: t("store.notifyTestTitle"),
+        body: t("store.notifyTestBody"),
+      });
+      this.showNotice(shown ? t("store.notifyTestSent") : t("store.notifyTestFailed"));
+      return shown;
+    } catch (error) {
+      this.showNotice(t("store.notifyTestError", { message: messageOf(error) }));
+      return false;
+    }
+  }
+
+  private notify(title: string, body: string, id: string): void {
+    if (!this.notificationsEnabled()) return;
+    if (hasDesktop) {
+      const state = currentWindow().state();
+      if (!state || state.focused) return;
+    }
+    if (!this.notificationPolicy.allow(id, Date.now())) return;
+    void Notifications.permission()
+      .then((permission) => {
+        if (permission !== "granted") return false;
+        return Notifications.show({ id: `fovea:${id}`, title, body });
+      })
+      .catch(() => {
+        // Notification permission or display can fail; the in-app attention queue remains the source of truth.
+        return false;
+      });
+  }
+
+  setGitDiffLayout(layout: "unified" | "split"): void {
+    this.gitDiffLayout.set(layout);
+    this.prefs.gitDiffLayout = layout;
+    this.touch();
+  }
+
+  setGitIgnoreWhitespace(enabled: boolean): void {
+    this.gitIgnoreWhitespace.set(enabled);
+    this.prefs.gitIgnoreWhitespace = enabled;
+    this.touch();
+  }
+
+  setWorkspaceTreeHeight(height: number): void {
+    const next = Math.round(Math.max(120, Math.min(460, height)));
+    if (next === this.workspaceTreeHeight()) return;
+    this.workspaceTreeHeight.set(next);
+    this.prefs.workspaceTreeHeight = next;
     this.touch();
   }
 
@@ -2214,10 +3725,10 @@ export class FoveaStore {
     this.stash.update((items) => [stashItem(frameId("stash"), clean, source), ...items]);
     this.prefs.stash = this.stash();
     this.touch();
-    this.showNotice("已 Park 到本机");
+    this.showNotice(t("store.parkedLocally"));
   }
   /** Parks the current composer draft, if any; returns whether text was parked. */
-  parkDraft(source = "输入框"): boolean {
+  parkDraft(source = t("composer.messageInput")): boolean {
     const text = this.draft();
     const key = this.draftKey();
     if (!key || !text.trim()) return false;
@@ -2267,62 +3778,14 @@ export class FoveaStore {
   }
 
   private touch(): void {
-    (this.options.persist ?? savePrefs)(this.prefs);
+    if (this.options.persist) {
+      this.options.persist(this.prefs);
+      return;
+    }
+    savePrefs(this.prefs, () => this.showNotice(t("store.prefsSaveFailed")));
   }
 
   private now(): number {
     return this.options.now?.() ?? Date.now();
   }
-}
-
-function parseHomes(raw: unknown): HomeInfo[] {
-  return Array.isArray(raw)
-    ? raw.map(toHome).filter((home): home is HomeInfo => home !== null)
-    : [];
-}
-
-function parseAgents(raw: unknown, homeId: string): AgentInfo[] {
-  return Array.isArray(raw)
-    ? raw
-        .map(toAgent)
-        .filter((agent): agent is AgentInfo => agent !== null)
-        .filter((agent) => !agent.homeId || agent.homeId === homeId)
-    : [];
-}
-
-function parseProjects(raw: unknown): ProjectInfo[] {
-  return Array.isArray(raw)
-    ? raw.map(toProject).filter((project): project is ProjectInfo => project !== null)
-    : [];
-}
-
-function parseConversations(raw: unknown): Conversation[] {
-  return Array.isArray(raw)
-    ? raw
-        .map(toConversation)
-        .filter((conversation): conversation is Conversation => conversation !== null)
-    : [];
-}
-
-function dropAnsweredPermissions(prompts: PermissionPrompt[]): PermissionPrompt[] {
-  return prompts.some((prompt) => prompt.busy)
-    ? prompts.filter((prompt) => !prompt.busy)
-    : prompts;
-}
-function draftSlotKey(
-  homeId: string,
-  parentId: string,
-  contextIds: readonly string[],
-): string {
-  if (contextIds.length === 0) return `${homeId}:~draft:${parentId}`;
-  return `${homeId}:~draft:${parentId}:${contextIds.map((id) => encodeURIComponent(id)).join(",")}`;
-}
-function messageOf(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
-}
-
-function titleOfRun(run: Run): string {
-  const line = run.userText.split(/\r?\n/, 1)[0] ?? "";
-  return line.length > 24 ? `${line.slice(0, 23)}…` : line || run.agentName;
 }

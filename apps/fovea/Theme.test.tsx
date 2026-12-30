@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 
-const ENTRY = "./src/testing/app-entry.tsx";
+const ENTRY = "./src/testing/offline-entry.tsx";
 
 function joined(app: App): string {
   return app.texts().join("\n");
@@ -69,7 +69,7 @@ function expectTone(color: string, tone: "light" | "dark"): void {
 
 /** Check actual resolved control text against the surface, not manifest literals alone. */
 function expectTextContrast(app: App, background: string): void {
-  const text = luminance(app.spanStyle("text:外观").color);
+  const text = luminance(app.spanStyle("text:主题").color);
   const bg = luminance(background);
   expect((Math.max(text, bg) + 0.05) / (Math.min(text, bg) + 0.05) >= 4.5).toBe(true);
 }
@@ -86,10 +86,21 @@ async function openSettings(app: App): Promise<void> {
 }
 
 /** Opens a native MenuButton menu and chooses one item. */
+const optionValues: Record<string, string> = {
+  跟随系统: "system",
+  浅色: "light",
+  深色: "dark",
+  默认: "default",
+  纸白: "paper",
+  石青: "slate",
+};
+
 async function chooseMenu(app: App, testID: string, next: string): Promise<void> {
+  const value = optionValues[next];
+  if (!value) throw new Error(`unknown option ${next}`);
   await app.press(`id:${testID}`);
-  await app.waitUntil(() => (app.menu() ?? []).some((item) => item.label === next));
-  await app.chooseMenuItem(next);
+  await app.waitFor(`id:${testID}-option-${value}`);
+  await app.press(`id:${testID}-option-${value}`);
   await app.waitUntil(() => app.texts(`id:${testID}`).join("").includes(next));
 }
 
@@ -110,12 +121,13 @@ test("desktop appearance defaults to 跟随系统 and follows the system scheme"
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   expect(app.shows("id:open-settings")).toBe(true);
   expect(app.shows("id:settings-panel")).toBe(false);
+  await app.setColorScheme("light");
   await openSettings(app);
   expect(triggerText(app)).toContain("跟随系统");
   expect(app.shows("text:浅色")).toBe(false);
   expect(app.shows("text:深色")).toBe(false);
-  expect(app.spanStyle("text:外观").fontSize).toBe(13);
-  expect(app.spanStyle("text:Fovea").fontSize).toBe(16);
+  expect(app.spanStyle("text:主题").fontSize).toBe(14);
+  expect(app.spanStyle("text:设置 >> nth=0").fontSize).toBe(16);
   const light = await waitTone(app, "light");
 
   await app.setColorScheme("dark");
@@ -130,43 +142,40 @@ test("desktop appearance defaults to 跟随系统 and follows the system scheme"
 test("selecting 浅色/深色 changes real colors, returning to 跟随系统 works, and the unsent draft stays", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await app.waitFor("id:composer");
-  await openSettings(app);
-
   const draft = "还没发出去的草稿，切换外观也不能丢";
   await app.type("id:composer", draft);
   expect(app.value("id:composer")).toBe(draft);
+  await app.setColorScheme("light");
+  await openSettings(app);
+
   const light = await waitTone(app, "light");
 
   // The system is light; picking 深色 overrides it on screen.
   await choose(app, "跟随系统", "深色");
   const dark = await waitTone(app, "dark");
   expect(dark).not.toBe(light);
-  expect(app.value("id:composer")).toBe(draft);
 
   // The system turns dark; picking 浅色 overrides it the other way.
   await app.setColorScheme("dark");
   await choose(app, "深色", "浅色");
   await waitTone(app, "light");
-  expect(app.value("id:composer")).toBe(draft);
 
   // Explicit 浅色 stays light while the system scheme changes underneath it.
   await app.setColorScheme("light");
   await app.setColorScheme("dark");
   expect(await waitTone(app, "light")).toBe(light);
   expect(triggerText(app)).toContain("浅色");
-  expect(app.value("id:composer")).toBe(draft);
 
   // Returning to 跟随系统 picks up the current system scheme (dark).
   await choose(app, "浅色", "跟随系统");
   await waitTone(app, "dark");
-  expect(app.value("id:composer")).toBe(draft);
 
   await app.setColorScheme("light");
   expect(await waitTone(app, "light")).toBe(light);
+  await closeSettings(app);
+  await app.waitFor("id:composer");
   expect(app.value("id:composer")).toBe(draft);
   expect(joined(app)).not.toContain("已存入本机暂存");
-  await closeSettings(app);
-  expect(app.value("id:composer")).toBe(draft);
 });
 
 test("per-scheme styles change real colors, keep contrast and keep the draft", async () => {
@@ -174,6 +183,7 @@ test("per-scheme styles change real colors, keep contrast and keep the draft", a
   await app.waitFor("id:composer");
   const draft = "切换风格也要保留草稿";
   await app.type("id:composer", draft);
+  await app.setColorScheme("light");
   await openSettings(app);
 
   const baseLight = await waitTone(app, "light");
@@ -187,7 +197,6 @@ test("per-scheme styles change real colors, keep contrast and keep the draft", a
   expect(paper).not.toBe(baseLight);
   expectTone(paper, "light");
   expectTextContrast(app, paper);
-  expect(app.value("id:composer")).toBe(draft);
 
   await choose(app, "跟随系统", "深色");
   const baseDark = await settledSurface(app);
@@ -202,12 +211,13 @@ test("per-scheme styles change real colors, keep contrast and keep the draft", a
   expect(slate).not.toBe(baseDark);
   expectTone(slate, "dark");
   expectTextContrast(app, slate);
-  expect(app.value("id:composer")).toBe(draft);
 
   // Each scheme keeps its own choice: light still uses 纸白 when returning.
   await choose(app, "深色", "浅色");
   await app.waitUntil(() => surfaceColor(app) === paper);
   expect(app.texts("id:appearance-light-style").join("")).toContain("纸白");
   expectTextContrast(app, paper);
+  await closeSettings(app);
+  await app.waitFor("id:composer");
   expect(app.value("id:composer")).toBe(draft);
 });

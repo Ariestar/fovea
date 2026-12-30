@@ -1,23 +1,27 @@
-import { keymap, signal, Text, View, windowSize } from "nsh";
-import { Sheet } from "nsh/base";
-import type { JSX } from "nsh";
+import { Clipboard, keymap, signal, Text, View, windowSize } from "nsh";
+import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import type { JSX, ViewRef } from "nsh";
 import { DirectiveDialog, InstructionDetailDialog } from "./Attention";
+import { Glyph, Press } from "./atoms";
 import { CommandPalette } from "./CommandPalette";
+import { openMessageMenu } from "./ContextMenu";
 import { KeyboardShortcuts } from "./KeyboardShortcuts";
-import { BranchDialog, ConnectDialog, HomeDialog, StashDialog, ThinkDialog } from "./dialogs";
+import { BranchDialog, ConnectDialog, HomeDialog, RenameDialog, ResetSessionDialog, ReturnNoteDialog, StashDialog, ThinkDialog } from "./dialogs";
 import type { BranchSeed } from "./dialogs";
 import { Conversation } from "./Conversation";
 import { MergeDialog } from "./Merge";
 import type { MergeSeed } from "./Merge";
-import { createPresence, transitionStyle } from "./motion";
+import { createPresence, motionTokens, transitionStyle } from "./motion";
 import { RightPanel } from "./RightPanel";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import { Worktree } from "./Worktree";
-import { WorkbenchSettings } from "./WorkbenchSettings";
+import { SettingsPage } from "./SettingsPage";
+import type { SettingsSection } from "./SettingsPage";
 import type { PaletteCommand } from "./CommandPalette";
 import type { FoveaStore } from "../store";
 import { rightWidth, sidebarWidth } from "../theme";
+import { t } from "nsh/i18n";
 
 export function Shell(props: { store: FoveaStore }) {
   const store = props.store;
@@ -31,19 +35,22 @@ export function Shell(props: { store: FoveaStore }) {
   const stashOpen = signal(false);
   const branchOpen = signal(false);
   const directiveOpen = signal(false);
-  const paletteOpen = signal(false);
+  const paletteOrigin = signal<number | "unanchored" | null>(null);
   const shortcutsOpen = signal(false);
   const worktreeOpen = signal(false);
-  const workbenchOpen = signal(false);
+  const settingsOpen = signal(false);
+  const settingsSection = signal<SettingsSection>("appearance");
   const spotlight = signal(false);
   const composerFocus = signal(0);
   const instructionId = signal<string | null>(null);
+  const renameId = signal<string | null>(null);
+  const returnNoteOpen = signal(false);
+  const resetSessionOpen = signal(false);
   const branchSeed = signal<BranchSeed | null>(null);
   const mergeSeed = signal<MergeSeed | null>(null);
   const online = () => store.connection() === "online";
   const dialogOpen = () =>
     directiveOpen() ||
-    instructionId() !== null ||
     mergeSeed() !== null ||
     branchOpen() ||
     homeOpen() ||
@@ -51,8 +58,37 @@ export function Shell(props: { store: FoveaStore }) {
     thinkOpen() ||
     stashOpen() ||
     worktreeOpen() ||
-    workbenchOpen();
-  const overlayOpen = () => dialogOpen() || paletteOpen() || shortcutsOpen();
+    returnNoteOpen() ||
+    resetSessionOpen();
+  const overlayOpen = () =>
+    dialogOpen() ||
+    paletteOrigin() !== null ||
+    shortcutsOpen() ||
+    settingsOpen() ||
+    instructionId() !== null ||
+    renameId() !== null;
+  const modalPage = (): string | null => {
+    if (paletteOrigin() !== null) return "palette";
+    if (shortcutsOpen()) return "shortcuts";
+    if (mergeSeed() !== null) return "merge";
+    if (worktreeOpen()) return "worktree";
+    if (directiveOpen()) return "directive";
+    if (resetSessionOpen()) return "reset";
+    if (returnNoteOpen()) return "return";
+    if (renameId() !== null) return "rename";
+    if (stashOpen()) return "stash";
+    if (thinkOpen()) return "think";
+    if (branchOpen()) return "branch";
+    if (homeOpen()) return "home";
+    if (connectOpen()) return "connect";
+    return null;
+  };
+  const openSettings = (section: SettingsSection) => {
+    instructionId.set(null);
+    paletteOrigin.set(null);
+    settingsSection.set(section);
+    settingsOpen.set(true);
+  };
   const toggleSpotlight = () => spotlight.set(!spotlight());
   const focusComposer = () => composerFocus.set(composerFocus() + 1);
   const toggleShortcuts = () => {
@@ -61,16 +97,16 @@ export function Shell(props: { store: FoveaStore }) {
       return;
     }
     if (dialogOpen()) return;
-    paletteOpen.set(false);
+    paletteOrigin.set(null);
     shortcutsOpen.set(true);
   };
   const togglePalette = () => {
-    if (paletteOpen()) {
-      paletteOpen.set(false);
+    if (paletteOrigin() !== null) {
+      paletteOrigin.set(null);
       return;
     }
     if (overlayOpen()) return;
-    paletteOpen.set(true);
+    paletteOrigin.set("unanchored");
   };
 
   const openMerge = () => {
@@ -102,18 +138,71 @@ export function Shell(props: { store: FoveaStore }) {
       "shift+/": toggleShortcuts,
       "mod+/": toggleShortcuts,
       "ctrl+/": toggleShortcuts,
+      "shift+f10": () => {
+        if (overlayOpen() || store.conversationId() === null) return;
+        const messages = store.currentMessages();
+        const focused = store.lastFocusedMessageId();
+        const last =
+          messages.find((message) => message.id === focused) ?? messages[messages.length - 1];
+        if (!last) return;
+        openMessageMenu({
+          canBranch: online(),
+          onCopy: () => {
+            void Clipboard.writeText(last.text).then(
+              () => store.showNotice(t("notice.copiedMessage")),
+              () => store.showNotice(t("notice.copyFailed")),
+            );
+          },
+          onForkMessage: () => {
+            store.beginBranch(last.id);
+            if (store.draftParentId() && store.conversationId() === null) {
+              store.showNotice(t("notice.forkedMessage"));
+            }
+          },
+          onBlankBranch: () => {
+            store.beginBranch();
+            if (store.draftParentId() && store.conversationId() === null) {
+              store.showNotice(t("notice.blankFork"));
+            }
+          },
+          onPark: () => stashOpen.set(true),
+        });
+      },
     },
     { when: "notEditing" },
   );
   keymap.bind("mod+k", togglePalette);
+  keymap.bind(
+    "escape",
+    () => {
+      if (modalPage() !== null) return;
+      if (settingsOpen()) {
+        settingsOpen.set(false);
+        return;
+      }
+      if (instructionId() !== null) instructionId.set(null);
+    },
+    { when: "notEditing" },
+  );
 
-  const desktopSidebar = createPresence(() => !compact() && !sidebarHidden() && !spotlight(), {
+  let center: ViewRef | null = null;
+  const reflowCenter = () => center?.animateLayout({
+    type: "bezier",
+    bezier: motionTokens.easing.standard,
+    duration: motionTokens.duration.fast,
+  });
+  const desktop = () => !compact();
+  const desktopSidebar = createPresence(() => !sidebarHidden() && !spotlight(), {
+    enabled: desktop,
+    onReflow: reflowCenter,
     enter: "fromLeft",
     exit: "fromLeft",
     enterSpeed: "fast",
     exitSpeed: "instant",
   });
-  const desktopRight = createPresence(() => !compact() && rightOpen() && !spotlight(), {
+  const desktopRight = createPresence(() => rightOpen() && !spotlight(), {
+    enabled: desktop,
+    onReflow: reflowCenter,
     enter: "fromRight",
     exit: "fromRight",
     enterSpeed: "fast",
@@ -147,7 +236,7 @@ export function Shell(props: { store: FoveaStore }) {
       run: () => {
         store.beginBranch();
         if (store.draftParentId() && store.conversationId() === null) {
-          store.showNotice("已开出空白子分支草稿");
+          store.showNotice(t("notice.blankFork"));
         }
       },
     },
@@ -176,6 +265,38 @@ export function Shell(props: { store: FoveaStore }) {
       run: () => directiveOpen.set(true),
     },
     {
+      id: "copy-transcript",
+      label: "Copy branch transcript",
+      hint: "markdown",
+      icon: "⧉",
+      keywords: ["copy", "transcript", "markdown", "export", "复制", "导出", "记录", "交接"],
+      disabled: !online() || !store.conversation(),
+      run: () => {
+        void Clipboard.writeText(store.transcriptMarkdown()).then(
+          () => store.showNotice(t("notice.copiedTranscript")),
+          () => store.showNotice(t("notice.copyFailed")),
+        );
+      },
+    },
+    {
+      id: "reset-session",
+      label: "Reset Agent session",
+      hint: "session",
+      icon: "↻",
+      keywords: ["reset", "session", "fresh", "restart", "agent", "新会话", "重置", "重启"],
+      disabled: !online() || !store.conversation(),
+      run: () => resetSessionOpen.set(true),
+    },
+    {
+      id: "return-note",
+      label: "Leave a return note",
+      hint: "handoff",
+      icon: "◷",
+      keywords: ["return", "note", "handoff", "reentry", "回来", "交接", "备注", "离开"],
+      disabled: !online() || !store.conversation(),
+      run: () => returnNoteOpen.set(true),
+    },
+    {
       id: "toggle-sidebar",
       label: "Toggle sidebar",
       hint: "view",
@@ -184,12 +305,25 @@ export function Shell(props: { store: FoveaStore }) {
       run: toggleSidebar,
     },
     {
-      id: "toggle-evidence",
-      label: "Toggle evidence",
+      id: "toggle-workspace",
+      label: "Toggle workspace",
       hint: "view",
       icon: "◫",
-      keywords: ["evidence", "right", "panel", "证据", "上下文"],
+      keywords: ["workspace", "files", "git", "terminal", "right", "panel", "工作区"],
       run: toggleRight,
+    },
+    {
+      id: "agent-tui",
+      label: "Open Agent TUI",
+      hint: "terminal",
+      icon: ">_",
+      keywords: ["agent", "tui", "terminal", "cli", "原生"],
+      disabled: !online() || !store.agent(),
+      run: () => {
+        store.rightTab.set("terminal");
+        rightOpen.set(true);
+        void store.startAgentTui();
+      },
     },
     {
       id: "focus-composer",
@@ -223,7 +357,15 @@ export function Shell(props: { store: FoveaStore }) {
       icon: "⚙",
       keywords: ["project", "workspace", "agent", "model", "项目", "工作区", "配置"],
       disabled: !online(),
-      run: () => workbenchOpen.set(true),
+      run: () => openSettings("workspace"),
+    },
+    {
+      id: "settings",
+      label: "Open settings",
+      hint: "preferences",
+      icon: "⚙",
+      keywords: ["settings", "appearance", "preferences", "notifications", "设置", "外观"],
+      run: () => openSettings("appearance"),
     },
     {
       id: "shortcuts",
@@ -233,6 +375,19 @@ export function Shell(props: { store: FoveaStore }) {
       keywords: ["keyboard", "shortcuts", "help", "快捷键", "帮助"],
       run: () => shortcutsOpen.set(true),
     },
+    ...(online()
+      ? store.conversations().map((branch) => ({
+          id: `branch-${branch.id}`,
+          label: `Open branch · ${branch.title || "未命名分支"}`,
+          hint: "branch",
+          icon: "⑂",
+          keywords: ["branch", "switch", "jump", "分支", "切换", "跳转", branch.id],
+          run: () => {
+            settingsOpen.set(false);
+            void store.selectConversation(branch.id);
+          },
+        }))
+      : []),
   ];
 
   const openBranch = (seed: BranchSeed | null) => {
@@ -247,45 +402,39 @@ export function Shell(props: { store: FoveaStore }) {
       onOpenThink={() => { onNavigate?.(); thinkOpen.set(true); }}
       onOpenStash={() => { onNavigate?.(); stashOpen.set(true); }}
       onOpenDirective={() => { onNavigate?.(); directiveOpen.set(true); }}
-      onOpenPalette={() => { onNavigate?.(); paletteOpen.set(true); }}
-      onOpenShortcuts={() => { onNavigate?.(); shortcutsOpen.set(true); }}
+      onOpenPalette={() => { onNavigate?.(); paletteOrigin.set("unanchored"); }}
+      activeInstructionId={instructionId()}
       onOpenInstruction={(id) => { onNavigate?.(); instructionId.set(id); }}
-      onOpenWorkbench={() => { onNavigate?.(); workbenchOpen.set(true); }}
+      onFocusComposer={() => { if (instructionId() !== null) instructionId.set(null); focusComposer(); }}
+      onOpenSettings={() => { onNavigate?.(); openSettings("appearance"); }}
+      onOpenAgents={() => { onNavigate?.(); openSettings("workspace"); }}
+      onOpenShortcuts={() => { onNavigate?.(); toggleShortcuts(); }}
       onNavigate={onNavigate}
     />
   );
 
   return (
     <View
-      class="flex-1 flex-row bg-canvas pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+      sharedScope={store.homeId() ?? undefined}
+      class="flex-1 flex-col bg-canvas pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       style={transitionStyle("background-color", "normal")}
     >
-      <If when={desktopSidebar.mounted()}>
-        <View
-          testID="sidebar-panel"
-          class="bg-sidebar border-r border-rule overflow-hidden"
-          style={{
-            width: sidebarWidth,
-            ...desktopSidebar.motion.style,
-            ...transitionStyle("background-color, border-color", "normal"),
-          }}
-        >
-          {sidebar()}
-        </View>
-      </If>
-
       <View
-        class="flex-1 min-w-0 flex-col bg-background"
-        style={transitionStyle("background-color", "normal")}
+        class="flex-1 min-h-0 flex-col"
+        accessibilityElementsHidden={modalPage() !== null}
+        importantForAccessibility={modalPage() !== null ? "no-hide-descendants" : "auto"}
+        style={{ pointerEvents: modalPage() !== null ? "none" : "auto" }}
       >
         <Topbar
           store={store}
           compact={compact()}
           sidebarVisible={!sidebarHidden() && !spotlight()}
+          settingsOpen={settingsOpen()}
           rightOpen={rightOpen()}
           spotlight={spotlight()}
+          sidebarWidth={store.sidebarWidth()}
           onToggleSpotlight={toggleSpotlight}
-          onOpenPalette={() => paletteOpen.set(true)}
+          onOpenPalette={() => paletteOrigin.set("unanchored")}
           onOpenWorktree={() => worktreeOpen.set(true)}
           onToggleSidebar={toggleSidebar}
           onToggleRight={toggleRight}
@@ -295,73 +444,173 @@ export function Shell(props: { store: FoveaStore }) {
           onOpenStash={() => stashOpen.set(true)}
           onOpenBranch={() => openBranch(null)}
           onOpenDirective={() => directiveOpen.set(true)}
+          onRenameBranch={() => {
+            const id = store.conversationId();
+            if (id) renameId.set(id);
+          }}
         />
 
-        <View class="flex-1 min-h-0 flex-row"
-          onMouseMove={(event) => {
-            if (event.pressedButton !== "right") drag = null;
-            else drag ??= event.pagePosition;
-          }}
-          onMouseLeave={() => { drag = null; }}
-          onMouseUp={(event) => {
-            const start = drag;
-            drag = null;
-            if (!start || event.button !== "right") return;
-            const dx = event.pagePosition.x - start.x;
-            if (dx > 64 && dx > 2 * Math.abs(event.pagePosition.y - start.y)) store.beginBranch();
-          }}
-        >
-          <Conversation
-            store={store}
-            compact={compact()}
-            onOpenBranch={(seed) => openBranch(seed)}
-            onShowEvidence={() => rightOpen.set(true)}
-            onOpenPark={() => stashOpen.set(true)}
-            onMergeParent={openMerge}
-            focusRequest={composerFocus}
-          />
-          <If when={desktopRight.mounted()}>
-            <View
-              testID="right-panel"
-              class="overflow-hidden"
-              style={{
-                width: rightWidth,
-                ...desktopRight.motion.style,
-                ...transitionStyle("border-color", "normal"),
-              }}
-            >
-              <RightPanel store={store} onClose={() => rightOpen.set(false)} />
-            </View>
+        <View class="flex-1 min-h-0 flex-row">
+          <If
+            when={settingsOpen()}
+            else={
+              <View class="flex-1 min-h-0 flex-row">
+                <ResizablePanelGroup
+                  class="flex-1 min-h-0"
+                  axis="horizontal"
+                  handleClass="bg-rule-soft group-hover:bg-ring/50 group-active:bg-ring"
+                  handleThumbClass="h-5 w-[3px] rounded-full bg-subtle opacity-0 group-hover:opacity-30 group-active:opacity-60"
+                  handleAccessibilityLabel={t("workbench.resizablePanels")}
+                  onResize={({ sizes }) => {
+                    let index = 0;
+                    if (desktopSidebar.mounted()) {
+                      const size = sizes[index];
+                      index += 1;
+                      if (size && Math.abs(size - store.sidebarWidth()) >= 1) {
+                        store.setSidebarWidth(size);
+                      }
+                    }
+                    index += 1;
+                    if (desktopRight.mounted()) {
+                      const size = sizes[index];
+                      if (size && Math.abs(size - store.rightWidth()) >= 1) {
+                        store.setRightWidth(size);
+                      }
+                    }
+                  }}
+                >
+                  <ResizablePanel
+                    visible={desktopSidebar.mounted()}
+                    size={store.sidebarWidth()}
+                    minSize={200}
+                    maxSize={340}
+                    fixed
+                  >
+                    <View
+                      testID="sidebar-panel"
+                      class="w-full h-full bg-sidebar border-r border-rule-soft overflow-hidden"
+                      style={{
+                        ...desktopSidebar.motion.style,
+                        ...transitionStyle("background-color, border-color", "normal"),
+                      }}
+                    >
+                      {sidebar()}
+                    </View>
+                  </ResizablePanel>
+
+                  <ResizablePanel minSize={220}>
+                    <View
+                      ref={(node) => { center = node; }}
+                      class="flex-1 min-w-0 min-h-0 flex-col bg-background"
+                      style={transitionStyle("background-color", "normal")}
+                    >
+                      <If
+                        when={instructionId() !== null}
+                        else={
+                          <View
+                            class="flex-1 min-h-0 flex-row"
+                            onMouseMove={(event) => {
+                              if (event.pressedButton !== "right") drag = null;
+                              else drag ??= event.pagePosition;
+                            }}
+                            onMouseLeave={() => { drag = null; }}
+                            onMouseUp={(event) => {
+                              const start = drag;
+                              drag = null;
+                              if (!start || event.button !== "right") return;
+                              const dx = event.pagePosition.x - start.x;
+                              if (dx > 64 && dx > 2 * Math.abs(event.pagePosition.y - start.y)) {
+                                store.beginBranch();
+                              }
+                            }}
+                          >
+                            <Conversation
+                              store={store}
+                              onEditReturnNote={() => returnNoteOpen.set(true)}
+                              onResetSession={() => resetSessionOpen.set(true)}
+                              onOpenWorkspaceSettings={() => openSettings("workspace")}
+                              compact={compact()}
+                              onOpenBranch={(seed) => openBranch(seed)}
+                              onOpenPark={() => stashOpen.set(true)}
+                              onMergeParent={openMerge}
+                              focusRequest={composerFocus}
+                            />
+                          </View>
+                        }
+                      >
+                        <InstructionDetailDialog
+                          store={store}
+                          instructionId={instructionId() ?? ""}
+                          onClose={() => instructionId.set(null)}
+                        />
+                      </If>
+                    </View>
+                  </ResizablePanel>
+
+                  <ResizablePanel
+                    visible={desktopRight.mounted()}
+                    size={store.rightWidth()}
+                    minSize={300}
+                    maxSize={560}
+                    fixed
+                  >
+                    <View
+                      testID="right-panel"
+                      class="w-full h-full overflow-hidden"
+                      style={{
+                        ...desktopRight.motion.style,
+                        ...transitionStyle("border-color", "normal"),
+                      }}
+                    >
+                      <RightPanel store={store} open={rightOpen() && !spotlight()} onClose={() => rightOpen.set(false)} />
+                    </View>
+                  </ResizablePanel>
+                </ResizablePanelGroup>
+
+              </View>
+            }
+          >
+            <SettingsPage
+              store={store}
+              section={settingsSection()}
+              onSection={(section) => settingsSection.set(section)}
+              onOpenConnect={() => connectOpen.set(true)}
+              onOpenHome={() => homeOpen.set(true)}
+              onClose={() => settingsOpen.set(false)}
+            />
           </If>
         </View>
+
+        <If when={compact() && mobileNav()}>
+          <View
+            testID="compact-nav-page"
+            class="flex-col bg-sidebar"
+            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 90 }}
+          >
+            <View class="h-[48px] shrink-0 flex-row items-center gap-[10px] px-[12px] border-b border-rule-soft">
+              <Press
+                testID="compact-nav-close"
+                onPress={() => mobileNav.set(false)}
+                label="返回"
+                class="w-[32px] h-[32px]"
+              >
+                <Glyph mark="←" />
+              </Press>
+            </View>
+            <View class="flex-1 min-h-0">{sidebar(() => mobileNav.set(false))}</View>
+          </View>
+        </If>
+
+        <If when={compact() && rightOpen()}>
+          <View
+            testID="compact-workspace-page"
+            class="flex-col bg-background"
+            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 90 }}
+          >
+            <RightPanel store={store} open onClose={() => rightOpen.set(false)} />
+          </View>
+        </If>
       </View>
-
-      <Sheet
-        open={compact() && mobileNav()}
-        onOpenChange={(event) => mobileNav.set(event.open)}
-        side="left"
-        closeOnSwipe
-        popupClass="bg-sidebar"
-        popupStyle={{ width: 282 }}
-        backdropClass="bg-scrim/30"
-        accessibilityLabel="分支与 Parked"
-      >
-        {sidebar(() => mobileNav.set(false))}
-      </Sheet>
-
-      <Sheet
-        open={compact() && rightOpen()}
-        onOpenChange={(event) => {
-          if (!event.open) rightOpen.set(false);
-        }}
-        side="right"
-        popupClass="bg-canvas"
-        popupStyle={{ width: "94%" }}
-        backdropClass="bg-scrim/30"
-        accessibilityLabel="上下文与证据"
-      >
-        <RightPanel store={store} onClose={() => rightOpen.set(false)} />
-      </Sheet>
 
       <ConnectDialog
         store={store}
@@ -372,7 +621,7 @@ export function Shell(props: { store: FoveaStore }) {
       <If when={branchOpen()}>
         <BranchDialog
           store={store}
-          open={branchOpen()}
+          open
           seed={branchSeed()}
           onOpenChange={(open) => {
             branchOpen.set(open);
@@ -382,15 +631,19 @@ export function Shell(props: { store: FoveaStore }) {
       </If>
       <ThinkDialog store={store} open={thinkOpen()} onOpenChange={(open) => thinkOpen.set(open)} />
       <StashDialog store={store} open={stashOpen()} onOpenChange={(open) => stashOpen.set(open)} />
+      <RenameDialog store={store} target={renameId()} onClose={() => renameId.set(null)} />
+      <ReturnNoteDialog
+        store={store}
+        open={returnNoteOpen()}
+        onOpenChange={(open) => returnNoteOpen.set(open)}
+      />
+      <ResetSessionDialog
+        store={store}
+        open={resetSessionOpen()}
+        onOpenChange={(open) => resetSessionOpen.set(open)}
+      />
       <If when={directiveOpen()}>
         <DirectiveDialog store={store} onClose={() => directiveOpen.set(false)} />
-      </If>
-      <If when={instructionId()}>
-        <InstructionDetailDialog
-          store={store}
-          instructionId={instructionId() ?? ""}
-          onClose={() => instructionId.set(null)}
-        />
       </If>
       <If when={worktreeOpen()}>
         <Worktree
@@ -399,11 +652,6 @@ export function Shell(props: { store: FoveaStore }) {
           onSelect={(id) => void store.selectConversation(id)}
         />
       </If>
-      <WorkbenchSettings
-        store={store}
-        open={workbenchOpen()}
-        onOpenChange={(open) => workbenchOpen.set(open)}
-      />
       <If when={mergeSeed()}>
         <MergeDialog
           store={store}
@@ -411,11 +659,11 @@ export function Shell(props: { store: FoveaStore }) {
           onClose={() => mergeSeed.set(null)}
         />
       </If>
-      <If when={paletteOpen()}>
-        <CommandPalette commands={commands} onClose={() => paletteOpen.set(false)} />
-      </If>
       <If when={shortcutsOpen()}>
         <KeyboardShortcuts onClose={() => shortcutsOpen.set(false)} />
+      </If>
+      <If when={paletteOrigin() !== null}>
+        <CommandPalette commands={commands} onClose={() => paletteOrigin.set(null)} />
       </If>
     </View>
   );

@@ -4,6 +4,8 @@ import { Terminal } from "nsh/base";
 import type { TerminalRef } from "nsh/base";
 import type { FoveaStore, TerminalSession } from "../store";
 import { Badge, Glyph, Press } from "./atoms";
+import { t } from "nsh/i18n";
+import { enterMotion } from "./motion";
 
 /** Binds the native Terminal emulator to one daemon PTY stream. */
 function TerminalPane(props: { store: FoveaStore; id: string }) {
@@ -49,7 +51,7 @@ function TerminalPane(props: { store: FoveaStore; id: string }) {
         fontSize={12}
         lineHeight={1.45}
         scrollback={2000}
-        accessibilityLabel="工作区终端"
+        accessibilityLabel={t("terminal.title")}
         onData={(event) => store.terminalInput(props.id, event.data)}
         onResize={(event) => store.resizeTerminal(props.id, event.cols, event.rows)}
       />
@@ -60,10 +62,12 @@ function TerminalPane(props: { store: FoveaStore; id: string }) {
 /** Terminal tab: one or more shells inside the selected agent's workspace. */
 export function TerminalTab(props: { store: FoveaStore }) {
   const store = props.store;
+  const motion = enterMotion("rise", "fast");
   const sessions = () => {
     const home = store.homeId();
     const agent = store.agent();
-    return home && agent ? store.terminalsFor(home, agent.id) : [];
+    const scope = store.terminalScopeKey();
+    return home && agent && scope ? store.terminalsFor(home, agent.id, scope) : [];
   };
   const active = (): TerminalSession | null => {
     const list = sessions();
@@ -76,47 +80,45 @@ export function TerminalTab(props: { store: FoveaStore }) {
     if (home && agent) void store.startTerminal(home, agent.id);
   };
   const statusBadge = (session: TerminalSession) => {
-    if (session.status === "starting") return <Badge text="启动中" tone="plain" />;
-    if (session.status === "running") return <Badge text="运行中" tone="ok" />;
-    if (session.status === "reconnecting") return <Badge text="重连中" tone="warn" />;
-    if (session.status === "error") return <Badge text="出错" tone="danger" />;
+    if (session.status === "starting") return <Badge text={t("terminal.starting")} tone="plain" />;
+    if (session.status === "running") return <Badge text={t("terminal.running")} tone="ok" />;
+    if (session.status === "reconnecting") return <Badge text={t("terminal.reconnecting")} tone="warn" />;
+    if (session.status === "error") return <Badge text={t("terminal.error")} tone="danger" />;
     return (
       <Badge
-        text={session.exitCode === null ? "已结束" : `已结束 · ${session.exitCode}`}
+        text={session.exitCode === null ? t("terminal.ended") : `${t("terminal.ended")} · ${session.exitCode}`}
         tone={session.exitCode === 0 ? "plain" : "warn"}
       />
     );
   };
 
   return (
-    <View class="flex-1 min-h-0 flex-col">
+    <View class="flex-1 min-h-0 flex-col" style={motion.style}>
       <View class="flex-row items-center gap-[6px] px-(--space-panel) py-[8px] border-b border-rule-soft">
-        <Glyph mark=">_" />
-        <Text class="flex-1 min-w-0 text-(--size-label) font-semibold text-ink" style={{ numberOfLines: 1 }}>
-          Terminal
-        </Text>
+        <Glyph mark=">_" class="text-muted-foreground" />
+        <View class="flex-1" />
         <If when={active()}>
           {statusBadge(active() as TerminalSession)}
         </If>
         <Press
           testID="terminal-new"
-          label="新建终端"
+          label={t("terminal.new")}
           onPress={openTerminal}
           class="h-[26px] px-[7px]"
         >
-          <Text class="text-(--size-caption) text-muted-foreground">新建</Text>
+          <Text class="text-(--size-caption) text-muted-foreground">{t("terminal.newShort")}</Text>
         </Press>
         <If when={active()}>
           <Press
             testID="terminal-close"
-            label="关闭当前终端"
+            label={t("terminal.close")}
             onPress={() => {
               const current = active();
               if (current) store.closeTerminal(current.id);
             }}
             class="h-[26px] px-[7px]"
           >
-            <Text class="text-(--size-caption) text-muted-foreground">关闭</Text>
+            <Text class="text-(--size-caption) text-muted-foreground">{t("terminal.closeShort")}</Text>
           </Press>
         </If>
       </View>
@@ -127,7 +129,7 @@ export function TerminalTab(props: { store: FoveaStore }) {
             {(session, index) => (
               <Press
                 testID={`terminal-session-${index()}`}
-                label={`切换到 Shell ${index() + 1}`}
+                label={`Shell ${index() + 1}`}
                 onPress={() => store.selectTerminal(session().id)}
                 class={`h-[24px] px-[7px] rounded-(--radius-control) border ${
                   active()?.id === session().id ? "border-rule bg-surface" : "border-transparent"
@@ -148,31 +150,25 @@ export function TerminalTab(props: { store: FoveaStore }) {
         </Text>
       </If>
 
-      <If when={!store.agent()}>
-        <View class="flex-1 items-center justify-center px-(--space-panel)">
-          <Text class="text-(--size-caption) text-subtle text-center leading-[1.6]">
-            选择 Agent 后可在其工作目录中打开终端。
-          </Text>
-        </View>
-      </If>
-
       <If
         when={active()}
         else={
           <If when={store.agent()}>
-            <View class="flex-1 flex-col items-center justify-center gap-[10px] px-(--space-panel)">
-              <Glyph mark=">_" />
-              <Text class="text-(--size-caption) text-subtle text-center leading-[1.6]">
-                在所选 Agent 的工作目录中运行 Shell，输入输出只属于当前连接。
-              </Text>
-              <Press
-                testID="terminal-open"
-                label="打开终端"
-                onPress={openTerminal}
-                class="h-[30px] px-[10px] border border-rule-soft rounded-(--radius-control) bg-card"
-              >
-                <Text class="text-(--size-label) text-ink">打开终端</Text>
-              </Press>
+            <View class="flex-1 flex-col items-center justify-center px-[20px]">
+              <View class="w-full max-w-[268px] flex-col items-center gap-[9px] rounded-(--radius-panel) border border-rule-soft bg-card px-[20px] py-[22px]">
+                <View class="w-[38px] h-[38px] items-center justify-center rounded-[11px] bg-surface">
+                  <Glyph mark=">_" class="text-ink" style={{ width: 18, height: 18 }} />
+                </View>
+                <Text class="text-(--size-body) font-medium text-ink">{t("terminal.openTitle")}</Text>
+                <Press
+                  testID="terminal-open"
+                  label={t("terminal.open")}
+                  onPress={openTerminal}
+                  class="mt-[2px] h-[30px] px-[14px] rounded-(--radius-control) bg-ink"
+                >
+                  <Text class="text-(--size-caption) text-background font-medium">{t("terminal.open")}</Text>
+                </Press>
+              </View>
             </View>
           </If>
         }

@@ -20,6 +20,9 @@ import {
   withInstruction,
 } from "./model";
 import type { ChatMessage, Conversation, PendingMessage, ToolCall } from "./model";
+import { setLocale } from "nsh/i18n";
+
+setLocale("zh-CN");
 
 const lines = [
   {

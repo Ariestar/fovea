@@ -121,6 +121,117 @@ fn run_json(run: &RunRecord) -> Result<Value> {
     }))
 }
 
+fn search_snippet(content: &str, query: &str, max_chars: usize) -> String {
+    let trimmed = content.trim();
+    let total = trimmed.chars().count();
+    if total <= max_chars {
+        return trimmed.to_owned();
+    }
+    let lower = trimmed.to_lowercase();
+    let needle = query.to_lowercase();
+    let start = lower
+        .find(&needle)
+        .map(|byte_pos| lower[..byte_pos].chars().count().saturating_sub(30))
+        .unwrap_or(0);
+    let mut snippet: String = trimmed.chars().skip(start).take(max_chars).collect();
+    if start > 0 {
+        snippet.insert(0, '…');
+    }
+    if start + max_chars < total {
+        snippet.push('…');
+    }
+    snippet
+}
+
+fn discover_agents_in(path: &std::ffi::OsStr) -> Vec<Value> {
+    struct Preset {
+        id: &'static str,
+        name: &'static str,
+        binaries: &'static [&'static str],
+        args: &'static [&'static str],
+    }
+    const PRESETS: &[Preset] = &[
+        Preset {
+            id: "claude-code",
+            name: "Claude Code",
+            binaries: &[
+                "claude-agent-acp.exe",
+                "claude-agent-acp",
+                "claude-code-acp.exe",
+                "claude-code-acp",
+            ],
+            args: &[],
+        },
+        Preset {
+            id: "codex",
+            name: "Codex",
+            binaries: &["codex-acp.exe", "codex-acp"],
+            args: &[],
+        },
+        Preset {
+            id: "opencode",
+            name: "OpenCode",
+            binaries: &["opencode.exe", "opencode"],
+            args: &["acp"],
+        },
+        Preset {
+            id: "gemini",
+            name: "Gemini CLI",
+            binaries: &["gemini.exe", "gemini"],
+            args: &["--experimental-acp"],
+        },
+        Preset {
+            id: "qwen",
+            name: "Qwen Code",
+            binaries: &["qwen.exe", "qwen", "qwen-code.exe", "qwen-code"],
+            args: &["--experimental-acp"],
+        },
+        Preset {
+            id: "copilot",
+            name: "GitHub Copilot",
+            binaries: &["copilot.exe", "copilot"],
+            args: &["--acp"],
+        },
+        Preset {
+            id: "cursor",
+            name: "Cursor Agent",
+            binaries: &["cursor-agent.exe", "cursor-agent"],
+            args: &["acp"],
+        },
+        Preset {
+            id: "goose",
+            name: "Goose",
+            binaries: &["goose.exe", "goose"],
+            args: &["acp"],
+        },
+    ];
+    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(path).collect();
+    let mut found = Vec::new();
+    for preset in PRESETS {
+        let mut executable: Option<std::path::PathBuf> = None;
+        for dir in &dirs {
+            for binary in preset.binaries {
+                let candidate = dir.join(binary);
+                if candidate.is_file() {
+                    executable = Some(candidate);
+                    break;
+                }
+            }
+            if executable.is_some() {
+                break;
+            }
+        }
+        if let Some(executable) = executable {
+            found.push(json!({
+                "id": preset.id,
+                "name": preset.name,
+                "executable": executable.to_string_lossy(),
+                "args": preset.args,
+            }));
+        }
+    }
+    found
+}
 pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
     ensure!(params.is_object(), "params must be an object");
     match method {
@@ -163,6 +274,18 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
                 .map(project_json)
                 .collect(),
         )),
+        "projects.probe" => {
+            let project = store.get_project(home, field(&params, "projectId")?)?;
+            let exists = std::path::Path::new(&project.path).is_dir();
+            Ok(json!({
+                "projectId": project.id,
+                "name": project.name,
+                "path": project.path,
+                "exists": exists,
+                "ok": exists,
+                "detail": if exists { Value::Null } else { json!("project directory not found") },
+            }))
+        }
         "projects.create" => {
             let name = field(&params, "name")?;
             let path = field(&params, "path")?;
@@ -222,6 +345,10 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             };
             Ok(agent_json(store, home, &agent)?)
         }
+        "agents.discover" => {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            Ok(Value::Array(discover_agents_in(&path)))
+        }
         "agents.delete" => {
             store.delete_agent(home, field(&params, "agentId")?)?;
             Ok(Value::Null)
@@ -249,6 +376,32 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
                 store.create_line(home, title)?
             };
             line_json(store, home, &line)
+        }
+        "conversations.rename" => {
+            let title = field(&params, "title")?;
+            let line = store.rename_line(home, field(&params, "conversationId")?, title)?;
+            line_json(store, home, &line)
+        }
+        "conversations.search" => {
+            let query = field(&params, "query")?.trim();
+            ensure!(
+                !query.is_empty() && query.chars().count() <= 200,
+                "query must be 1..200 characters"
+            );
+            let hits = store.search_messages(home, query, 20)?;
+            Ok(Value::Array(
+                hits.into_iter()
+                    .map(|hit| {
+                        json!({
+                            "conversationId": hit.conversation_id,
+                            "messageId": hit.message_id,
+                            "title": hit.line_title,
+                            "role": hit.role.as_str(),
+                            "snippet": search_snippet(&hit.content, query, 160),
+                        })
+                    })
+                    .collect(),
+            ))
         }
         "messages.list" => {
             let line = store.get_line(home, field(&params, "conversationId")?)?;
@@ -319,5 +472,34 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             }))
         }
         _ => bail!("unknown method"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::discover_agents_in;
+    use serde_json::json;
+
+    #[test]
+    fn discovers_known_acp_adapters_on_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("claude-agent-acp.exe");
+        std::fs::write(&bin, b"stub").unwrap();
+        let opencode = dir.path().join("opencode.exe");
+        std::fs::write(&opencode, b"stub").unwrap();
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        let found = discover_agents_in(&path);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0]["id"], "claude-code");
+        assert_eq!(found[0]["name"], "Claude Code");
+        assert_eq!(found[0]["executable"], bin.to_string_lossy().as_ref());
+        assert_eq!(found[0]["args"], json!([]));
+        assert_eq!(found[1]["id"], "opencode");
+        assert_eq!(found[1]["name"], "OpenCode");
+        assert_eq!(found[1]["args"], json!(["acp"]));
+
+        let empty = tempfile::tempdir().unwrap();
+        let none = discover_agents_in(&std::env::join_paths([empty.path()]).unwrap());
+        assert!(none.is_empty());
     }
 }

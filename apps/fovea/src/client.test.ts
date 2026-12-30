@@ -1,6 +1,9 @@
 import { expect, test } from "nsh/test";
 import { FoveaClient } from "./client";
 import type { AgentEvent, OutboundRequest, RunEvent, TransportLike } from "./protocol";
+import { setLocale } from "nsh/i18n";
+
+setLocale("zh-CN");
 
 class LoopTransport implements TransportLike {
   readonly sent: OutboundRequest[] = [];

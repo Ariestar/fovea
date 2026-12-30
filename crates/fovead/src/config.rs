@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use fovea_acp::PermissionMode;
 use fovea_store::Store;
 use serde::Deserialize;
@@ -38,6 +38,26 @@ pub(crate) struct Config {
 }
 
 impl Config {
+    /// Local desktop mode: an app-owned daemon with a fresh in-memory token
+    /// written to stdout and an ephemeral port. Data persists in the per-user
+    /// Fovea data directory.
+    pub(crate) fn local() -> Result<Self> {
+        Self::local_at(default_local_data_dir()?)
+    }
+
+    pub(crate) fn local_at(data_dir: PathBuf) -> Result<Self> {
+        ensure!(
+            data_dir.is_absolute(),
+            "local data directory must be absolute"
+        );
+        Ok(Self {
+            data_dir,
+            port: Some(0),
+            token: local_token(),
+            agents: BTreeMap::new(),
+        })
+    }
+
     pub(crate) fn validate_data_dir(&self) -> Result<()> {
         ensure!(self.data_dir.is_absolute(), "dataDir must be absolute");
         Ok(())
@@ -67,6 +87,42 @@ impl Config {
         }
         Ok(())
     }
+}
+
+fn local_token() -> String {
+    // Two UUIDv4 values give 64 hex characters (256 bits of OS randomness).
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+fn default_local_data_dir() -> Result<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|home| PathBuf::from(home).join("AppData").join("Local"))
+        })
+        .context("LOCALAPPDATA or USERPROFILE is not set")?;
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+        })
+        .context("HOME is not set")?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
+        })
+        .context("XDG_DATA_HOME or HOME is not set")?;
+    Ok(base.join("Fovea").join("daemon"))
 }
 
 /// Seeds agent profiles from the JSON config into each Home's store once.
@@ -137,6 +193,22 @@ mod tests {
         let mut bad = base;
         bad["permissionMode"] = json!("fullAccess");
         assert!(serde_json::from_value::<Profile>(bad).is_err());
+    }
+
+    #[test]
+    fn local_config_uses_ephemeral_port_and_strong_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("Fovea").join("daemon");
+        let config = Config::local_at(data_dir.clone()).unwrap();
+        assert_eq!(config.data_dir, data_dir);
+        assert_eq!(config.port, Some(0));
+        assert!(config.agents.is_empty());
+        config.validate_data_dir().unwrap();
+        config.validate_token().unwrap();
+        assert_eq!(config.token.len(), 64);
+        assert!(config.token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(local_token(), local_token());
+        assert!(Config::local_at(PathBuf::from("relative")).is_err());
     }
 
     #[test]

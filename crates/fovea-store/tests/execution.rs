@@ -54,6 +54,34 @@ fn projects_agents_scopes_sessions_and_runs_round_trip_through_bundles() {
             .as_deref(),
         Some("acp-123")
     );
+    store
+        .save_agent_session(
+            &home.id,
+            &line.id,
+            "other-agent",
+            "/tmp/worktree",
+            "acp-other",
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .clear_agent_session(&home.id, &line.id, &agent.id)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .agent_session(&home.id, &line.id, &agent.id, "/tmp/worktree")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .agent_session(&home.id, &line.id, "other-agent", "/tmp/worktree")
+            .unwrap()
+            .as_deref(),
+        Some("acp-other")
+    );
 
     let user = store
         .add_message(&home.id, &line.id, MessageRole::User, "run it")

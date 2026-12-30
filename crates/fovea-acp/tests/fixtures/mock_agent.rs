@@ -42,6 +42,9 @@ fn main() {
     let mut pending_client_request: Option<u64> = None;
     let mut cancelled_before = false;
     let mut prompt_count = 0usize;
+    let mut current_model = "model-1".to_owned();
+    let mut current_thought = "medium".to_owned();
+    let mut current_mode = "default".to_owned();
 
     for line in stdin.lock().lines() {
         let line = match line {
@@ -81,10 +84,99 @@ fn main() {
             if let Some(id) = find_id(&line) {
                 if scenario == "session_new_error" {
                     respond_error(id, -32000, "authentication required");
+                } else if scenario == "model_config" {
+                    let mut result = String::from("{\"sessionId\":\"mock-session\",\"configOptions\":");
+                    result.push_str(&config_options_json(&current_model, &current_thought));
+                    result.push_str(",\"modes\":{\"currentModeId\":\"default\",\"availableModes\":[{\"id\":\"default\",\"name\":\"Default\"},{\"id\":\"plan\",\"name\":\"Plan\"}]}}");
+                    respond(id, &result);
+                    let _ = fs::write(dir.join("ready"), "ready");
+                } else if scenario == "modes" || scenario == "modes_live" {
+                    respond(
+                        id,
+                        "{\"sessionId\":\"mock-session\",\"modes\":{\"currentModeId\":\"default\",\"availableModes\":[{\"id\":\"default\",\"name\":\"Default\",\"description\":\"Standard\"},{\"id\":\"plan\",\"name\":\"Plan\",\"description\":\"Read-only\"},{\"id\":\"accept_edits\",\"name\":\"Accept edits\"}]}}",
+                    );
+                    let _ = fs::write(dir.join("ready"), "ready");
+                } else if scenario == "commands" {
+                    respond(id, "{\"sessionId\":\"mock-session\"}");
+                    send_commands(
+                        "[{\"name\":\"compact\",\"description\":\"Compact context\"},{\"name\":\"review\",\"description\":\"Review changes\"}]",
+                    );
+                    let _ = fs::write(dir.join("ready"), "ready");
                 } else {
                     respond(id, "{\"sessionId\":\"mock-session\"}");
                     let _ = fs::write(dir.join("ready"), "ready");
                 }
+            }
+            continue;
+        }
+
+        if line.contains("\"method\":\"session/set_mode\"") {
+            if let Some(id) = find_id(&line) {
+                let _ = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("modes.jsonl"))
+                    .and_then(|mut file| writeln!(file, "{line}"));
+                let mode = if line.contains("\"modeId\":\"plan\"") {
+                    Some("plan")
+                } else if line.contains("\"modeId\":\"accept_edits\"") {
+                    Some("accept_edits")
+                } else if line.contains("\"modeId\":\"default\"") {
+                    Some("default")
+                } else {
+                    None
+                };
+                if scenario != "modes" && scenario != "modes_live" && scenario != "model_config" {
+                    respond_error(id, -32601, "modes not advertised");
+                } else if let Some(mode) = mode {
+                    current_mode = mode.to_owned();
+                    respond(id, "{}");
+                } else {
+                    respond_error(id, -32602, "unknown mode");
+                }
+            }
+            continue;
+        }
+
+        if line.contains("\"method\":\"session/set_config_option\"") {
+            if let Some(id) = find_id(&line) {
+                let _ = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("config.jsonl"))
+                    .and_then(|mut file| writeln!(file, "{line}"));
+                if line.contains("\"configId\":\"model\"") {
+                    if line.contains("\"value\":\"model-2\"") {
+                        current_model = "model-2".to_owned();
+                    } else if line.contains("\"value\":\"model-1\"") {
+                        current_model = "model-1".to_owned();
+                    } else {
+                        respond_error(id, -32602, "unknown model");
+                        continue;
+                    }
+                } else if line.contains("\"configId\":\"thought_level\"") {
+                    let value = if line.contains("\"value\":\"low\"") {
+                        "low"
+                    } else if line.contains("\"value\":\"medium\"") {
+                        "medium"
+                    } else if line.contains("\"value\":\"high\"") {
+                        "high"
+                    } else {
+                        respond_error(id, -32602, "unknown thought level");
+                        continue;
+                    };
+                    current_thought = value.to_owned();
+                } else {
+                    respond_error(id, -32602, "unknown config option");
+                    continue;
+                }
+                respond(
+                    id,
+                    &format!(
+                        "{{\"configOptions\":{}}}",
+                        config_options_json(&current_model, &current_thought)
+                    ),
+                );
             }
             continue;
         }
@@ -113,6 +205,40 @@ fn main() {
                 "basic" | "resume" => {
                     chunk("chunk-1");
                     chunk("chunk-2");
+                    finish_prompt(id, "end_turn");
+                    prompt_id = None;
+                }
+                "model_config" => {
+                    chunk(&current_model);
+                    finish_prompt(id, "end_turn");
+                    prompt_id = None;
+                }
+                "modes" => {
+                    chunk(&format!("mode:{current_mode}"));
+                    finish_prompt(id, "end_turn");
+                    prompt_id = None;
+                }
+                "modes_live" => {
+                    current_mode = "accept_edits".to_owned();
+                    send_mode_update(&current_mode);
+                    chunk("live-mode");
+                    finish_prompt(id, "end_turn");
+                    prompt_id = None;
+                }
+                "thought" => {
+                    send_thought("pondering the answer");
+                    chunk("finished");
+                    finish_prompt(id, "end_turn");
+                    prompt_id = None;
+                }
+                "commands" => {
+                    chunk("ready");
+                    finish_prompt(id, "end_turn");
+                    prompt_id = None;
+                }
+                "commands_live" => {
+                    send_commands("[{\"name\":\"clear\",\"description\":\"Clear history\"}]");
+                    chunk("updated");
                     finish_prompt(id, "end_turn");
                     prompt_id = None;
                 }
@@ -316,6 +442,24 @@ fn send_plan(entries: &str) {
     ));
 }
 
+fn send_thought(text: &str) {
+    send_raw(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"update\":{{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"{text}\"}}}}}}}}"
+    ));
+}
+
+fn send_mode_update(mode: &str) {
+    send_raw(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"update\":{{\"sessionUpdate\":\"current_mode_update\",\"currentModeId\":\"{mode}\"}}}}}}"
+    ));
+}
+
+fn send_commands(commands: &str) {
+    send_raw(&format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"update\":{{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":{commands}}}}}}}"
+    ));
+}
+
 fn send_unknown_update() {
     send_raw(&format!(
         "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"update\":{{\"sessionUpdate\":\"future_update\",\"payload\":123}}}}}}"
@@ -326,6 +470,12 @@ fn send_client_request(id: u64) {
     send_raw(&format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"fs/read_text_file\",\"params\":{{\"sessionId\":\"{SESSION_ID}\",\"path\":\"example.txt\"}}}}"
     ));
+}
+
+fn config_options_json(model: &str, thought: &str) -> String {
+    format!(
+        "[{{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"{model}\",\"options\":[{{\"value\":\"model-1\",\"name\":\"Model 1\"}},{{\"value\":\"model-2\",\"name\":\"Model 2\"}}]}},{{\"id\":\"thought_level\",\"name\":\"Reasoning\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"{thought}\",\"options\":[{{\"value\":\"low\",\"name\":\"Low\"}},{{\"value\":\"medium\",\"name\":\"Medium\"}},{{\"value\":\"high\",\"name\":\"High\"}}]}}]"
+    )
 }
 
 fn find_id(line: &str) -> Option<u64> {

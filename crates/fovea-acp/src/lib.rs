@@ -15,7 +15,8 @@
 //!
 //! Every accepted [`Command::Prompt`] receives exactly one terminal
 //! [`Event::Done`] or [`Event::Error`], after zero or more [`Event::Delta`],
-//! [`Event::Tool`], [`Event::Plan`], and [`Event::PermissionRequest`] events,
+//! [`Event::Commands`], [`Event::Config`], [`Event::Thought`], [`Event::Tool`], [`Event::Plan`], and
+//! [`Event::PermissionRequest`] events,
 //! while [`run`] is still running and the event channel remains open. Prompts
 //! are serial: a prompt received while another is active is rejected with
 //! [`Event::Error`] `"busy"`.
@@ -85,6 +86,44 @@ impl PermissionMode {
     }
 }
 
+/// One non-model select config option advertised by an ACP session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentConfigOption {
+    pub id: String,
+    pub name: String,
+    pub current: Option<String>,
+    pub values: Vec<ModelChoice>,
+}
+
+/// One requested ACP session config value (non-model selector).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigValue {
+    pub id: String,
+    pub value: String,
+}
+
+/// One session mode advertised by an ACP agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentMode {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+/// One slash command advertised by an ACP session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCommand {
+    pub name: String,
+    pub description: String,
+}
+
+/// One selectable model advertised by an ACP session config option.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelChoice {
+    pub value: String,
+    pub name: String,
+}
+
 /// One entry of an ACP plan update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanEntry {
@@ -122,6 +161,12 @@ pub enum Command {
         id: String,
         text: String,
         permission_mode: PermissionMode,
+        /// Optional model value to apply through the agent's advertised model config option.
+        model: Option<String>,
+        /// Non-model session config values to apply before the prompt.
+        configs: Vec<ConfigValue>,
+        /// Optional ACP session mode to apply through `session/set_mode`.
+        mode: Option<String>,
     },
     /// Ask the agent to cancel the active prompt with this id.
     Cancel { id: String },
@@ -139,6 +184,27 @@ pub enum Command {
 /// An event emitted by the agent bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
+    /// The session's advertised slash commands (from `available_commands_update`).
+    Commands {
+        id: String,
+        commands: Vec<AgentCommand>,
+    },
+    /// The session's advertised model selector before a prompt starts.
+    ///
+    /// `models` is empty when the agent did not advertise a `"model"` config
+    /// option; `current` is the agent-reported current value when known.
+    /// `configs` lists advertised non-model select options and `modes` the
+    /// advertised ACP session modes with the current `mode` id.
+    Config {
+        id: String,
+        current: Option<String>,
+        models: Vec<ModelChoice>,
+        configs: Vec<AgentConfigOption>,
+        mode: Option<String>,
+        modes: Vec<AgentMode>,
+    },
+    /// A chunk of streamed agent reasoning/thought text for this prompt.
+    Thought { id: String, text: String },
     /// A chunk of streamed assistant text for the prompt with this id.
     Delta { id: String, text: String },
     /// A tool call snapshot for the prompt with this id.

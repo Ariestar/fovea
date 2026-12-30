@@ -5,6 +5,17 @@ export const sidebarWidth = 236;
 export const rightWidth = 340;
 export const contentMax = 800;
 
+export const chatWidths = { comfortable: 800, wide: 1040, full: 1400 } as const;
+export type ChatWidth = keyof typeof chatWidths;
+export const chatWidthOptions = [
+  { value: "comfortable", title: "舒适" },
+  { value: "wide", title: "宽幅" },
+  { value: "full", title: "铺满" },
+];
+export function chatWidthMax(width: ChatWidth): number {
+  return chatWidths[width];
+}
+
 export const modes = [
   { value: "system", title: "跟随系统" },
   { value: "light", title: "浅色" },

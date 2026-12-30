@@ -1,8 +1,8 @@
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
-import { cssEasing, motionSpec, motionTokens } from "./src/ui/motion";
+import { cssEasing, motionSpec, motionTokens, motionTravel } from "./src/ui/motion";
 
-const ENTRY = "./src/testing/app-entry.tsx";
+const ENTRY = "./src/testing/offline-entry.tsx";
 
 function joined(app: App): string {
   return app.texts().join("\n");
@@ -24,6 +24,21 @@ test("motion tokens keep a small ordered duration scale and shared curves", () =
   const exit = motionSpec("fromRight", "fast", false);
   expect(exit.duration).toBe(motionTokens.duration.fast);
   expect(exit.spring).toEqual(motionTokens.spring.exit);
+
+  // Both axes share one travel, timing and spring; only the channel and sign differ.
+  for (const intent of ["rise", "drop", "fromLeft", "fromRight"] as const) {
+    const enter = motionSpec(intent, "fast", true);
+    const leave = motionSpec(intent, "fast", false);
+    expect(enter.duration).toBe(motionTokens.duration.fast);
+    expect(enter.easing).toEqual(motionTokens.easing.enter);
+    expect(leave.spring).toEqual(motionTokens.spring.exit);
+    const channel = intent === "rise" || intent === "drop" ? "translateY" : "translateX";
+    const enterFrames = enter.keyframes as Record<string, number[]>;
+    const leaveFrames = leave.keyframes as Record<string, number[]>;
+    expect(enterFrames[channel]?.[1]).toBe(0);
+    expect(Math.abs(Number(enterFrames[channel]?.[0]))).toBe(motionTravel);
+    expect(Math.abs(Number(leaveFrames[channel]?.[1]))).toBe(motionTravel);
+  }
 
   const fadeExit = motionSpec("fade", "instant", false);
   expect(fadeExit.duration).toBe(motionTokens.duration.instant);
@@ -67,6 +82,25 @@ test("exit keeps the panel mounted through its motion, and reduced motion skips 
   await reduced.press("id:toggle-sidebar");
   expect(reduced.shows("id:sidebar-panel")).toBe(true);
   expect(reduced.viewStyle("id:sidebar-panel")?.opacity).toBe(1);
+});
+
+test("crossing the compact breakpoint snaps desktop panels even during an exit", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", clock: {} });
+  await app.waitFor("id:composer");
+  const clock = app.clock;
+  if (!clock) throw new Error("expected a manual clock");
+  clock.pause();
+  await clock.runFor(300);
+  await app.setViewport(899, 840);
+  expect(app.shows("id:sidebar-panel")).toBe(false);
+  await app.setViewport(900, 840);
+  expect(app.viewStyle("id:sidebar-panel")?.opacity).toBe(1);
+  await app.press("id:toggle-sidebar");
+  await clock.runFor(32);
+  await app.setViewport(899, 840);
+  expect(app.shows("id:sidebar-panel")).toBe(false);
+  await app.setViewport(1200, 840);
+  expect(app.shows("id:sidebar-panel")).toBe(false);
 });
 
 test("Parked list expands, returns a thought to the composer and removes it", async () => {
@@ -116,12 +150,12 @@ test("Contemplate uses the prototype wording and its notes can be parked", async
   await app.press("text:记下");
   await app.waitFor("id:think-park");
   await app.press("id:think-park");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:think-input", { state: "gone" });
   await app.waitUntil(() => {
     const text = joined(app);
     return text.includes("写下来的一句话") && text.includes("Parked");
   });
-  await app.keyboard.press("escape");
-  await app.waitFor("id:think-input", { state: "gone" });
 
   await app.press("id:top-stash");
   await app.waitFor("id:park-input");

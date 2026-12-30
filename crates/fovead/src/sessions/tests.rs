@@ -82,6 +82,7 @@ async fn fake_main(
                 id,
                 text,
                 permission_mode,
+                ..
             } => {
                 probe.record(format!("prompt:{instance}:{id}:{text}"));
                 probe.record(format!("mode:{instance}:{id}:{permission_mode:?}"));

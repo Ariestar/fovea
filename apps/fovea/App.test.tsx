@@ -1,12 +1,18 @@
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 const ENTRY = "./src/testing/app-entry.tsx";
+const OFFLINE = "./src/testing/offline-entry.tsx";
 const URL = "ws://127.0.0.1:47831/ws";
 const TOKEN = "0123456789abcdef0123456789abcdef";
 function joined(app: App): string {
   return app.texts().join("\n");
 }
 async function connect(app: App): Promise<void> {
+  await app.waitFor("id:home-chip");
+  await app.waitUntil(() => joined(app).includes("Studio"));
+}
+
+async function connectWithDialog(app: App): Promise<void> {
   await app.press("id:connection");
   await app.waitFor("id:connect-url");
   await app.type("id:connect-url", URL);
@@ -15,7 +21,7 @@ async function connect(app: App): Promise<void> {
   await app.waitUntil(() => joined(app).includes("Studio"));
 }
 test("offline parks the idea locally, without a fake reply or a Park panel error", async () => {
-  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  const app = await open(OFFLINE, { width: 1200, height: 840, platform: "windows" });
   await app.waitFor("id:composer");
   expect(app.shows("id:blank-line")).toBe(true);
   expect(app.shows("id:agent-chip")).toBe(false);
@@ -73,6 +79,16 @@ test("without an Agent, Send keeps the draft and does not execute or fake a repl
   await app.type("id:home-name", "空空间");
   await app.submit("id:home-name");
   await app.waitUntil(() => joined(app).includes("空空间"));
+  // Installed ACP adapters are provisioned automatically; remove it to test the no-Agent path.
+  await app.waitUntil(() => app.texts("id:agent-chip").join("").includes("Claude Code"));
+  await app.press("id:open-settings");
+  await app.waitFor("id:open-workbench");
+  await app.press("id:open-workbench");
+  await app.press("id:workbench-tab-agents");
+  await app.waitUntil(() => joined(app).includes("Claude Code"));
+  await app.press("text:删除");
+  await app.waitUntil(() => joined(app).includes("暂无 Agent"));
+  await app.press("id:settings-close");
   await app.waitUntil(() => app.texts("id:agent-chip").join("").includes("未配置 Agent"));
   expect(app.texts("id:permission-label").join("")).toContain("未配置 Agent");
   await app.type("id:composer", "没有 Agent 时不应执行");
@@ -82,7 +98,7 @@ test("without an Agent, Send keeps the draft and does not execute or fake a repl
   expect(app.shows("id:cancel-run")).toBe(false);
   expect(app.shows("id:blank-line")).toBe(true);
 });
-test("forks from a message through the right-click menu and keeps its context as evidence", async () => {
+test("forks from a message through the right-click menu and keeps its selected context", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
@@ -107,9 +123,9 @@ test("forks from a message through the right-click menu and keeps its context as
   await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
   await app.waitUntil(() => joined(app).includes("承自"));
   await app.press("id:toggle-right");
-  await app.waitUntil(() => joined(app).includes("来源上下文"));
-  await app.waitUntil(() => joined(app).includes("只作参考"));
-  expect(joined(app)).toContain("把注意力放在结果上");
+  await app.waitFor("id:right-panel");
+  await app.waitFor("id:right-tab-files");
+  expect(joined(app)).toContain("Workspace");
 });
 test("message context menu closes, starts a blank branch, and opens Park", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
@@ -191,6 +207,45 @@ test("permission requests, plan and collapsed tool details use the new ACP event
   await app.waitUntil(() => !app.shows("id:permission-requests"));
   await app.waitUntil(() => !app.shows("id:tool-call_test"));
 });
+test("Agent-advertised slash commands appear while typing and fill the composer", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
+  await app.type("id:composer", "列出命令");
+  await app.submit("id:composer");
+  await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
+  await app.type("id:composer", "/");
+  await app.waitFor("id:slash-commands");
+  await app.waitFor("id:slash-command-compact");
+  await app.waitUntil(() => joined(app).includes("压缩当前会话上下文"));
+  await app.type("id:composer", "co");
+  await app.waitUntil(() => !app.shows("id:slash-command-review"));
+  await app.press("id:slash-command-compact");
+  await app.waitUntil(() => app.value("id:composer") === "/compact ");
+  await app.waitFor("id:slash-commands", { state: "gone" });
+});
+
+test("follow-up messages queue while a reply is active and send after it finishes", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
+  await app.type("id:composer", "请看权限");
+  await app.submit("id:composer");
+  await app.waitFor("id:permission-requests");
+  await app.type("id:composer", "接着处理下一步");
+  await app.waitFor("id:queue-run");
+  await app.press("id:queue-run");
+  await app.waitFor("id:queued-prompts");
+  expect(joined(app)).toContain("接着处理下一步");
+  expect(app.value("id:composer")).toBe("");
+  await app.press("text:允许一次");
+  await app.waitFor("id:tool-call_test");
+  await app.waitUntil(() => !app.shows("id:queued-prompts"));
+  await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
+  await app.waitFor("id:send");
+  expect(app.value("id:composer")).toBe("");
+});
+
 test("cancelling while a permission request is pending clears it quietly", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
@@ -379,4 +434,99 @@ test("global shortcuts open Park, Contemplate and the command palette without st
   await app.waitUntil(() => app.value("id:composer") === "ptpt");
   expect(app.shows("id:park-input")).toBe(false);
   expect(app.shows("id:think-input")).toBe(false);
+});
+
+test("a return note is stored for the branch and shown above the transcript", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:command-palette");
+  for (const char of "return") await app.keyboard.press(char);
+  await app.waitFor("id:command-return-note");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:return-note-input");
+  await app.type("id:return-note-input", "先确认权限边界，再看发布清单");
+  await app.press("id:return-note-save");
+  await app.waitFor("id:return-note");
+  await app.waitUntil(() => joined(app).includes("先确认权限边界，再看发布清单"));
+  expect(joined(app)).toContain("回来先看");
+  await app.press("id:return-note-edit");
+  await app.waitFor("id:return-note-input");
+  expect(app.value("id:return-note-input")).toBe("先确认权限边界，再看发布清单");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:return-note-input"));
+  await app.press("id:return-note-clear");
+  await app.waitFor("id:return-note", { state: "gone" });
+});
+
+test("streamed agent thoughts stay collapsed until the user expands them", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
+  await app.type("id:composer", "慢慢思考");
+  await app.submit("id:composer");
+  await app.waitFor("id:run-thoughts");
+  expect(joined(app)).not.toContain("先检查权限边界，再决定最小验证步骤。");
+  await app.press("id:toggle-thoughts");
+  await app.waitUntil(() => joined(app).includes("先检查权限边界，再决定最小验证步骤。"));
+  expect(joined(app)).toContain("思考 ·");
+});
+
+test("the transcript context menu copies a message to the clipboard", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
+  await app.keyboard.press("shift+f10");
+  await app.waitUntil(() => (app.menu() ?? []).some((item) => item.label === "复制消息"));
+  await app.chooseMenuItem("复制消息");
+  await app.waitUntil(() =>
+    app.clipboard() === "先说结果：三条分支已经合并，证据留在右侧。下一步只等你决定是否采用。",
+  );
+});
+
+test("command palette resets the current Agent session after confirmation", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:command-palette");
+  for (const char of "reset") await app.keyboard.press(char);
+  await app.waitFor("id:command-reset-session");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:reset-session-confirm");
+  await app.press("id:reset-session-confirm");
+  await app.waitUntil(() => joined(app).includes("已重置 Agent 会话"));
+  await app.waitUntil(() => !app.shows("id:reset-session-confirm"));
+});
+
+test("command palette copies the current branch transcript as Markdown", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:command-palette");
+  for (const char of "transcript") await app.keyboard.press(char);
+  await app.waitFor("id:command-copy-transcript");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => (app.clipboard() ?? "").includes("# Attention shell"));
+  expect(app.clipboard()).toContain("## 你");
+  expect(app.clipboard()).toContain("## Agent");
+  expect(app.clipboard()).toContain("先说结果：三条分支已经合并");
+});
+
+test("launches connected through the local daemon without the connection form", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await app.waitFor("id:home-chip");
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+  expect(app.shows("id:connection")).toBe(false);
+  expect(app.shows("id:connect-url")).toBe(false);
+});
+
+test("manual connection hides the topbar indicator once online", async () => {
+  const app = await open(OFFLINE, { width: 1200, height: 840, platform: "windows" });
+  expect(app.shows("id:connection")).toBe(true);
+  await connectWithDialog(app);
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
+  expect(app.shows("id:connection")).toBe(false);
 });

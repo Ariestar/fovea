@@ -2528,3 +2528,50 @@ fn completion_rechecks_dependencies_after_claim() {
     );
     assert_eq!(done["instruction"]["status"], "completed");
 }
+
+#[test]
+fn attention_prioritizes_a_human_decision_that_blocks_more_downstream_work() {
+    let db = TempDb::new("blocked-order");
+    let mut s = db.open();
+    let no_dependents = ok(
+        &mut s,
+        "h",
+        "instructions.create",
+        json!({
+            "title": "Independent approval",
+            "requiredCapability": "publish",
+            "acceptanceCriteria": [{"id": "ok", "description": "ok"}]
+        }),
+    )["instruction"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let blocking = ok(
+        &mut s,
+        "h",
+        "instructions.create",
+        json!({
+            "title": "Blocking approval",
+            "requiredCapability": "publish",
+            "acceptanceCriteria": [{"id": "ok", "description": "ok"}]
+        }),
+    )["instruction"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _downstream = ok(
+        &mut s,
+        "h",
+        "instructions.create",
+        json!({
+            "title": "Downstream work",
+            "dependencies": [{"kind": "instruction", "instructionId": blocking}],
+            "acceptanceCriteria": [{"id": "ok", "description": "ok"}]
+        }),
+    );
+    let attention = ok(&mut s, "h", "attention.list", json!({}));
+    let human = attention["needsHuman"].as_array().unwrap();
+    assert_eq!(human.len(), 2);
+    assert_eq!(human[0]["id"], blocking.as_str());
+    assert_eq!(human[1]["id"], no_dependents.as_str());
+}

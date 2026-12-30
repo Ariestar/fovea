@@ -12,10 +12,10 @@ use crate::bundle::{BundlePayload, decode_bundle, encode_bundle, validate_payloa
 use crate::error::StoreError;
 use crate::execution::{read_all_agents, read_all_projects, read_all_runs, read_all_scopes};
 use crate::model::{
-    Home, Line, MergeRecord, Message, MessageRole, new_home_id, new_line_id, new_merge_id,
-    new_message_id, now_rfc3339, validate_home_id, validate_home_name, validate_line_title,
-    validate_merge_summary, validate_message_content, validate_selected_context,
-    validate_timestamp, validate_unique_message_ids,
+    Home, Line, MergeRecord, Message, MessageRole, MessageSearchHit, new_home_id, new_line_id,
+    new_merge_id, new_message_id, now_rfc3339, validate_home_id, validate_home_name,
+    validate_line_title, validate_merge_summary, validate_message_content,
+    validate_selected_context, validate_timestamp, validate_unique_message_ids,
 };
 
 const CATALOG_FILE: &str = "catalog.json";
@@ -299,6 +299,77 @@ impl Store {
             ],
         )?;
         Ok(line)
+    }
+
+    /// Finds messages in `home_id` whose content contains `query` (ASCII
+    /// case-insensitive, or exact for scripts without case).
+    pub fn search_messages(
+        &self,
+        home_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MessageSearchHit>, StoreError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.open_home_conn(home_id)?;
+        let limit = limit.clamp(1, 50) as i64;
+        let mut stmt = conn.prepare(
+            "SELECT m.id, m.line_id, l.title, m.role, m.content, m.created_at \
+             FROM messages m JOIN lines l ON l.id = m.line_id \
+             WHERE instr(lower(m.content), lower(?1)) > 0 \
+             ORDER BY m.created_at DESC, m.seq DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![query, limit], |row| {
+            let role: String = row.get(3)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                role,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        let mut hits = Vec::new();
+        for row in rows {
+            let (message_id, conversation_id, line_title, role, content, created_at) = row?;
+            let role = if role == "user" {
+                MessageRole::User
+            } else {
+                MessageRole::Assistant
+            };
+            hits.push(MessageSearchHit {
+                conversation_id,
+                message_id,
+                line_title,
+                role,
+                content,
+                created_at,
+            });
+        }
+        Ok(hits)
+    }
+
+    /// Renames one existing line inside `home_id`, validating the title and
+    /// returning the updated line.
+    pub fn rename_line(
+        &self,
+        home_id: &str,
+        line_id: &str,
+        title: &str,
+    ) -> Result<Line, StoreError> {
+        validate_line_title(title).map_err(StoreError::InvalidInput)?;
+        let conn = self.open_home_conn(home_id)?;
+        let changed = conn.execute(
+            "UPDATE lines SET title = ?1 WHERE id = ?2",
+            params![title, line_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::LineNotFound(line_id.to_string()));
+        }
+        self.get_line(home_id, line_id)
     }
 
     /// Transactionally forks `parent_line_id` into a new line that can receive its own messages.
@@ -1430,6 +1501,69 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn search_messages_matches_home_content_case_insensitively() {
+        let base = TempDir::new("search-messages");
+        let store = Store::open(base.path()).unwrap();
+        let home = store.default_home().unwrap();
+        let first = store.create_line(&home.id, "First line").unwrap();
+        let second = store.create_line(&home.id, "Second line").unwrap();
+        store
+            .add_message(
+                &home.id,
+                &first.id,
+                MessageRole::User,
+                "Check the Release checklist",
+            )
+            .unwrap();
+        store
+            .add_message(&home.id, &second.id, MessageRole::Assistant, "unrelated")
+            .unwrap();
+        let hits = store.search_messages(&home.id, "release", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].conversation_id, first.id);
+        assert_eq!(hits[0].line_title, "First line");
+        assert_eq!(hits[0].role, MessageRole::User);
+        assert!(
+            store
+                .search_messages(&home.id, "   ", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .search_messages(&home.id, "missing", 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn rename_line_updates_title_and_rejects_invalid_input() {
+        let base = TempDir::new("rename-line");
+        let store = Store::open(base.path()).unwrap();
+        let home = store.default_home().unwrap();
+        let line = store.create_line(&home.id, "Old title").unwrap();
+        let renamed = store.rename_line(&home.id, &line.id, "New title").unwrap();
+        assert_eq!(renamed.title, "New title");
+        assert_eq!(
+            store.get_line(&home.id, &line.id).unwrap().title,
+            "New title"
+        );
+        assert!(store.rename_line(&home.id, &line.id, "   ").is_err());
+        let long = "x".repeat(501);
+        assert!(store.rename_line(&home.id, &line.id, &long).is_err());
+        assert!(
+            store
+                .rename_line(&home.id, "missing-line", "Title")
+                .is_err()
+        );
+        assert_eq!(
+            store.get_line(&home.id, &line.id).unwrap().title,
+            "New title"
+        );
     }
 
     #[test]

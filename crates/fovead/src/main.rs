@@ -12,8 +12,9 @@ mod target;
 mod terminal;
 mod workspace;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
@@ -27,13 +28,20 @@ use fovead::{
 use sessions::Sessions;
 use tokio::{net::TcpListener, sync::mpsc};
 
-const USAGE: &str = "usage: fovead <config.json> [export <home-id> <file> | import <file>]";
+const USAGE: &str =
+    "usage: fovead <config.json> [export <home-id> <file> | import <file>]\n       fovead --local";
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let path = args.next().context(USAGE)?;
-    let config: Config = serde_json::from_slice(&fs::read(path)?)?;
+    let first = args.next();
+    let local_mode = first.as_deref() == Some(OsStr::new("--local"));
+    let config: Config = if local_mode {
+        Config::local()?
+    } else {
+        let path = first.as_ref().context(USAGE)?;
+        serde_json::from_slice(&fs::read(path)?)?
+    };
     config.validate_data_dir()?;
     fs::create_dir_all(&config.data_dir)?;
     let lock = fs::File::options()
@@ -43,7 +51,7 @@ async fn main() -> Result<()> {
         .open(config.data_dir.join("fovead.lock"))?;
     lock.try_lock()
         .context("data directory is already in use")?;
-    if let Some(command) = args.next() {
+    if !local_mode && let Some(command) = args.next() {
         run_command(&config, command, args)?;
         return Ok(());
     }
@@ -74,8 +82,21 @@ async fn main() -> Result<()> {
         TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, config.port.unwrap_or(47831))).await?;
     let address = listener.local_addr()?;
     let (tx, mut rx) = mpsc::channel::<Incoming>(128);
-    let app = router(config.token, tx);
+    let app = router(config.token.clone(), tx);
     eprintln!("Fovea listening on ws://{address}/ws");
+    if local_mode {
+        // App-owned daemon handshake: stdout is a private pipe consumed by the
+        // desktop app; the token is never written to disk or logs.
+        println!(
+            "{}",
+            serde_json::json!({
+                "type": "local",
+                "url": format!("ws://{address}/ws"),
+                "token": config.token,
+            })
+        );
+        let _ = std::io::stdout().flush();
+    }
     let work = async {
         while let Some(Incoming { request, reply }) = rx.recv().await {
             // A slow or wedged session must not block unrelated requests (for

@@ -30,6 +30,13 @@ where
     .transpose()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PromptConfig {
+    pub id: String,
+    pub value: String,
+}
+
 fn deserialize_option_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,
@@ -55,6 +62,10 @@ pub enum Request {
         permission_mode: Option<PermissionMode>,
         #[serde(default)]
         model: Option<String>,
+        #[serde(default)]
+        config: Vec<PromptConfig>,
+        #[serde(default)]
+        mode: Option<String>,
     },
     Cancel {
         id: String,
@@ -176,6 +187,25 @@ mod tests {
             }
         ));
         frame["permissionMode"] = json!("fullAccess");
+        assert!(serde_json::from_value::<Request>(frame.clone()).is_err());
+
+        frame["permissionMode"] = json!("ask");
+        frame["model"] = json!("model-2");
+        frame["config"] = json!([{"id":"thought_level","value":"high"}]);
+        match serde_json::from_value::<Request>(frame.clone()).unwrap() {
+            Request::Prompt { model, config, .. } => {
+                assert_eq!(model.as_deref(), Some("model-2"));
+                assert_eq!(
+                    config,
+                    vec![PromptConfig {
+                        id: "thought_level".to_owned(),
+                        value: "high".to_owned()
+                    }]
+                );
+            }
+            _ => panic!("expected prompt"),
+        }
+        frame["config"] = json!([{"id":"thought_level","value":"high","extra":true}]);
         assert!(serde_json::from_value::<Request>(frame).is_err());
     }
 

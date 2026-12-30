@@ -18,6 +18,10 @@ export interface PromptRequest {
   permissionMode?: PermissionMode;
   /** Per-conversation model override recorded with the run. */
   model?: string;
+  /** Non-model session config values applied before the prompt. */
+  config?: { id: string; value: string }[];
+  /** ACP session mode applied through `session/set_mode` before the prompt. */
+  mode?: string;
 }
 export interface CancelRequest {
   type: "cancel";
@@ -49,6 +53,47 @@ export type OutboundRequest =
   | RpcRequest;
 /** Requests the client can put on a transport, including explicit resume. */
 export type TransportRequest = OutboundRequest | ResumeRequest;
+export interface AgentCommandInfo {
+  name: string;
+  description: string;
+}
+export interface CommandsEvent {
+  type: "commands";
+  id: string;
+  seq?: number;
+  commands: AgentCommandInfo[];
+}
+export interface ModelChoice {
+  value: string;
+  name: string;
+}
+export interface AgentConfigOptionInfo {
+  id: string;
+  name: string;
+  current: string | null;
+  values: ModelChoice[];
+}
+export interface AgentModeInfo {
+  id: string;
+  name: string;
+  description: string;
+}
+export interface ConfigEvent {
+  type: "config";
+  id: string;
+  seq?: number;
+  current: string | null;
+  models: ModelChoice[];
+  configs: AgentConfigOptionInfo[];
+  mode: string | null;
+  modes: AgentModeInfo[];
+}
+export interface ThoughtEvent {
+  type: "thought";
+  id: string;
+  text: string;
+  seq?: number;
+}
 export interface DeltaEvent {
   type: "delta";
   id: string;
@@ -132,6 +177,9 @@ export interface TerminalExitEvent {
   error?: string;
 }
 export type AgentEvent =
+  | CommandsEvent
+  | ConfigEvent
+  | ThoughtEvent
   | DeltaEvent
   | DoneEvent
   | ErrorEvent
@@ -142,6 +190,9 @@ export type AgentEvent =
   | TerminalEvent
   | TerminalExitEvent;
 export type RunEvent =
+  | CommandsEvent
+  | ConfigEvent
+  | ThoughtEvent
   | DeltaEvent
   | DoneEvent
   | ErrorEvent

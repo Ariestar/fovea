@@ -25,6 +25,13 @@ export const motionTokens = {
   },
 };
 
+// Native matching only pairs endpoints that change in the same commit. With no
+// visible source (e.g. a recycled list row), navigation lands directly at rest.
+export const branchTransition = {
+  enter: { type: "bezier", duration: motionTokens.duration.emphasized, bezier: motionTokens.easing.enter },
+  back: { type: "bezier", duration: motionTokens.duration.normal, bezier: motionTokens.easing.exit },
+} as const;
+
 export type MotionSpeed = keyof typeof motionTokens.duration;
 export type MotionEase = keyof typeof motionTokens.easing;
 export type MotionSpringToken = keyof typeof motionTokens.spring;
@@ -65,26 +72,25 @@ export function animateLayout(speed: MotionSpeed = "fast"): void {
   );
 }
 
+/** One travel distance for every direction, on both axes. */
+export const motionTravel = 10;
+
+const directionalChannels = {
+  rise: { channel: "translateY", from: motionTravel },
+  drop: { channel: "translateY", from: -motionTravel },
+  fromLeft: { channel: "translateX", from: -motionTravel },
+  fromRight: { channel: "translateX", from: motionTravel },
+} as const;
+
 function startChannels(intent: MotionIntent): {
   opacity?: number;
   translateX?: number;
   translateY?: number;
   scale?: number;
 } {
-  switch (intent) {
-    case "rise":
-      return { opacity: 0, translateY: 4 };
-    case "drop":
-      return { opacity: 0, translateY: -4 };
-    case "fromLeft":
-      return { opacity: 0, translateX: -10 };
-    case "fromRight":
-      return { opacity: 0, translateX: 10 };
-    case "pop":
-      return { opacity: 0, scale: 0.96 };
-    default:
-      return { opacity: 0 };
-  }
+  if (intent === "fade") return { opacity: 0 };
+  if (intent === "pop") return { opacity: 0, scale: 0.96 };
+  return { opacity: 0, [directionalChannels[intent].channel]: directionalChannels[intent].from };
 }
 
 export function motionSpec(
@@ -93,48 +99,36 @@ export function motionSpec(
   entering = true,
 ): MotionSpec {
   const duration = motionTokens.duration[speed];
+  if (intent === "fade") {
+    return {
+      duration,
+      easing: entering ? motionTokens.easing.enter : motionTokens.easing.exit,
+      keyframes: { opacity: entering ? [0, 1] : [1, 0] },
+    };
+  }
+  if (intent === "pop") {
+    return {
+      duration,
+      easing: entering ? motionTokens.easing.enter : motionTokens.easing.exit,
+      keyframes: entering
+        ? { opacity: [0, 1], scale: [0.96, 1] }
+        : { opacity: [1, 0], scale: [1, 0.98] },
+    };
+  }
+  const { channel, from } = directionalChannels[intent];
   if (entering) {
-    const easing = motionTokens.easing.enter;
-    switch (intent) {
-      case "rise":
-        return { duration, easing, keyframes: { opacity: [0, 1], translateY: [4, 0] } };
-      case "drop":
-        return { duration, easing, keyframes: { opacity: [0, 1], translateY: [-4, 0] } };
-      case "fromLeft":
-        return { duration, easing, keyframes: { opacity: [0, 1], translateX: [-10, 0] } };
-      case "fromRight":
-        return { duration, easing, keyframes: { opacity: [0, 1], translateX: [10, 0] } };
-      case "pop":
-        return { duration, easing, keyframes: { opacity: [0, 1], scale: [0.96, 1] } };
-      default:
-        return { duration, easing, keyframes: { opacity: [0, 1] } };
-    }
+    return {
+      duration,
+      easing: motionTokens.easing.enter,
+      keyframes: { opacity: [0, 1], [channel]: [from, 0] },
+    };
   }
-  const easing = motionTokens.easing.exit;
-  switch (intent) {
-    case "rise":
-      return { duration, easing, keyframes: { opacity: [1, 0], translateY: [0, -2] } };
-    case "drop":
-      return { duration, easing, keyframes: { opacity: [1, 0], translateY: [0, 2] } };
-    case "fromLeft":
-      return {
-        duration,
-        easing,
-        spring: motionTokens.spring.exit,
-        keyframes: { opacity: [1, 0], translateX: [0, -8] },
-      };
-    case "fromRight":
-      return {
-        duration,
-        easing,
-        spring: motionTokens.spring.exit,
-        keyframes: { opacity: [1, 0], translateX: [0, 8] },
-      };
-    case "pop":
-      return { duration, easing, keyframes: { opacity: [1, 0], scale: [1, 0.98] } };
-    default:
-      return { duration, easing, keyframes: { opacity: [1, 0] } };
-  }
+  return {
+    duration,
+    easing: motionTokens.easing.exit,
+    spring: motionTokens.spring.exit,
+    keyframes: { opacity: [1, 0], [channel]: [0, from] },
+  };
 }
 
 /** A one-shot entrance for content mounted when it becomes relevant. */
@@ -146,6 +140,10 @@ export function enterMotion(intent: MotionIntent = "rise", speed: MotionSpeed = 
 }
 
 export interface PresenceOptions {
+  /** A responsive layout change mounts or unmounts immediately, even mid-exit. */
+  enabled?: Accessor<boolean>;
+  /** Animate the local sibling reflow only when a user action changes layout. */
+  onReflow?: () => void;
   enter?: MotionIntent;
   exit?: MotionIntent;
   enterSpeed?: MotionSpeed;
@@ -172,23 +170,31 @@ export function createPresence(open: () => boolean, options: PresenceOptions = {
   const motion = createMotion({ initial: startChannels(enterIntent) });
   const mounted = signal(false);
   let shown = false;
+  let enabled = options.enabled?.() ?? true;
   let sequence = 0;
 
   effect(() => {
-    const want = open();
-    if (want === shown) return;
+    const active = options.enabled?.() ?? true;
+    const layoutChanged = active !== enabled;
+    const want = active && open();
+    if (want === shown && !layoutChanged) return;
+    enabled = active;
     shown = want;
     const current = ++sequence;
-    if (want) {
-      mounted.set(true);
-      if (reduceMotion()) motion.reset();
-      else void motion.play(enter);
-    } else if (reduceMotion()) {
-      mounted.set(false);
+    if (layoutChanged || reduceMotion()) {
       motion.reset();
+      mounted.set(want);
+    } else if (want) {
+      // A spring resumes the native channels at their current position and velocity.
+      const reversing = mounted();
+      if (!reversing) options.onReflow?.();
+      mounted.set(true);
+      void motion.play(enter, reversing ? { spring: motionTokens.spring.exit } : undefined);
     } else {
       void motion.play(exit).then(({ finished }) => {
-        if (finished && sequence === current && !open()) mounted.set(false);
+        if (!finished || sequence !== current || open()) return;
+        if (!reduceMotion()) options.onReflow?.();
+        mounted.set(false);
       });
     }
   });

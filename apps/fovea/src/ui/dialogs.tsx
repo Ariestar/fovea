@@ -1,45 +1,18 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
-import { Checkbox, Dialog, Input, Tab, Tabs } from "nsh/base";
+import { t } from "nsh/i18n";
+import { Checkbox, Input, Tab, Tabs } from "nsh/base";
+import { PageDialog } from "./PageDialog";
 import { Badge, Dot, Glyph, Press } from "./atoms";
 import { enterMotion, transitionStyle } from "./motion";
 import {
   dialogActionClass,
-  dialogClass,
   fieldClass,
   Labeled,
 } from "./dialogParts";
 import { restoreParkedThought } from "./stash";
 import type { StashItem } from "../model";
 import type { FoveaStore } from "../store";
-
-function DialogHeader(props: {
-  leading: JSX.Element;
-  title: string;
-  subtitle?: string;
-  trailing?: JSX.Element;
-  onClose: () => void;
-}) {
-  return (
-    <View class="flex-row items-center gap-[7px]">
-      {props.leading}
-      <Text class="text-(--size-title) font-semibold text-ink" style={{ numberOfLines: 1 }}>
-        {props.title}
-      </Text>
-      {props.subtitle ? (
-        <Text class="text-(--size-caption) font-mono text-subtle flex-1" style={{ numberOfLines: 1 }}>
-          {props.subtitle}
-        </Text>
-      ) : (
-        <View class="flex-1" />
-      )}
-      {props.trailing}
-      <Press onPress={props.onClose} label="关闭" class="w-[24px] h-[24px]">
-        <Glyph mark="×" />
-      </Press>
-    </View>
-  );
-}
 
 export function ConnectDialog(props: {
   store: FoveaStore;
@@ -65,46 +38,34 @@ export function ConnectDialog(props: {
   };
 
   return (
-    <Dialog
-      animation="fade"
-      style={transitionStyle("background-color, border-color", "normal")}
+    <PageDialog
       open={props.open}
       onOpenChange={(event) => close(event.open)}
-      accessibilityLabel="连接工作环境"
-      accessibilityDescription="令牌只保存在本次会话内存，不写入磁盘。"
-      class={`${dialogClass} max-w-[460px]`}
-      backdropClass="bg-scrim/30"
+      title={t("dialog.connect.title")}
+      leading={<Dot tone={store.connection() === "online" ? "ok" : "idle"} />}
+      class="max-w-[620px]"
     >
-      <DialogHeader
-        leading={<Dot tone={store.connection() === "online" ? "ok" : "idle"} />}
-        title="连接工作环境"
-        onClose={() => close(false)}
-      />
-
-      <Text class="text-(--size-caption) text-muted-foreground leading-[1.6]">
-        令牌只保存在本次会话内存，不写入磁盘。
-      </Text>
-
-      <Labeled label="地址">
+      <Labeled label={t("dialog.connect.address")}>
         <Input
           testID="connect-url"
-          accessibilityLabel="工作环境地址"
+          accessibilityLabel={t("dialog.connect.address")}
           value={url()}
           onChange={(event) => url.set(event.value)}
           placeholder="ws://127.0.0.1:47831/ws"
+          autoFocus
           autoCapitalize="none"
           autoCorrect={false}
           class={fieldClass}
         />
       </Labeled>
 
-      <Labeled label="访问令牌">
+      <Labeled label={t("dialog.connect.token")}>
         <Input
           testID="connect-token"
-          accessibilityLabel="访问令牌"
+          accessibilityLabel={t("dialog.connect.token")}
           value={token()}
           onChange={(event) => token.set(event.value)}
-          placeholder="仅本次会话"
+          placeholder={t("dialog.connect.tokenPlaceholder")}
           masked
           autoCapitalize="none"
           autoCorrect={false}
@@ -116,11 +77,18 @@ export function ConnectDialog(props: {
       </Labeled>
 
       <If when={store.connectionError()}>
-        <Text class="text-(--size-label) text-danger leading-[1.6]">{store.connectionError() ?? ""}</Text>
+        <Text accessibilityLiveRegion="assertive" class="text-(--size-label) text-danger leading-[1.6]">
+          {store.connectionError() ?? ""}
+        </Text>
+      </If>
+      <If when={store.localDaemon().state === "failed" && store.localDaemon().detail}>
+        <Text accessibilityLiveRegion="assertive" class="text-(--size-caption) text-danger leading-[1.55]">
+          {t("dialog.connect.localFailed", { detail: store.localDaemon().detail ?? "" })}
+        </Text>
       </If>
 
       <If when={store.connection() === "online"}>
-        <Text class="text-(--size-caption) text-muted-foreground">已连接到 {store.endpoint()}</Text>
+        <Text class="text-(--size-caption) text-muted-foreground">{t("dialog.connect.connected", { endpoint: store.endpoint() })}</Text>
       </If>
 
       <View class="flex-row items-center gap-[6px] pt-[2px]">
@@ -130,15 +98,15 @@ export function ConnectDialog(props: {
               store.disconnect();
               props.onOpenChange(false);
             }}
-            label="断开连接"
+            label={t("dialog.connect.disconnect")}
             class={`${dialogActionClass} border border-rule-soft`}
           >
-            <Text class="text-(--size-label) text-muted-foreground">断开</Text>
+            <Text class="text-(--size-label) text-muted-foreground">{t("dialog.connect.disconnect")}</Text>
           </Press>
         </If>
         <View class="flex-1" />
-        <Press onPress={() => close(false)} label="取消" class={dialogActionClass}>
-          <Text class="text-(--size-label) text-muted-foreground">取消</Text>
+        <Press onPress={() => close(false)} label={t("common.cancel")} class={dialogActionClass}>
+          <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
         </Press>
         <Press
           onPress={() => {
@@ -146,15 +114,15 @@ export function ConnectDialog(props: {
           }}
           disabled={busy()}
           testID="connect-submit"
-          label="连接"
+          label={t("dialog.connect.connect")}
           class="h-[30px] px-[14px] bg-ink"
         >
           <Text class="text-(--size-label) text-background font-medium">
-            {busy() ? "连接中…" : "连接"}
+            {busy() ? t("dialog.connect.connecting") : t("dialog.connect.connect")}
           </Text>
         </Press>
       </View>
-    </Dialog>
+    </PageDialog>
   );
 }
 
@@ -178,29 +146,16 @@ export function HomeDialog(props: {
   };
 
   return (
-    <Dialog
-      animation="fade"
-      style={transitionStyle("background-color, border-color", "normal")}
+    <PageDialog
       open={props.open}
       onOpenChange={(event) => {
         if (!event.open) creating.set(false);
         props.onOpenChange(event.open);
       }}
-      accessibilityLabel="Home"
-      accessibilityDescription="Home 相互隔离，切换不会删除内容。"
-      class={`${dialogClass} max-w-[440px]`}
-      backdropClass="bg-scrim/30"
+      title="Home"
+      leading={<Glyph mark="⌂" />}
+      class="max-w-[620px]"
     >
-      <DialogHeader
-        leading={<Glyph mark="⌂" />}
-        title="Home"
-        onClose={() => props.onOpenChange(false)}
-      />
-
-      <Text class="text-(--size-caption) text-muted-foreground">
-        Home 相互隔离，切换不会删除内容。
-      </Text>
-
       <Each of={store.homes()} key={(home) => home.id}>
         {(home) => (
           <Press
@@ -216,15 +171,11 @@ export function HomeDialog(props: {
               {home().name}
             </Text>
             <If when={home().isDefault}>
-              <Badge text="默认" />
+              <Badge text={t("dialog.home.default")} />
             </If>
           </Press>
         )}
       </Each>
-
-      <If when={store.homes().length === 0}>
-        <Text class="text-(--size-caption) text-subtle">连接工作环境后显示 Home。</Text>
-      </If>
 
       <View class="h-px bg-rule-soft" />
 
@@ -235,20 +186,20 @@ export function HomeDialog(props: {
             testID="home-create-toggle"
             onPress={() => creating.set(true)}
             disabled={!online()}
-            label="新建 Home"
+            label={t("dialog.home.new")}
             class="h-[30px] px-[8px] justify-start border border-rule-soft"
           >
-            <Text class="text-(--size-label) text-muted-foreground">＋ 新建 Home</Text>
+            <Text class="text-(--size-label) text-muted-foreground">{`＋ ${t("dialog.home.new")}`}</Text>
           </Press>
         }
       >
         <View class="flex-row items-center gap-[6px]">
           <Input
             testID="home-name"
-            accessibilityLabel="Home 名称"
+            accessibilityLabel={t("a11y.homeName")}
             value={name()}
             onChange={(event) => name.set(event.value)}
-            placeholder="Home 名称"
+            placeholder={t("dialog.home.name")}
             autoFocus
             onSubmit={() => {
               void create();
@@ -260,17 +211,17 @@ export function HomeDialog(props: {
             onPress={() => {
               void create();
             }}
-            label="创建 Home"
+            label={t("dialog.home.new")}
             class="h-[34px] px-[11px] bg-ink"
           >
-            <Text class="text-(--size-label) text-background">创建</Text>
+            <Text class="text-(--size-label) text-background">{t("common.create")}</Text>
           </Press>
-          <Press onPress={() => creating.set(false)} label="取消" class="h-[34px] px-[6px]">
+          <Press onPress={() => creating.set(false)} label={t("common.cancel")} class="h-[34px] px-[6px]">
             <Glyph mark="×" />
           </Press>
         </View>
       </If>
-    </Dialog>
+    </PageDialog>
   );
 }
 
@@ -291,7 +242,7 @@ export function BranchDialog(props: {
     const message = store.currentMessages().find((item) => item.id === seedId);
     return message ? short(message.text) : "";
   };
-  const title = signal(seedId ? seeded() || "新分支" : "未命名分支");
+  const title = signal(seedId ? seeded() || t("dialog.branch.newDefault") : t("dialog.branch.untitled"));
   const mode = signal<"blank" | "fork">(seedId ? "fork" : "blank");
   const chosen = signal<string[]>(seedId ? [seedId] : []);
   const online = () => store.connection() === "online";
@@ -312,28 +263,20 @@ export function BranchDialog(props: {
   };
 
   return (
-    <Dialog
-      animation="fade"
-      style={transitionStyle("background-color, border-color", "normal")}
+    <PageDialog
       open={props.open}
       onOpenChange={(event) => props.onOpenChange(event.open)}
-      accessibilityLabel="新建分支"
-      class={`${dialogClass} max-w-[520px] max-h-[78%]`}
-      backdropClass="bg-scrim/30"
+      title={t("dialog.branch.title")}
+      leading={<Glyph mark="⑂" />}
+      class="max-w-[640px]"
     >
-      <DialogHeader
-        leading={<Glyph mark="⑂" />}
-        title="新建分支"
-        onClose={() => props.onOpenChange(false)}
-      />
-
-      <Labeled label="名字">
+      <Labeled label={t("dialog.branch.name")}>
         <Input
           testID="branch-title"
-          accessibilityLabel="分支名字"
+          accessibilityLabel={t("a11y.branchName")}
           value={title()}
           onChange={(event) => title.set(event.value)}
-          placeholder="给这条思路一个名字"
+          placeholder={t("dialog.branch.namePlaceholder")}
           autoFocus
           onSubmit={() => {
             void create();
@@ -342,14 +285,14 @@ export function BranchDialog(props: {
         />
       </Labeled>
 
-      <Tabs class="flex-row gap-[6px]" accessibilityLabel="分支方式">
+      <Tabs class="flex-row gap-[6px]" accessibilityLabel={t("a11y.branchMode")}>
         <Tab
           selected={mode() === "blank"}
           onPress={() => mode.set("blank")}
           testID="branch-mode-blank"
           class="h-[30px] px-[10px] flex-1 items-center justify-center rounded-(--radius-control) border border-rule-soft selected:border-ink selected:bg-surface disabled:opacity-40"
         >
-          <Text class="text-(--size-label) text-ink">空白分支</Text>
+          <Text class="text-(--size-label) text-ink">{t("dialog.branch.blank")}</Text>
         </Tab>
         <Tab
           selected={mode() === "fork"}
@@ -358,66 +301,47 @@ export function BranchDialog(props: {
           testID="branch-mode-fork"
           class="h-[30px] px-[10px] flex-1 items-center justify-center rounded-(--radius-control) border border-rule-soft selected:border-ink selected:bg-surface disabled:opacity-40"
         >
-          <Text class="text-(--size-label) text-ink">从当前分叉</Text>
+          <Text class="text-(--size-label) text-ink">{t("dialog.branch.fork")}</Text>
         </Tab>
       </Tabs>
 
-      <If
-        when={mode() === "blank"}
-        else={
-          <View class="flex-col gap-[6px]">
-            <Text class="text-(--size-caption) text-muted-foreground">
-              勾选要带走的原文，作为来源上下文。
-            </Text>
-            <Scroll class="max-h-[220px]" contentClass="gap-[3px]">
-              <View class="flex-col gap-[3px]">
-                <Each of={store.currentMessages()} key={(message) => message.id}>
-                  {(message) => (
-                    <Checkbox
-                      checked={chosen().includes(message().id)}
-                      onChange={() => toggle(message().id)}
-                      class="min-h-[30px] px-[8px] flex-row items-center gap-[6px]"
-                      indicatorClass="w-[14px] h-[14px] rounded-full border border-rule-soft items-center justify-center checked:border-ink checked:bg-ink"
-                      indicator={
-                        <Text class="text-(--size-caption) text-background">
-                          {chosen().includes(message().id) ? "✓" : ""}
-                        </Text>
-                      }
-                    >
-                      <Text
-                        class="text-(--size-label) text-muted-foreground flex-1"
-                        style={{ numberOfLines: 2 }}
-                      >
-                        {message().role === "user" ? "你：" : "Agent："}
-                        {message().text}
-                      </Text>
-                    </Checkbox>
-                  )}
-                </Each>
-                <If when={store.currentMessages().length === 0}>
-                  <Text class="text-(--size-caption) text-subtle py-[6px]">还没有消息。</Text>
-                </If>
-              </View>
-            </Scroll>
-            <If when={chosen().length > 0}>
-              <Text class="text-(--size-caption) font-mono text-subtle">已选 {chosen().length} 条</Text>
-            </If>
+      <If when={mode() === "fork"}>
+        <View class="flex-col gap-[6px]">
+          <View class="flex-col gap-[3px]">
+            <Each of={store.currentMessages()} key={(message) => message.id}>
+              {(message) => (
+                <Checkbox
+                  checked={chosen().includes(message().id)}
+                  onChange={() => toggle(message().id)}
+                  class="min-h-[30px] px-[8px] flex-row items-center gap-[6px]"
+                  indicatorClass="w-[14px] h-[14px] rounded-full border border-rule-soft items-center justify-center checked:border-ink checked:bg-ink"
+                  indicator={
+                    <Text class="text-(--size-caption) text-background">
+                      {chosen().includes(message().id) ? "✓" : ""}
+                    </Text>
+                  }
+                >
+                  <Text
+                    class="text-(--size-label) text-muted-foreground flex-1"
+                    style={{ numberOfLines: 2 }}
+                  >
+                    {message().role === "user" ? `${t("common.you")}：` : `${t("common.agent")}：`}
+                    {message().text}
+                  </Text>
+                </Checkbox>
+              )}
+            </Each>
           </View>
-        }
-      >
-        <Text class="text-(--size-caption) text-muted-foreground">
-          不绑定仓库，也不复制历史。
-        </Text>
-      </If>
-
-      <If when={!online()}>
-        <Text class="text-(--size-caption) text-warn">连接工作环境后即可创建分支。</Text>
+          <If when={chosen().length > 0}>
+            <Text class="text-(--size-caption) font-mono text-subtle">{t("dialog.branch.selected", { count: chosen().length })}</Text>
+          </If>
+        </View>
       </If>
 
       <View class="flex-row items-center gap-[6px] pt-[2px]">
         <View class="flex-1" />
-        <Press onPress={() => props.onOpenChange(false)} label="取消" class={dialogActionClass}>
-          <Text class="text-(--size-label) text-muted-foreground">取消</Text>
+        <Press onPress={() => props.onOpenChange(false)} label={t("common.cancel")} class={dialogActionClass}>
+          <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
         </Press>
         <Press
           onPress={() => {
@@ -425,13 +349,13 @@ export function BranchDialog(props: {
           }}
           disabled={!online() || !title().trim() || (mode() === "fork" && !current())}
           testID="branch-create"
-          label="创建分支"
+          label={t("common.create")}
           class="h-[30px] px-[13px] bg-ink"
         >
-          <Text class="text-(--size-label) text-background font-medium">创建</Text>
+          <Text class="text-(--size-label) text-background font-medium">{t("common.create")}</Text>
         </Press>
       </View>
-    </Dialog>
+    </PageDialog>
   );
 }
 
@@ -457,49 +381,39 @@ export function ThinkDialog(props: {
     if (!key) return;
     const existing = store.drafts()[key] ?? "";
     store.setDraft(key, existing ? `${existing}\n${text}` : text);
-    store.showNotice("已放到输入框，发送仍由你决定");
+    store.showNotice(t("notice.sentToComposer"));
   };
 
   return (
-    <Dialog
-      animation="fade"
-      style={transitionStyle("background-color, border-color", "normal")}
+    <PageDialog
       open={props.open}
       onOpenChange={(event) => props.onOpenChange(event.open)}
       accessibilityLabel="Contemplate"
-      accessibilityDescription="只在本机书写，不发送、不执行。"
-      class={`${dialogClass} max-w-[760px] h-[72%]`}
-      backdropClass="bg-scrim/40"
+      title={t("dialog.think.title")}
+      leading={<Glyph mark="✳" />}
+      trailing={
+        <If when={messages().length > 0}>
+          <Press
+            onPress={() => {
+              if (confirming()) {
+                messages.set([]);
+                confirming.set(false);
+              } else {
+                confirming.set(true);
+              }
+            }}
+            label="Clear Contemplate"
+            class="h-[28px] px-[8px]"
+          >
+            <Text class="text-(--size-caption) font-mono text-subtle">
+              {confirming() ? t("dialog.think.confirmClear") : t("dialog.think.clear")}
+            </Text>
+          </Press>
+        </If>
+      }
+      class="max-w-[680px]"
     >
-      <DialogHeader
-        leading={<Glyph mark="✳" />}
-        title="Contemplate"
-        subtitle="不发送 · 不执行 · 只在本机"
-        trailing={
-          <If when={messages().length > 0}>
-            <Press
-              onPress={() => {
-                if (confirming()) {
-                  messages.set([]);
-                  confirming.set(false);
-                } else {
-                  confirming.set(true);
-                }
-              }}
-              label="Clear Contemplate"
-              class="h-[22px] px-[5px]"
-            >
-              <Text class="text-(--size-caption) font-mono text-subtle">
-                {confirming() ? "再按一次清空" : "清空"}
-              </Text>
-            </Press>
-          </If>
-        }
-        onClose={() => props.onOpenChange(false)}
-      />
-
-      <Scroll class="flex-1" contentClass="py-[4px] gap-[10px]">
-        <View class="flex-col gap-[10px]">
+      <View class="flex-col gap-[10px] py-[4px]">
           <Each of={messages()} key={(message) => message.id}>
             {(message) => (
               <ContemplateNote
@@ -509,17 +423,17 @@ export function ThinkDialog(props: {
               />
             )}
           </Each>
-        </View>
-      </Scroll>
+      </View>
 
       <View class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[6px]">
         <Input
           testID="think-input"
-          accessibilityLabel="沉思内容"
+          autoFocus
+          accessibilityLabel={t("a11y.contemplateContent")}
           value={draft()}
           onChange={(event) => draft.set(event.value)}
           onSubmit={(event) => add(event.text)}
-          placeholder="写下来…"
+          placeholder={t("dialog.think.placeholder")}
           multiline
           submitBehavior="submit"
           class="w-full min-h-[34px] max-h-[120px] text-(--size-body) text-ink"
@@ -527,15 +441,13 @@ export function ThinkDialog(props: {
           scrollbar={false}
         />
         <View class="flex-row items-center">
-          <Text class="text-(--size-caption) font-mono text-subtle flex-1">
-            Enter 记下 · Shift+Enter 换行
-          </Text>
-          <Press onPress={() => add()} label="记下" class="h-[24px] px-[10px] bg-ink">
-            <Text class="text-(--size-label) text-background">记下</Text>
+          <View class="flex-1" />
+          <Press onPress={() => add()} label={t("dialog.think.note")} class="h-[24px] px-[10px] bg-ink">
+            <Text class="text-(--size-label) text-background">{t("dialog.think.note")}</Text>
           </Press>
         </View>
       </View>
-    </Dialog>
+    </PageDialog>
   );
 }
 
@@ -552,10 +464,10 @@ function ContemplateNote(props: {
       </View>
       <View class="flex-row items-center gap-[8px]">
         <Press onPress={props.onPark} testID="think-park" label="Park" class="h-[20px] px-[3px]">
-          <Text class="text-(--size-caption) font-mono text-subtle">Park</Text>
+          <Text class="text-(--size-caption) font-mono text-subtle">{t("dialog.think.park")}</Text>
         </Press>
-        <Press onPress={props.onDraft} label="放到输入框" class="h-[20px] px-[3px]">
-          <Text class="text-(--size-caption) font-mono text-subtle">放到输入框</Text>
+        <Press onPress={props.onDraft} label={t("a11y.toComposer")} class="h-[20px] px-[3px]">
+          <Text class="text-(--size-caption) font-mono text-subtle">{t("dialog.think.toDraft")}</Text>
         </Press>
       </View>
     </View>
@@ -584,25 +496,18 @@ export function StashDialog(props: {
   };
 
   return (
-    <Dialog
-      animation="fade"
-      style={transitionStyle("background-color, border-color", "normal")}
+    <PageDialog
       open={props.open}
       onOpenChange={(event) => close(event.open)}
       accessibilityLabel="Park a thought"
-      accessibilityDescription="Parked thoughts stay on this device."
-      class={`${dialogClass} max-w-[560px] max-h-[78%]`}
-      backdropClass="bg-scrim/30"
+      title={t("dialog.stash.title")}
+      leading={<Glyph mark="◫" />}
+      class="max-w-[640px]"
     >
-      <DialogHeader
-        leading={<Glyph mark="◫" />}
-        title="Park a thought"
-        onClose={() => close(false)}
-      />
       <View class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[6px]">
         <Input
           testID="park-input"
-          accessibilityLabel="Park 内容"
+          accessibilityLabel={t("a11y.parkContent")}
           value={draft()}
           onChange={(event) => draft.set(event.value)}
           onSubmit={(event) => park(event.text)}
@@ -615,9 +520,7 @@ export function StashDialog(props: {
           scrollbar={false}
         />
         <View class="flex-row items-center gap-[8px]">
-          <Text class="text-(--size-caption) font-mono text-subtle flex-1">
-            Enter park · Esc cancel
-          </Text>
+          <View class="flex-1" />
           <Press
             onPress={() => park()}
             disabled={!draft().trim()}
@@ -625,12 +528,11 @@ export function StashDialog(props: {
             label="Park"
             class="h-[24px] px-[10px] bg-ink"
           >
-            <Text class="text-(--size-label) text-background">Park</Text>
+            <Text class="text-(--size-label) text-background">{t("dialog.think.park")}</Text>
           </Press>
         </View>
       </View>
-      <Scroll class="flex-1" contentClass="py-[2px]">
-        <View class="flex-col gap-[6px]">
+      <View class="flex-col gap-[6px] py-[2px]">
           <Each of={store.stash()} key={(item) => item.id}>
             {(item) => (
               <ParkedDialogItem
@@ -645,12 +547,243 @@ export function StashDialog(props: {
           </Each>
           <If when={store.stash().length === 0}>
             <Text class="text-(--size-caption) text-subtle py-[12px] text-center">
-              Nothing parked yet.
+              {t("dialog.stash.empty")}
             </Text>
           </If>
+      </View>
+    </PageDialog>
+  );
+}
+
+export function ReturnNoteDialog(props: {
+  store: FoveaStore;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const store = props.store;
+  const draft = signal("");
+  const saving = signal(false);
+  let wasOpen = false;
+  effect(() => {
+    const open = props.open;
+    if (open === wasOpen) return;
+    wasOpen = open;
+    if (open) {
+      draft.set(store.returnNote() ?? "");
+      saving.set(false);
+    }
+  });
+  const close = () => {
+    if (!saving()) props.onOpenChange(false);
+  };
+  const save = (value?: string) => {
+    const text = (value ?? draft()).trim();
+    if (saving()) return;
+    saving.set(true);
+    store.setReturnNote(text);
+    saving.set(false);
+    store.showNotice(text ? t("dialog.returnNote.saved") : t("dialog.returnNote.cleared"));
+    props.onOpenChange(false);
+  };
+  return (
+    <PageDialog
+      open={props.open}
+      onOpenChange={(event) => {
+        if (!event.open) close();
+      }}
+      accessibilityLabel={t("conversation.returnNote")}
+      title={t("dialog.returnNote.title")}
+      leading={<Glyph mark="◷" />}
+      class="max-w-[640px]"
+    >
+      <View class="flex-col gap-[8px]">
+        <Input
+          testID="return-note-input"
+          accessibilityLabel={t("a11y.returnNoteInput")}
+          value={draft()}
+          onChange={(event) => draft.set(event.value)}
+          onSubmit={(event) => save(event.text)}
+          placeholder={t("dialog.returnNote.placeholder")}
+          multiline
+          submitBehavior="submit"
+          autoFocus
+          class="w-full min-h-[64px] max-h-[140px] px-[9px] py-[8px] rounded-(--radius-control) border border-rule-soft bg-background text-(--size-body) text-ink placeholder:text-subtle"
+          scrollbar={false}
+        />
+        <View class="flex-row items-center gap-[8px]">
+          <View class="flex-1" />
+          <Press
+            testID="return-note-clear-draft"
+            onPress={() => draft.set("")}
+            disabled={!draft().trim()}
+            label={t("a11y.clearDraft")}
+            class="h-[26px] px-[8px]"
+          >
+            <Text class="text-(--size-caption) text-muted-foreground">{t("common.clear")}</Text>
+          </Press>
+          <Press
+            testID="return-note-save"
+            onPress={() => save()}
+            label={t("a11y.saveReturnNote")}
+            class={`${dialogActionClass} bg-ink`}
+          >
+            <Text class="text-(--size-label) text-background font-medium">{t("common.save")}</Text>
+          </Press>
         </View>
-      </Scroll>
-    </Dialog>
+      </View>
+    </PageDialog>
+  );
+}
+
+export function ResetSessionDialog(props: {
+  store: FoveaStore;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const store = props.store;
+  const busy = signal(false);
+  const target = () => {
+    const conversation = store.conversation();
+    if (!conversation) return null;
+    return {
+      conversationId: conversation.id,
+      agentId: conversation.agentId ?? store.agent()?.id ?? null,
+    };
+  };
+  const running = () => {
+    const conversation = store.conversation();
+    return conversation ? Boolean(store.runFor(conversation.id)) : false;
+  };
+  const close = () => {
+    if (!busy()) props.onOpenChange(false);
+  };
+  const reset = async () => {
+    const scope = target();
+    if (!scope?.agentId || busy() || running()) return;
+    busy.set(true);
+    const ok = await store.resetAgentSession(scope.conversationId, scope.agentId);
+    busy.set(false);
+    if (ok) {
+      store.showNotice(t("dialog.reset.done"));
+      props.onOpenChange(false);
+    }
+  };
+  return (
+    <PageDialog
+      open={props.open}
+      onOpenChange={(event) => {
+        if (!event.open) close();
+      }}
+      title={t("dialog.reset.title")}
+      leading={<Glyph mark="↻" />}
+      class="max-w-[600px]"
+    >
+      <View class="flex-col gap-[10px]">
+        <If when={running()}>
+          <Text class="text-(--size-caption) text-warn">
+            {t("dialog.reset.running")}
+          </Text>
+        </If>
+        <View class="flex-row items-center gap-[8px]">
+          <View class="flex-1" />
+          <Press
+            testID="reset-session-cancel"
+            onPress={close}
+            disabled={busy()}
+            label={t("a11y.cancelReset")}
+            class="h-[28px] px-[10px] border border-rule-soft rounded-(--radius-control)"
+          >
+            <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
+          </Press>
+          <Press
+            testID="reset-session-confirm"
+            onPress={() => void reset()}
+            disabled={busy() || !target()?.agentId || running()}
+            label={t("a11y.confirmReset")}
+            class={`${dialogActionClass} bg-ink`}
+          >
+            <Text class="text-(--size-label) text-background font-medium">
+              {busy() ? t("dialog.reset.confirming") : t("dialog.reset.confirm")}
+            </Text>
+          </Press>
+        </View>
+      </View>
+    </PageDialog>
+  );
+}
+
+export function RenameDialog(props: {
+  store: FoveaStore;
+  /** Conversation being renamed, or null when the dialog is closed. */
+  target: string | null;
+  onClose: () => void;
+}) {
+  const store = props.store;
+  const draft = signal("");
+  const saving = signal(false);
+  let initializedTarget: string | null = null;
+  effect(() => {
+    const id = props.target;
+    if (id === initializedTarget) return;
+    initializedTarget = id;
+    if (!id) return;
+    const conversation = store.conversations().find((item) => item.id === id);
+    draft.set(conversation?.title ?? "");
+    saving.set(false);
+  });
+  const close = () => {
+    if (!saving()) props.onClose();
+  };
+  const save = async (value?: string) => {
+    const id = props.target;
+    const title = (value ?? draft()).trim();
+    if (!id || !title || saving()) return;
+    saving.set(true);
+    const ok = await store.renameConversation(id, title);
+    saving.set(false);
+    if (ok) {
+      store.showNotice(t("dialog.rename.done"));
+      props.onClose();
+    }
+  };
+  return (
+    <PageDialog
+      open={props.target !== null}
+      onOpenChange={(event) => {
+        if (!event.open) close();
+      }}
+      title={t("dialog.rename.title")}
+      leading={<Glyph mark="⑂" />}
+      class="max-w-[600px]"
+    >
+      <View class="flex-col gap-[8px]">
+        <Input
+          testID="rename-branch-input"
+          accessibilityLabel={t("a11y.branchTitle")}
+          value={draft()}
+          onChange={(event) => draft.set(event.value)}
+          onSubmit={(event) => void save(event.text)}
+          autoFocus
+          autoCapitalize="none"
+          autoCorrect={false}
+          class={fieldClass}
+        />
+        <View class="flex-row items-center gap-[8px]">
+          <View class="flex-1" />
+          <Press
+            testID="rename-branch-save"
+            onPress={() => void save()}
+            disabled={!draft().trim() || saving()}
+            label={t("a11y.saveBranchTitle")}
+            class={`${dialogActionClass} bg-ink`}
+          >
+            <Text class="text-(--size-label) text-background font-medium">
+              {saving() ? t("common.saving") : t("common.save")}
+            </Text>
+          </Press>
+        </View>
+      </View>
+    </PageDialog>
   );
 }
 
@@ -672,10 +805,10 @@ function ParkedDialogItem(props: {
       </View>
       <View class="flex-row items-center gap-[8px]">
         <Text class="text-(--size-caption) font-mono text-subtle flex-1">{props.item().source}</Text>
-        <Press onPress={props.onUse} label="放到输入框" class="h-[22px] px-[5px]">
-          <Text class="text-(--size-caption) text-muted-foreground">放到输入框</Text>
+        <Press onPress={props.onUse} label={t("a11y.toComposer")} class="h-[22px] px-[5px]">
+          <Text class="text-(--size-caption) text-muted-foreground">{t("dialog.think.toDraft")}</Text>
         </Press>
-        <Press onPress={props.onRemove} label="删除" class="h-[22px] px-[4px]">
+        <Press onPress={props.onRemove} label={t("common.delete")} class="h-[22px] px-[4px]">
           <Text class="text-(--size-caption) text-subtle">×</Text>
         </Press>
       </View>

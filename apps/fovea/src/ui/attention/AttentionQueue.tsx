@@ -1,6 +1,7 @@
 import { effect, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Collapsible } from "nsh/base";
-import { Glyph, Press } from "../atoms";
+import { Dot, Glyph, Press } from "../atoms";
 import { animateLayout, motionSpring, transitionStyle } from "../motion";
 import { attentionReason, toneDotClass, toneTextClass } from "./format";
 import type { InstructionView } from "../../model";
@@ -12,7 +13,9 @@ import type { FoveaStore } from "../../store";
  */
 export function AttentionQueue(props: {
   store: FoveaStore;
+  activeInstructionId: string | null;
   onOpenInstruction: (instructionId: string) => void;
+  onFocusPermission?: () => void;
 }) {
   const store = props.store;
   const settledOpen = signal(false);
@@ -22,45 +25,71 @@ export function AttentionQueue(props: {
   });
   const snapshot = () => store.attention();
   const needs = () => snapshot()?.needsHuman ?? [];
-  const machine = () => snapshot()?.machine ?? [];
+  const permissions = () => store.pendingPermissions();
+  const machine = () => (store.showMachineActivity() ? snapshot()?.machine ?? [] : []);
   const settled = () => snapshot()?.settled ?? [];
-  const total = () => needs().length + machine().length + settled().length;
-  const active = () => needs().length + machine().length;
+  const total = () =>
+    needs().length + permissions().length + machine().length + settled().length;
+  const active = () => needs().length + permissions().length;
   const error = () => store.attentionError();
   const retry = () => {
     void store.refreshAttention();
   };
 
   return (
-    <View class="flex-col gap-[6px]">
+    <View class="flex-col gap-[4px]">
       <If when={total() > 0}>
-        <View
-          testID="attention-queue"
-          class="flex-col gap-[2px] rounded-(--radius-panel) border border-rule-soft bg-card p-[8px]"
-          style={transitionStyle("background-color, border-color", "normal")}
-        >
-          <View class="flex-row items-center gap-[6px] px-[4px] pb-[4px]">
-            <Text class="flex-1 text-(--size-caption) font-mono font-semibold tracking-[0.08em] text-subtle">
-              ATTENTION
-            </Text>
-            <If when={active() > 0}>
-              <View testID="attention-count" class="rounded-full bg-warn-bg px-[5px]">
-                <Text class="text-(--size-caption) font-mono font-semibold text-warn">
+        <View testID="attention-queue" class="flex-col gap-[10px]">
+          <If when={needs().length > 0 || permissions().length > 0}>
+            <View testID="attention-needs" class="flex-col gap-[1px]">
+              <View class="flex-row items-center gap-[6px] px-[8px] pb-[2px]">
+                <Text class="flex-1 text-(--size-caption) font-medium text-warn">
+                  Needs you
+                </Text>
+                <Text testID="attention-count" class="text-(--size-caption) font-medium text-warn">
                   {String(active())}
                 </Text>
               </View>
-            </If>
-          </View>
-
-          <If when={needs().length > 0}>
-            <View testID="attention-needs" class="flex-col gap-[2px]">
-              <Text class="px-[4px] text-(--size-caption) font-mono text-warn">
-                Needs you · {String(needs().length)}
-              </Text>
+              <If when={permissions().length > 0}>
+                <View testID="attention-permissions" class="flex-col gap-[1px]">
+                  <Each of={permissions()} key={(prompt) => `${prompt.conversationId}:${prompt.requestId}`}>
+                    {(prompt) => (
+                      <Press
+                        testID={`attention-permission-${prompt().requestId}`}
+                        label={prompt().title}
+                        onPress={() => {
+                          if (store.conversationId() !== prompt().conversationId) {
+                            void store.selectConversation(prompt().conversationId);
+                          }
+                          props.onFocusPermission?.();
+                        }}
+                        class="flex-row items-center gap-[8px] px-[8px] py-[7px] justify-start rounded-(--radius-inner) hover:bg-hover/60"
+                      >
+                        <Dot tone="run" />
+                        <View class="flex-1 min-w-0 flex-col gap-[1px]">
+                          <Text
+                            class="text-(--size-label) font-medium text-ink"
+                            style={{ numberOfLines: 1 }}
+                          >
+                            {prompt().title}
+                          </Text>
+                          <Text class="text-(--size-caption) text-warn" style={{ numberOfLines: 1 }}>
+                            {prompt().conversationTitle}
+                            {" · "}
+                            {t("attention.waitingAuth")}
+                          </Text>
+                        </View>
+                        <Glyph mark="›" />
+                      </Press>
+                    )}
+                  </Each>
+                </View>
+              </If>
               <Each of={needs()} key={(item) => item.id}>
                 {(item) => (
                   <AttentionItemRow
                     item={item}
+                    active={props.activeInstructionId === item().id}
                     needsHuman
                     onPress={() => props.onOpenInstruction(item().id)}
                   />
@@ -70,14 +99,15 @@ export function AttentionQueue(props: {
           </If>
 
           <If when={machine().length > 0}>
-            <View testID="attention-machine" class="flex-col gap-[2px]">
-              <Text class="px-[4px] text-(--size-caption) font-mono text-subtle">
-                Quietly running · {String(machine().length)}
+            <View testID="attention-machine" class="flex-col gap-[1px]">
+              <Text class="px-[8px] text-(--size-caption) font-medium text-subtle">
+                Quietly running
               </Text>
               <Each of={machine()} key={(item) => item.id}>
                 {(item) => (
                   <AttentionItemRow
                     item={item}
+                    active={props.activeInstructionId === item().id}
                     needsHuman={false}
                     onPress={() => props.onOpenInstruction(item().id)}
                   />
@@ -92,11 +122,12 @@ export function AttentionQueue(props: {
               reveal
               revealSpring={motionSpring("reveal")}
               content={
-                <View testID="attention-settled" class="flex-col gap-[2px] pt-[2px]">
+                <View testID="attention-settled" class="flex-col gap-[1px] pt-[1px]">
                   <Each of={settled()} key={(item) => item.id}>
                     {(item) => (
                       <AttentionItemRow
                         item={item}
+                        active={props.activeInstructionId === item().id}
                         needsHuman={false}
                         onPress={() => props.onOpenInstruction(item().id)}
                       />
@@ -113,14 +144,14 @@ export function AttentionQueue(props: {
                   settledOpen.set(!settledOpen());
                 }}
                 label="Settled"
-                class="h-[28px] px-[6px] gap-[7px] justify-start"
+                class="h-[28px] px-[8px] gap-[7px] justify-start"
               >
                 <Glyph
                   mark="›"
                   style={{ transform: settledOpen() ? "rotate(90deg)" : "rotate(0deg)" }}
                 />
-                <Text class="flex-1 text-(--size-caption) text-muted-foreground">Settled</Text>
-                <Text class="text-(--size-caption) font-mono text-subtle">
+                <Text class="flex-1 text-(--size-caption) text-subtle">Settled</Text>
+                <Text class="text-(--size-caption) text-subtle opacity-70">
                   {String(settled().length)}
                 </Text>
               </Press>
@@ -152,10 +183,10 @@ function AttentionError(props: {
         class="flex-1 text-(--size-caption) text-subtle"
         style={{ numberOfLines: 2 }}
       >
-        Attention 暂不可用：{props.error() ?? ""}
+        {t("attention.unavailable", { error: props.error() ?? "" })}
       </Text>
-      <Press onPress={props.onRetry} label="重试加载 Attention" class="h-[22px] px-[5px]">
-        <Text class="text-(--size-caption) text-muted-foreground">重试</Text>
+      <Press onPress={props.onRetry} label={t("a11y.retryAttention")} class="h-[22px] px-[5px]">
+        <Text class="text-(--size-caption) text-muted-foreground">{t("attention.retry")}</Text>
       </Press>
     </View>
   );
@@ -164,28 +195,28 @@ function AttentionError(props: {
 function AttentionItemRow(props: {
   item: () => InstructionView;
   needsHuman: boolean;
+  active: boolean;
   onPress: () => void;
 }) {
   const info = () => attentionReason(props.item());
-  const tint = () =>
-    props.needsHuman ? (info().tone === "danger" ? "bg-danger-bg" : "bg-warn-bg") : "";
   return (
     <View
-      class={`rounded-(--radius-control) ${tint()}`}
+      class={`rounded-(--radius-inner) ${props.active ? "bg-surface" : ""}`}
       style={transitionStyle("background-color", "fast")}
     >
       <Press
         testID={`attention-item-${props.item().id}`}
-        label={`指令：${props.item().title}`}
+        label={props.item().title}
+        expanded={props.active}
         onPress={props.onPress}
-        class="flex-row items-start gap-[7px] px-[6px] py-[6px] justify-start rounded-(--radius-control) hover:bg-hover/60"
+        class="flex-row items-start gap-[8px] px-[8px] py-[8px] justify-start rounded-(--radius-inner) hover:bg-hover/60"
       >
         <View
           class={`mt-[5px] w-[6px] h-[6px] rounded-full shrink-0 ${toneDotClass(info().tone)}`}
         />
-        <View class="flex-1 min-w-0 flex-col gap-[1px]">
+        <View class="flex-1 min-w-0 flex-col gap-[2px]">
           <Text
-            class={`text-(--size-label) ${
+            class={`text-(--size-label) leading-[1.45] ${
               props.needsHuman ? "text-ink font-medium" : "text-muted-foreground"
             }`}
             style={{ numberOfLines: 2 }}
@@ -202,7 +233,7 @@ function AttentionItemRow(props: {
           <If when={info().hint}>
             <Text
               testID={`attention-hint-${props.item().id}`}
-              class="text-(--size-caption) text-muted-foreground"
+              class="text-(--size-caption) text-subtle leading-[1.5]"
               style={{ numberOfLines: 2 }}
             >
               {info().hint ?? ""}

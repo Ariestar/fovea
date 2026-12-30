@@ -1,5 +1,6 @@
 import type {
   AgentEvent,
+  ModelChoice,
   PermissionMode,
   PermissionOption,
   PlanEntry,
@@ -153,6 +154,9 @@ const PROMPT_FIELDS = [
   "agentId",
   "text",
   "permissionMode",
+  "model",
+  "config",
+  "mode",
 ] as const;
 const CANCEL_FIELDS = ["type", "id"] as const;
 const PERMISSION_DECISION_FIELDS = [
@@ -994,6 +998,52 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
         }
         permissionMode = input.permissionMode;
       }
+      let model: string | undefined;
+      if (input.model !== undefined && input.model !== null) {
+        if (typeof input.model !== "string") {
+          return invalid("prompt.model must be a string");
+        }
+        if (input.model.length > 256) {
+          return invalid("prompt.model must be at most 256 characters");
+        }
+        if (input.model.length > 0) model = input.model;
+      }
+      let config: { id: string; value: string }[] | undefined;
+      if (input.config !== undefined && input.config !== null) {
+        if (!Array.isArray(input.config)) {
+          return invalid("prompt.config must be an array");
+        }
+        if (input.config.length > 16) {
+          return invalid("prompt.config must have at most 16 entries");
+        }
+        const values: { id: string; value: string }[] = [];
+        for (const item of input.config) {
+          if (item === null || typeof item !== "object" || Array.isArray(item)) {
+            return invalid("prompt.config entries must be objects");
+          }
+          const record = item as Record<string, unknown>;
+          if (
+            Object.keys(record).some((key) => key !== "id" && key !== "value") ||
+            typeof record.id !== "string" ||
+            record.id.length === 0 ||
+            record.id.length > 128 ||
+            typeof record.value !== "string" ||
+            record.value.length === 0 ||
+            record.value.length > 256
+          ) {
+            return invalid("prompt.config entries require id and value strings");
+          }
+          values.push({ id: record.id, value: record.value });
+        }
+        if (values.length > 0) config = values;
+      }
+      let mode: string | undefined;
+      if (input.mode !== undefined && input.mode !== null) {
+        if (typeof input.mode !== "string" || input.mode.length === 0 || input.mode.length > 128) {
+          return invalid("prompt.mode must be a non-empty string of at most 128 characters");
+        }
+        mode = input.mode;
+      }
       outbound = {
         type: "prompt",
         id: rawId,
@@ -1002,6 +1052,9 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
         agentId: input.agentId as string,
         text: input.text as string,
         ...(permissionMode !== undefined ? { permissionMode } : {}),
+        ...(model !== undefined ? { model } : {}),
+        ...(config !== undefined ? { config } : {}),
+        ...(mode !== undefined ? { mode } : {}),
       };
       break;
     }
@@ -1124,6 +1177,21 @@ function validateAgentEvent(
   }
 
   switch (frame.type) {
+    case "thought":
+      if (typeof frame.text !== "string") {
+        return { ok: false, reason: "thought.text must be a string" };
+      }
+      if (!isValidSeq(frame.seq)) {
+        return {
+          ok: false,
+          reason: "thought.seq must be a positive safe integer",
+        };
+      }
+      return {
+        ok: true,
+        event: { type: "thought", id, text: frame.text, seq: frame.seq },
+      };
+
     case "delta":
       if (typeof frame.text !== "string") {
         return { ok: false, reason: "delta.text must be a string" };
@@ -1183,6 +1251,62 @@ function validateAgentEvent(
           ...(kind !== undefined ? { kind } : {}),
           ...(status !== undefined ? { status } : {}),
           ...(details !== undefined ? { details } : {}),
+        },
+      };
+    }
+
+    case "commands": {
+      const seq = optionalSeq(frame, "commands");
+      if (!seq.ok) return seq;
+      const commands = parseAgentCommands(frame.commands);
+      if (typeof commands === "string") {
+        return { ok: false, reason: commands };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "commands",
+          id,
+          ...(seq.value !== undefined ? { seq: seq.value } : {}),
+          commands,
+        },
+      };
+    }
+
+    case "config": {
+      const seq = optionalSeq(frame, "config");
+      if (!seq.ok) return seq;
+      const current = frame.current ?? null;
+      if (current !== null && typeof current !== "string") {
+        return { ok: false, reason: "config.current must be a string or null" };
+      }
+      const models = parseModelChoices(frame.models);
+      if (typeof models === "string") {
+        return { ok: false, reason: models };
+      }
+      const configs = parseAgentConfigOptions(frame.configs);
+      if (typeof configs === "string") {
+        return { ok: false, reason: configs };
+      }
+      const mode = frame.mode ?? null;
+      if (mode !== null && typeof mode !== "string") {
+        return { ok: false, reason: "config.mode must be a string or null" };
+      }
+      const modes = parseAgentModes(frame.modes);
+      if (typeof modes === "string") {
+        return { ok: false, reason: modes };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "config",
+          id,
+          ...(seq.value !== undefined ? { seq: seq.value } : {}),
+          current,
+          models,
+          configs,
+          mode,
+          modes,
         },
       };
     }
@@ -1399,6 +1523,119 @@ function optionalSeq(
     };
   }
   return { ok: true, value: seq };
+}
+
+function parseAgentCommands(
+  value: unknown,
+): { name: string; description: string }[] | string {
+  if (!Array.isArray(value)) return "commands.commands must be an array";
+  const commands: { name: string; description: string }[] = [];
+  for (const item of value) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return "commands.commands entries must be objects";
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.name !== "string" || record.name.length === 0) {
+      return "commands.commands[].name must be a non-empty string";
+    }
+    if (record.description !== undefined && typeof record.description !== "string") {
+      return "commands.commands[].description must be a string when present";
+    }
+    commands.push({
+      name: record.name,
+      description: typeof record.description === "string" ? record.description : "",
+    });
+  }
+  return commands;
+}
+
+function parseAgentModes(
+  value: unknown,
+): { id: string; name: string; description: string }[] | string {
+  if (!Array.isArray(value)) return "config.modes must be an array";
+  const modes: { id: string; name: string; description: string }[] = [];
+  for (const item of value) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return "config.modes entries must be objects";
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.id !== "string" || record.id.length === 0) {
+      return "config.modes[].id must be a non-empty string";
+    }
+    if (typeof record.name !== "string") {
+      return "config.modes[].name must be a string";
+    }
+    if (record.description !== undefined && typeof record.description !== "string") {
+      return "config.modes[].description must be a string when present";
+    }
+    modes.push({
+      id: record.id,
+      name: record.name.length > 0 ? record.name : record.id,
+      description: typeof record.description === "string" ? record.description : "",
+    });
+  }
+  return modes;
+}
+
+function parseAgentConfigOptions(
+  value: unknown,
+): { id: string; name: string; current: string | null; values: ModelChoice[] }[] | string {
+  if (!Array.isArray(value)) return "config.configs must be an array";
+  const options: {
+    id: string;
+    name: string;
+    current: string | null;
+    values: ModelChoice[];
+  }[] = [];
+  for (const item of value) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return "config.configs entries must be objects";
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.id !== "string" || record.id.length === 0) {
+      return "config.configs[].id must be a non-empty string";
+    }
+    if (typeof record.name !== "string") {
+      return "config.configs[].name must be a string";
+    }
+    const current = record.current ?? null;
+    if (current !== null && typeof current !== "string") {
+      return "config.configs[].current must be a string or null";
+    }
+    const values = parseModelChoices(record.values);
+    if (typeof values === "string") return values.replace("config.models", "config.configs[].values");
+    options.push({
+      id: record.id,
+      name: record.name.length > 0 ? record.name : record.id,
+      current,
+      values,
+    });
+  }
+  return options;
+}
+
+function parseModelChoices(
+  value: unknown,
+): { value: string; name: string }[] | string {
+  if (!Array.isArray(value)) return "config.models must be an array";
+  const choices: { value: string; name: string }[] = [];
+  for (const item of value) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return "config.models entries must be objects";
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.value !== "string" || record.value.length === 0) {
+      return "config.models[].value must be a non-empty string";
+    }
+    if (typeof record.name !== "string") {
+      return "config.models[].name must be a string";
+    }
+    choices.push({
+      value: record.value,
+      name: record.name.length > 0 ? record.name : record.value,
+    });
+  }
+  return choices;
 }
 
 function parsePlanEntries(value: unknown): PlanEntry[] | string {

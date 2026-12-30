@@ -781,3 +781,390 @@ async fn permission_requests_carry_tool_details_diff_and_locations() {
     }
     harness.finish().await.expect("clean shutdown");
 }
+
+#[tokio::test]
+async fn applies_advertised_model_through_session_config_option() {
+    let mut harness = Harness::spawn("model_config");
+    harness
+        .prompt_with_model("p1", "hello", Some("model-2"))
+        .await;
+    let mut text = String::new();
+    let mut configs = Vec::new();
+    loop {
+        match harness.next_event().await {
+            Event::Config {
+                id,
+                current,
+                models,
+                ..
+            } => {
+                assert_eq!(id, "p1");
+                assert_eq!(
+                    models
+                        .iter()
+                        .map(|choice| (choice.value.as_str(), choice.name.as_str()))
+                        .collect::<Vec<_>>(),
+                    vec![("model-1", "Model 1"), ("model-2", "Model 2")]
+                );
+                configs.push(current);
+            }
+            Event::Delta { id, text: delta } => {
+                assert_eq!(id, "p1");
+                assert!(!configs.is_empty(), "config event precedes the prompt");
+                text.push_str(&delta);
+            }
+            Event::Done { id } => {
+                assert_eq!(id, "p1");
+                break;
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(
+        configs.first().and_then(|value| value.as_deref()),
+        Some("model-1")
+    );
+    assert_eq!(
+        configs.last().and_then(|value| value.as_deref()),
+        Some("model-2")
+    );
+    assert_eq!(text, "model-2");
+    let config = std::fs::read_to_string(harness.wait_for_file("config.jsonl").await)
+        .expect("config call recorded");
+    assert!(config.contains("\"method\":\"session/set_config_option\""));
+    assert!(config.contains("\"configId\":\"model\""));
+    assert!(config.contains("\"value\":\"model-2\""));
+    assert_eq!(config.lines().count(), 1);
+
+    // Selecting the already-current model does not issue another config call.
+    harness
+        .prompt_with_model("p2", "again", Some("model-2"))
+        .await;
+    loop {
+        match harness.next_event().await {
+            Event::Config { id, .. } if id == "p2" => {}
+            Event::Delta { id, .. } if id == "p2" => {}
+            Event::Done { id } if id == "p2" => break,
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    let config = std::fs::read_to_string(harness.dir().join("config.jsonl")).unwrap();
+    assert_eq!(config.lines().count(), 1);
+
+    // A model the agent did not advertise fails before any prompt is sent,
+    // after still reporting the advertised selector so the client can recover.
+    harness
+        .prompt_with_model("p3", "bad", Some("model-9"))
+        .await;
+    match harness.next_event().await {
+        Event::Config {
+            id,
+            current,
+            models,
+            ..
+        } => {
+            assert_eq!(id, "p3");
+            assert_eq!(current.as_deref(), Some("model-2"));
+            assert_eq!(models.len(), 2);
+        }
+        other => panic!("expected config event, got {other:?}"),
+    }
+    match harness.next_event().await {
+        Event::Error { id, message } => {
+            assert_eq!(id, "p3");
+            assert!(message.contains("not offered"), "{message}");
+        }
+        other => panic!("expected model error, got {other:?}"),
+    }
+    let prompts = std::fs::read_to_string(harness.dir().join("prompts.jsonl")).unwrap();
+    assert_eq!(prompts.lines().count(), 2);
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn surfaces_agent_available_commands_from_handshake_and_live_updates() {
+    let mut handshake = Harness::spawn("commands");
+    handshake.prompt("p1", "hello").await;
+    match handshake.next_event().await {
+        Event::Commands { id, commands } => {
+            assert_eq!(id, "p1");
+            assert_eq!(
+                commands
+                    .iter()
+                    .map(|command| (command.name.as_str(), command.description.as_str()))
+                    .collect::<Vec<_>>(),
+                vec![("compact", "Compact context"), ("review", "Review changes"),]
+            );
+        }
+        other => panic!("expected commands event, got {other:?}"),
+    }
+    loop {
+        match handshake.next_event().await {
+            Event::Delta { id, .. } if id == "p1" => {}
+            Event::Done { id } if id == "p1" => break,
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    handshake.finish().await.expect("clean shutdown");
+
+    let mut live = Harness::spawn("commands_live");
+    live.prompt("p2", "hello").await;
+    match live.next_event().await {
+        Event::Commands { id, commands } => {
+            assert_eq!(id, "p2");
+            assert_eq!(commands.len(), 1);
+            assert_eq!(commands[0].name, "clear");
+        }
+        other => panic!("expected live commands event, got {other:?}"),
+    }
+    loop {
+        match live.next_event().await {
+            Event::Delta { id, .. } if id == "p2" => {}
+            Event::Done { id } if id == "p2" => break,
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    live.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn rejects_a_requested_model_when_the_agent_has_no_selector() {
+    let mut harness = Harness::spawn("basic");
+    harness
+        .prompt_with_model("p1", "hello", Some("model-x"))
+        .await;
+    match harness.next_event().await {
+        Event::Config {
+            id,
+            current,
+            models,
+            ..
+        } => {
+            assert_eq!(id, "p1");
+            assert_eq!(current, None);
+            assert!(models.is_empty());
+        }
+        other => panic!("expected empty config event, got {other:?}"),
+    }
+    match harness.next_event().await {
+        Event::Error { id, message } => {
+            assert_eq!(id, "p1");
+            assert!(
+                message.contains("does not advertise a model selector"),
+                "{message}"
+            );
+        }
+        other => panic!("expected model error, got {other:?}"),
+    }
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn applies_advertised_non_model_session_config_option() {
+    let mut harness = Harness::spawn("model_config");
+    harness
+        .prompt_with_options("p1", "hello", Some("model-2"), &[("thought_level", "high")])
+        .await;
+    let mut configs = Vec::new();
+    let mut text = String::new();
+    loop {
+        match harness.next_event().await {
+            Event::Config {
+                id,
+                current,
+                configs: options,
+                ..
+            } => {
+                assert_eq!(id, "p1");
+                assert_eq!(options.len(), 1);
+                assert_eq!(options[0].id, "thought_level");
+                assert_eq!(options[0].name, "Reasoning");
+                assert_eq!(
+                    options[0]
+                        .values
+                        .iter()
+                        .map(|choice| choice.value.as_str())
+                        .collect::<Vec<_>>(),
+                    vec!["low", "medium", "high"]
+                );
+                configs.push((current, options[0].current.clone()));
+            }
+            Event::Delta { id, text: delta } => {
+                assert_eq!(id, "p1");
+                text.push_str(&delta);
+            }
+            Event::Done { id } => {
+                assert_eq!(id, "p1");
+                break;
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(text, "model-2");
+    assert_eq!(
+        configs.first(),
+        Some(&(Some("model-1".to_owned()), Some("medium".to_owned())))
+    );
+    assert_eq!(
+        configs.last(),
+        Some(&(Some("model-2".to_owned()), Some("high".to_owned())))
+    );
+    let log = std::fs::read_to_string(harness.dir().join("config.jsonl")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].contains("\"configId\":\"thought_level\""));
+    assert!(lines[0].contains("\"value\":\"high\""));
+    assert!(lines[1].contains("\"configId\":\"model\""));
+    assert!(lines[1].contains("\"value\":\"model-2\""));
+
+    // Unadvertised values and unknown options fail before any prompt is sent.
+    harness
+        .prompt_with_options("p2", "bad value", None, &[("thought_level", "max")])
+        .await;
+    match harness.next_event().await {
+        Event::Config { id, .. } => assert_eq!(id, "p2"),
+        other => panic!("expected initial config, got {other:?}"),
+    }
+    match harness.next_event().await {
+        Event::Error { id, message } => {
+            assert_eq!(id, "p2");
+            assert!(
+                message.contains("not offered for config option"),
+                "{message}"
+            );
+        }
+        other => panic!("expected config error, got {other:?}"),
+    }
+    harness
+        .prompt_with_options("p3", "bad id", None, &[("bogus", "x")])
+        .await;
+    match harness.next_event().await {
+        Event::Config { id, .. } => assert_eq!(id, "p3"),
+        other => panic!("expected initial config, got {other:?}"),
+    }
+    match harness.next_event().await {
+        Event::Error { id, message } => {
+            assert_eq!(id, "p3");
+            assert!(message.contains("config option 'bogus'"), "{message}");
+        }
+        other => panic!("expected config error, got {other:?}"),
+    }
+    let prompts = std::fs::read_to_string(harness.dir().join("prompts.jsonl")).unwrap();
+    assert_eq!(prompts.lines().count(), 1);
+    let log = std::fs::read_to_string(harness.dir().join("config.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 2);
+    harness.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn applies_advertised_session_mode_and_tracks_live_mode_updates() {
+    let mut harness = Harness::spawn("modes");
+    harness
+        .prompt_with_mode_id("p1", "hello", None, &[], Some("plan"))
+        .await;
+    let mut configs = Vec::new();
+    loop {
+        match harness.next_event().await {
+            Event::Config {
+                id, mode, modes, ..
+            } => {
+                assert_eq!(id, "p1");
+                assert_eq!(
+                    modes
+                        .iter()
+                        .map(|mode| (mode.id.as_str(), mode.name.as_str()))
+                        .collect::<Vec<_>>(),
+                    vec![
+                        ("default", "Default"),
+                        ("plan", "Plan"),
+                        ("accept_edits", "Accept edits"),
+                    ]
+                );
+                configs.push(mode);
+            }
+            Event::Delta { id, text } if id == "p1" => {
+                assert_eq!(text, "mode:plan");
+            }
+            Event::Done { id } if id == "p1" => break,
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(
+        configs.first().and_then(|mode| mode.as_deref()),
+        Some("default")
+    );
+    assert_eq!(
+        configs.last().and_then(|mode| mode.as_deref()),
+        Some("plan")
+    );
+    let log = std::fs::read_to_string(harness.dir().join("modes.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.contains("\"modeId\":\"plan\""));
+
+    // An unadvertised mode fails before session/set_mode or session/prompt.
+    harness
+        .prompt_with_mode_id("p2", "bad", None, &[], Some("turbo"))
+        .await;
+    match harness.next_event().await {
+        Event::Config { id, .. } => assert_eq!(id, "p2"),
+        other => panic!("expected initial config, got {other:?}"),
+    }
+    match harness.next_event().await {
+        Event::Error { id, message } => {
+            assert_eq!(id, "p2");
+            assert!(message.contains("mode 'turbo' is not offered"), "{message}");
+        }
+        other => panic!("expected mode error, got {other:?}"),
+    }
+    let log = std::fs::read_to_string(harness.dir().join("modes.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 1);
+    harness.finish().await.expect("clean shutdown");
+
+    // Live current_mode_update notifications update state and notify promptly.
+    let mut live = Harness::spawn("modes_live");
+    live.prompt("p3", "hello").await;
+    let mut modes = Vec::new();
+    loop {
+        match live.next_event().await {
+            Event::Config { id, mode, .. } => {
+                assert_eq!(id, "p3");
+                modes.push(mode);
+            }
+            Event::Delta { id, text } if id == "p3" => assert_eq!(text, "live-mode"),
+            Event::Done { id } if id == "p3" => break,
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(
+        modes.first().and_then(|mode| mode.as_deref()),
+        Some("default")
+    );
+    assert_eq!(
+        modes.last().and_then(|mode| mode.as_deref()),
+        Some("accept_edits")
+    );
+    live.finish().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn forwards_agent_thought_chunks_before_reply_deltas() {
+    let mut harness = Harness::spawn("thought");
+    harness.prompt("p1", "hello").await;
+    match harness.next_event().await {
+        Event::Thought { id, text } => {
+            assert_eq!(id, "p1");
+            assert_eq!(text, "pondering the answer");
+        }
+        other => panic!("expected thought event, got {other:?}"),
+    }
+    let mut text = String::new();
+    loop {
+        match harness.next_event().await {
+            Event::Delta { id, text: delta } if id == "p1" => text.push_str(&delta),
+            Event::Done { id } if id == "p1" => break,
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(text, "finished");
+    harness.finish().await.expect("clean shutdown");
+}

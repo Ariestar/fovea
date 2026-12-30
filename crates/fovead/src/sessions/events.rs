@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 /// Run id carried by an event.
 pub(super) fn id(event: &Event) -> &str {
     match event {
-        Event::Delta { id, .. }
+        Event::Commands { id, .. }
+        | Event::Config { id, .. }
+        | Event::Thought { id, .. }
+        | Event::Delta { id, .. }
         | Event::Tool { id, .. }
         | Event::Plan { id, .. }
         | Event::PermissionRequest { id, .. }
@@ -35,6 +38,69 @@ pub(super) fn permission_request_id(event: &Event) -> Option<&str> {
 /// Encodes one event with its per-run sequence number into the wire frame.
 pub(super) fn encode(event: Event, seq: u64) -> Value {
     match event {
+        Event::Commands { id, commands } => {
+            let commands: Vec<Value> = commands
+                .into_iter()
+                .map(|command| json!({"name": command.name, "description": command.description}))
+                .collect();
+            json!({
+                "type": "commands",
+                "id": id,
+                "seq": seq,
+                "commands": commands
+            })
+        }
+        Event::Config {
+            id,
+            current,
+            models,
+            configs,
+            mode,
+            modes,
+        } => {
+            let models: Vec<Value> = models
+                .into_iter()
+                .map(|choice| json!({"value": choice.value, "name": choice.name}))
+                .collect();
+            let configs: Vec<Value> = configs
+                .into_iter()
+                .map(|option| {
+                    json!({
+                        "id": option.id,
+                        "name": option.name,
+                        "current": option.current,
+                        "values": option
+                            .values
+                            .into_iter()
+                            .map(|choice| json!({"value": choice.value, "name": choice.name}))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let modes: Vec<Value> = modes
+                .into_iter()
+                .map(|mode| {
+                    json!({
+                        "id": mode.id,
+                        "name": mode.name,
+                        "description": mode.description
+                    })
+                })
+                .collect();
+            json!({
+                "type": "config",
+                "id": id,
+                "seq": seq,
+                "current": current,
+                "models": models,
+                "configs": configs,
+                "mode": mode,
+                "modes": modes
+            })
+        }
+        Event::Thought { id, text } => {
+            json!({"type": "thought", "id": id, "text": text, "seq": seq})
+        }
         Event::Delta { id, text } => {
             json!({"type": "delta", "id": id, "text": text, "seq": seq})
         }
@@ -134,5 +200,90 @@ pub(crate) fn delta_text(frame: &Value) -> Option<&str> {
     match frame.get("type").and_then(Value::as_str) {
         Some("delta") => frame.get("text").and_then(Value::as_str),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fovea_acp::ModelChoice;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn encodes_advertised_commands_and_model_config_events() {
+        let event = Event::Config {
+            id: "run-1".to_owned(),
+            current: Some("m1".to_owned()),
+            models: vec![ModelChoice {
+                value: "m1".to_owned(),
+                name: "Model 1".to_owned(),
+            }],
+            configs: vec![fovea_acp::AgentConfigOption {
+                id: "thought_level".to_owned(),
+                name: "Effort".to_owned(),
+                current: Some("medium".to_owned()),
+                values: vec![ModelChoice {
+                    value: "high".to_owned(),
+                    name: "High".to_owned(),
+                }],
+            }],
+            mode: Some("plan".to_owned()),
+            modes: vec![fovea_acp::AgentMode {
+                id: "plan".to_owned(),
+                name: "Plan".to_owned(),
+                description: "Read-only".to_owned(),
+            }],
+        };
+        assert_eq!(id(&event), "run-1");
+        assert!(!is_terminal(&event));
+        assert_eq!(permission_request_id(&event), None);
+        assert_eq!(
+            encode(event, 3),
+            json!({
+                "type": "config",
+                "id": "run-1",
+                "seq": 3,
+                "current": "m1",
+                "models": [{ "value": "m1", "name": "Model 1" }],
+                "configs": [{
+                    "id": "thought_level",
+                    "name": "Effort",
+                    "current": "medium",
+                    "values": [{ "value": "high", "name": "High" }]
+                }],
+                "mode": "plan",
+                "modes": [{ "id": "plan", "name": "Plan", "description": "Read-only" }]
+            })
+        );
+
+        let thought = Event::Thought {
+            id: "run-1".to_owned(),
+            text: "thinking".to_owned(),
+        };
+        assert_eq!(id(&thought), "run-1");
+        assert_eq!(
+            encode(thought, 4),
+            json!({"type": "thought", "id": "run-1", "seq": 4, "text": "thinking"})
+        );
+
+        let commands = Event::Commands {
+            id: "run-1".to_owned(),
+            commands: vec![fovea_acp::AgentCommand {
+                name: "compact".to_owned(),
+                description: "Compact context".to_owned(),
+            }],
+        };
+        assert_eq!(id(&commands), "run-1");
+        assert!(!is_terminal(&commands));
+        assert_eq!(
+            encode(commands, 2),
+            json!({
+                "type": "commands",
+                "id": "run-1",
+                "seq": 2,
+                "commands": [{ "name": "compact", "description": "Compact context" }]
+            })
+        );
     }
 }

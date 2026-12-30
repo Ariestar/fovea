@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import type {
   AcceptanceState,
   DependencyStateView,
@@ -14,8 +15,8 @@ export interface AttentionReasonInfo {
 function dependencyKey(
   dep: Pick<InstructionDependency | DependencyStateView, "kind" | "key" | "instructionId">,
 ): string {
-  if (dep.kind === "condition") return dep.key ?? "条件";
-  return dep.instructionId ?? "上游指令";
+  if (dep.kind === "condition") return dep.key ?? t("attention.condition");
+  return dep.instructionId ?? t("attention.upstreamDirective");
 }
 
 /** Human-readable reason and next step; never invents backend facts. */
@@ -24,35 +25,35 @@ export function attentionReason(item: InstructionView): AttentionReasonInfo {
     if (item.reason === "permissionRequired") {
       const capability = item.neededCapability ?? item.requiredCapability;
       return {
-        label: capability ? `缺少权限 · ${capability}` : "缺少权限",
+        label: capability ? t("attention.noPermissionWith", { capability: capability ?? "" }) : t("attention.noPermission"),
         hint: capability
-          ? `需要宿主授予 ${capability} 后才能执行，界面不能代授`
-          : "需要宿主授予所需能力后才能执行",
+          ? t("attention.permissionHint", { capability: capability ?? "" })
+          : t("attention.permissionHintPlain"),
         tone: "warn",
       };
     }
     if (item.reason === "dependencyFailed") {
       return {
-        label: "上游失败",
-        hint: item.detail ?? "上游条件或指令未完成，需要修改条件或取消指令",
+        label: t("attention.upstreamFailed"),
+        hint: item.detail ?? t("attention.upstreamHint"),
         tone: "danger",
       };
     }
-    return { label: "需要你的决定", hint: item.detail, tone: "warn" };
+    return { label: t("attention.needsDecision"), hint: item.detail, tone: "warn" };
   }
   if (item.status === "waitingMachine") {
     const pending = item.dependencyStates
       .filter((dep) => dep.status === "pending")
       .map(dependencyKey);
     return {
-      label: pending.length > 0 ? `等待 · ${pending.join("、")}` : "等待条件",
+      label: pending.length > 0 ? t("attention.waitingItems", { items: pending.join(", ") }) : t("attention.waitingCondition"),
       hint: null,
       tone: "muted",
     };
   }
   if (item.status === "ready") {
     return {
-      label: item.reason === "retryPending" ? "等待重试" : "就绪",
+      label: item.reason === "retryPending" ? t("attention.retryPending") : t("attention.ready"),
       hint: item.reason === "retryPending" ? item.detail ?? item.lastError : null,
       tone: "muted",
     };
@@ -61,35 +62,35 @@ export function attentionReason(item: InstructionView): AttentionReasonInfo {
     return {
       label:
         item.attempts > 0
-          ? `运行中 · 第 ${item.attempts}/${item.maxAttempts} 次尝试`
-          : "运行中",
+          ? t("attention.runningAttempt", { attempt: item.attempts, max: item.maxAttempts })
+          : t("attention.runningLabel"),
       hint: null,
       tone: "muted",
     };
   }
-  if (item.status === "completed") return { label: "已完成", hint: null, tone: "muted" };
+  if (item.status === "completed") return { label: t("status.doneLower"), hint: null, tone: "muted" };
   if (item.status === "failed") {
-    return { label: "失败", hint: item.detail ?? item.lastError, tone: "muted" };
+    return { label: t("status.failed"), hint: item.detail ?? item.lastError, tone: "muted" };
   }
-  return { label: "已取消", hint: item.detail, tone: "muted" };
+  return { label: t("status.cancelled"), hint: item.detail, tone: "muted" };
 }
 
 export function instructionStatusLabel(item: InstructionView): string {
   switch (item.status) {
     case "waitingMachine":
-      return "等待条件";
+      return t("attention.waitingCondition");
     case "needsHuman":
-      return "需要人";
+      return t("attention.needsHumanLabel");
     case "ready":
-      return "就绪";
+      return t("attention.ready");
     case "running":
-      return "运行中";
+      return t("attention.runningLabel");
     case "completed":
-      return "已完成";
+      return t("status.doneLower");
     case "failed":
-      return "失败";
+      return t("status.failed");
     case "cancelled":
-      return "已取消";
+      return t("status.cancelled");
   }
 }
 
@@ -101,16 +102,16 @@ export function statusTone(item: InstructionView): "plain" | "warn" | "danger" |
 }
 
 export function dependencyStatusLabel(status: DependencyStateView["status"]): string {
-  if (status === "satisfied") return "已满足";
-  if (status === "failed") return "失败";
-  return "等待";
+  if (status === "satisfied") return t("attention.criterionSatisfied");
+  if (status === "failed") return t("status.failed");
+  return t("attention.criterionWaiting");
 }
 
 export function acceptanceStateLabel(state: AcceptanceState): string {
-  if (state === "passed") return "已通过";
-  if (state === "failed") return "未通过";
-  if (state === "stale") return "已过期";
-  return "未验收";
+  if (state === "passed") return t("attention.passed");
+  if (state === "failed") return t("attention.notPassed");
+  if (state === "stale") return t("attention.stale");
+  return t("attention.unchecked");
 }
 
 export interface DependencyRow {

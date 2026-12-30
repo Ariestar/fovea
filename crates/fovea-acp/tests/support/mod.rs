@@ -170,6 +170,70 @@ impl Harness {
             id: id.to_owned(),
             text: text.to_owned(),
             permission_mode,
+            model: None,
+            configs: Vec::new(),
+            mode: None,
+        })
+        .await;
+    }
+
+    pub async fn prompt_with_model(&self, id: &str, text: &str, model: Option<&str>) {
+        self.send(Command::Prompt {
+            id: id.to_owned(),
+            text: text.to_owned(),
+            permission_mode: PermissionMode::Ask,
+            model: model.map(str::to_owned),
+            configs: Vec::new(),
+            mode: None,
+        })
+        .await;
+    }
+
+    pub async fn prompt_with_options(
+        &self,
+        id: &str,
+        text: &str,
+        model: Option<&str>,
+        configs: &[(&str, &str)],
+    ) {
+        self.send(Command::Prompt {
+            id: id.to_owned(),
+            text: text.to_owned(),
+            permission_mode: PermissionMode::Ask,
+            model: model.map(str::to_owned),
+            configs: configs
+                .iter()
+                .map(|(id, value)| fovea_acp::ConfigValue {
+                    id: (*id).to_owned(),
+                    value: (*value).to_owned(),
+                })
+                .collect(),
+            mode: None,
+        })
+        .await;
+    }
+
+    pub async fn prompt_with_mode_id(
+        &self,
+        id: &str,
+        text: &str,
+        model: Option<&str>,
+        configs: &[(&str, &str)],
+        mode: Option<&str>,
+    ) {
+        self.send(Command::Prompt {
+            id: id.to_owned(),
+            text: text.to_owned(),
+            permission_mode: PermissionMode::Ask,
+            model: model.map(str::to_owned),
+            configs: configs
+                .iter()
+                .map(|(id, value)| fovea_acp::ConfigValue {
+                    id: (*id).to_owned(),
+                    value: (*value).to_owned(),
+                })
+                .collect(),
+            mode: mode.map(str::to_owned),
         })
         .await;
     }

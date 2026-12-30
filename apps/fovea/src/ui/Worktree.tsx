@@ -1,5 +1,6 @@
 import { Scroll, Text, View } from "nsh";
-import { Dialog } from "nsh/base";
+import { t } from "nsh/i18n";
+import { PageDialog } from "./PageDialog";
 import { Badge, Dot, Glyph, Press } from "./atoms";
 import { transitionStyle } from "./motion";
 import type { FoveaStore } from "../store";
@@ -23,42 +24,28 @@ export function Worktree(props: {
   const activeId = () => store.conversationId();
 
   const stats = () => [
-    { id: "branches", label: "Branches", value: rows().length, tone: "text-ink" },
-    { id: "running", label: "Running", value: running(), tone: running() > 0 ? "text-verified" : "text-ink" },
-    { id: "needs", label: "Needs you", value: needs(), tone: needs() > 0 ? "text-warn" : "text-ink" },
-    { id: "parked", label: "Parked", value: parked(), tone: "text-ink" },
+    { id: "branches", label: t("worktree.branches"), value: rows().length, tone: "text-ink" },
+    { id: "running", label: t("worktree.running"), value: running(), tone: running() > 0 ? "text-verified" : "text-ink" },
+    { id: "needs", label: t("worktree.needs"), value: needs(), tone: needs() > 0 ? "text-warn" : "text-ink" },
+    { id: "parked", label: t("worktree.parked"), value: parked(), tone: "text-ink" },
   ];
 
   return (
-    <Dialog
-      animation="fade"
+    <PageDialog
       testID="worktree-overlay"
-      style={transitionStyle("background-color, border-color", "normal")}
-      open
       onOpenChange={(event) => {
         if (!event.open) props.onClose();
       }}
-      accessibilityLabel="Worktree"
-      accessibilityDescription="当前 Home 的分支、运行和注意力概览。"
-      class="w-[92%] max-w-[720px] m-auto shrink rounded-(--radius-panel) border border-rule bg-card overflow-hidden"
-      backdropClass="bg-scrim/30"
-    >
-      <View class="flex-row items-center gap-[9px] px-[18px] py-[14px] border-b border-rule-soft">
-        <Glyph mark="⑃" class="text-ink" />
-        <Text class="text-(--size-title) font-semibold text-ink">Worktree</Text>
-        <Text class="flex-1 shrink min-w-0 text-(--size-caption) text-subtle" style={{ numberOfLines: 1 }}>
+      title={t("worktree.title")}
+      leading={<Glyph mark="⑃" class="text-ink" />}
+      backTestID="worktree-close"
+      trailing={
+        <Text class="max-w-[40%] min-w-0 text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
           {store.home()?.name ?? ""}
         </Text>
-        <Press
-          onPress={props.onClose}
-          testID="worktree-close"
-          label="关闭 Worktree"
-          class="w-[28px] h-[28px]"
-        >
-          <Glyph mark="×" />
-        </Press>
-      </View>
-
+      }
+      class="max-w-[920px]"
+    >
       <View class="flex-row border-b border-rule-soft bg-surface/50">
         <Each of={stats()} key={(item) => item.id}>
           {(item, index) => (
@@ -79,12 +66,12 @@ export function Worktree(props: {
         </Each>
       </View>
 
-      <Scroll class="max-h-[420px]" contentClass="p-[8px]">
+      <View class="flex-col p-[8px]">
         <If
           when={rows().length > 0}
           else={
             <Text class="py-[28px] text-center text-(--size-label) text-muted-foreground">
-              {store.connection() === "online" ? "这个 Home 还没有分支。" : "连接后查看分支。"}
+              {store.connection() === "online" ? t("worktree.emptyOnline") : t("worktree.emptyOffline")}
             </Text>
           }
         >
@@ -128,16 +115,16 @@ export function Worktree(props: {
                           {conversation().title}
                         </Text>
                         <Text class="text-(--size-caption) text-subtle" style={{ numberOfLines: 1 }}>
-                          {node().parentTitle ? `承自 ${node().parentTitle}` : "根分支"}
+                          {node().parentTitle ? t("worktree.from", { title: node().parentTitle ?? "" }) : t("worktree.root")}
                           {conversation().contextMessageIds.length > 0
-                            ? ` · 上下文 ${conversation().contextMessageIds.length} 条`
+                            ? ` · ${t("worktree.context", { count: conversation().contextMessageIds.length })}`
                             : ""}
                         </Text>
                       </View>
                     </View>
                     <View class="flex-row items-center gap-[6px] shrink-0">
                       <If when={run()}>
-                        <Badge text={run()?.agentName ?? "运行中"} tone="ok" />
+                        <Badge text={run()?.agentName ?? t("status.runningLower")} tone="ok" />
                       </If>
                       <If when={errors() > 0}>
                         <Badge text={`${errors()} issue`} tone="danger" />
@@ -153,16 +140,7 @@ export function Worktree(props: {
             </Each>
           </View>
         </If>
-      </Scroll>
-
-      <View class="flex-row items-center gap-[6px] px-[18px] py-[10px] border-t border-rule-soft bg-surface/30">
-        <Glyph mark="◇" />
-        <Text class="text-(--size-caption) text-subtle flex-1">
-          {store.agents().length > 0
-            ? `${store.agents().length} 个已配置 Agent · ${store.agents().filter((agent) => agent.permissionMode === "full_access").length} 个完全访问`
-            : "尚未配置 Agent"}
-        </Text>
       </View>
-    </Dialog>
+    </PageDialog>
   );
 }

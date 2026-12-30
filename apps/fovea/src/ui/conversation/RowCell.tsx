@@ -1,6 +1,7 @@
-import { Text, View } from "nsh";
+import { reduceMotion, Text, View } from "nsh";
 import type { ContextMenuEvent } from "nsh";
 import { Dot, Glyph, Press } from "../atoms";
+import { branchTransition, enterMotion, transitionStyle } from "../motion";
 import { isReadingLayout, MessageBody } from "../MessageBody";
 import { MergeRow } from "./MergeRow";
 import { PersistedRunMeta, PersistedRunRow, RunBlock } from "./RunBlock";
@@ -13,7 +14,8 @@ import type {
   RunNote,
 } from "../../model";
 import type { FoveaStore } from "../../store";
-import { contentMax } from "../../theme";
+import { chatWidthMax } from "../../theme";
+import { t } from "nsh/i18n";
 
 /**
  * One List cell. The accessor changes when the cell is recycled, so every
@@ -44,10 +46,14 @@ export function RowCell(props: {
       testID={kind() === "message" ? `message-${message().message.id}` : undefined}
       focusable={kind() === "message"}
       class={`w-full self-center rounded-(--radius-control) ${armed() ? "bg-surface" : ""}`}
-      style={{ maxWidth: contentMax }}
+      style={{ maxWidth: chatWidthMax(props.store.chatWidth()), ...transitionStyle("background-color", "fast") }}
       onContextMenu={(event) => {
         if (kind() !== "message") return;
         props.onMessageContextMenu(message().message.id, event);
+      }}
+      onFocus={() => {
+        if (kind() !== "message") return;
+        props.store.lastFocusedMessageId.set(message().message.id);
       }}
       onKeyDown={(event) => {
         if (kind() !== "message") return;
@@ -107,14 +113,14 @@ function DividerRow(props: { store: FoveaStore; count: () => number }) {
       <View class="flex-1 h-px bg-rule-soft" />
       <Glyph mark="◷" />
       <Text class="text-(--size-caption) text-muted-foreground">
-        {props.count() > 0 ? `你离开后 · ${props.count()} 条新消息` : "你离开的位置"}
+        {props.count() > 0 ? t("conversation.sinceLeft", { count: props.count() }) : t("conversation.leftAt")}
       </Text>
       <Press
         onPress={() => props.store.clearReentry()}
-        label="清除离开标记"
+        label={t("conversation.clearMarker")}
         class="h-[26px] px-[8px]"
       >
-        <Text class="text-(--size-caption) text-muted-foreground">继续</Text>
+        <Text class="text-(--size-caption) text-muted-foreground">{t("conversation.continue")}</Text>
       </Press>
       <View class="flex-1 h-px bg-rule-soft" />
     </View>
@@ -122,13 +128,17 @@ function DividerRow(props: { store: FoveaStore; count: () => number }) {
 }
 
 function ArmBadge(props: { messageId: () => string }) {
+  const motion = enterMotion("fromLeft", "normal");
   return (
     <View
       testID={`fork-arm-${props.messageId()}`}
+      sharedBounds={reduceMotion() ? undefined : `fork-context:${props.messageId()}`}
+      sharedTransition={branchTransition.back}
       class="ml-auto flex-row items-center gap-[5px] rounded-full bg-ink px-[8px] py-[3px]"
+      style={motion.style}
     >
       <Glyph mark="⑂" class="text-background" />
-      <Text class="text-(--size-caption) font-medium text-background">松开 → 子 Agent</Text>
+      <Text class="text-(--size-caption) font-medium text-background">{t("row.releaseFork")}</Text>
     </View>
   );
 }
@@ -141,11 +151,12 @@ function MessageRow(props: {
   onContextMenu: (event: ContextMenuEvent) => void;
   agentName: () => string;
 }) {
+  const motion = enterMotion("rise", "normal");
   return (
     <If
       when={props.message().role === "user"}
       else={
-        <View class="flex-col py-[8px]">
+        <View class="flex-col py-[8px]" style={motion.style}>
           <View class="flex-row items-center gap-[8px] mb-[4px]">
             <Dot tone="ok" />
             <Text class="text-(--size-caption) font-medium text-muted-foreground">{props.agentName()}</Text>
@@ -164,10 +175,10 @@ function MessageRow(props: {
       <If
         when={isReadingLayout(props.message().text)}
         else={
-          <View class="flex-col items-end py-[8px]">
+          <View class="flex-col items-end py-[8px]" style={motion.style}>
             <View class="flex-row items-center gap-[8px] mb-[4px]">
               <Text class="text-(--size-caption) text-subtle">
-                {props.message().pending ? "发送中…" : "你"}
+                {props.message().pending ? t("conversation.sending") : t("common.you")}
               </Text>
               <If when={props.armed()}>
                 <ArmBadge messageId={() => props.message().id} />
@@ -179,9 +190,9 @@ function MessageRow(props: {
           </View>
         }
       >
-        <View class="flex-col py-[8px]">
+        <View class="flex-col py-[8px]" style={motion.style}>
           <View class="flex-row items-center gap-[8px] mb-[4px]">
-            <Text class="text-(--size-caption) font-medium text-muted-foreground">你</Text>
+            <Text class="text-(--size-caption) font-medium text-muted-foreground">{t("common.you")}</Text>
             <View class="flex-1" />
             <If when={props.armed()}>
               <ArmBadge messageId={() => props.message().id} />
@@ -194,19 +205,32 @@ function MessageRow(props: {
   );
 }
 
-function ForkRow(props: { store: FoveaStore; child: () => ConversationInfo }) {
+function ForkRow(props: {
+  store: FoveaStore;
+  child: () => ConversationInfo;
+}) {
+  const motion = enterMotion("fromRight", "normal");
   return (
-    <View class="flex-row items-center py-[5px]">
+    <View
+      testID={`fork-row-${props.child().id}`}
+      class="flex-row items-center py-[5px]"
+      style={motion.style}
+    >
       <Press
         onPress={() => {
           const child = props.child();
           void props.store.selectConversation(child.id);
         }}
-        label={`进入分支：${props.child().title}`}
+        label={props.child().title}
         testID={`fork-${props.child().id}`}
         class="h-[32px] px-[10px] gap-[6px] justify-start bg-surface max-w-full"
       >
-        <Glyph mark="⑂" />
+        <View
+          sharedElement={reduceMotion() ? undefined : `fork:${props.child().id}`}
+          sharedTransition={branchTransition.back}
+        >
+          <Glyph mark="⑂" />
+        </View>
         <Text class="shrink min-w-0 text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
           {props.child().title}
         </Text>
@@ -217,15 +241,42 @@ function ForkRow(props: { store: FoveaStore; child: () => ConversationInfo }) {
 
 function NoteRow(props: { store: FoveaStore; note: () => RunNote }) {
   const warn = () => props.note().kind === "error" || props.note().kind === "disconnected";
+  const retryText = () => {
+    const messages = props.store.currentMessages();
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index].role === "user") return messages[index].text;
+    }
+    return null;
+  };
+  const canRetry = () =>
+    warn() &&
+    props.store.connection() === "online" &&
+    !props.store.currentRun() &&
+    Boolean(retryText());
   return (
     <View class="flex-row items-start gap-[8px] py-[6px]">
       <Dot tone={warn() ? "error" : "idle"} class="mt-[7px]" />
       <Text class={`flex-1 text-(--size-label) leading-[1.6] ${warn() ? "text-danger" : "text-muted-foreground"}`}>
         {props.note().message}
       </Text>
+      <If when={canRetry()}>
+        <Press
+          testID="note-retry"
+          onPress={() => {
+            const text = retryText();
+            if (!text) return;
+            props.store.dismissNotes();
+            void props.store.send(text);
+          }}
+          label={t("row.retry")}
+          class="h-[24px] px-[7px] rounded-(--radius-control) border border-rule-soft bg-surface"
+        >
+          <Text class="text-(--size-caption) text-ink">{t("row.retry")}</Text>
+        </Press>
+      </If>
       <Press
         onPress={() => props.store.dismissNotes()}
-        label="清除这条状态"
+        label={t("row.dismiss")}
         class="w-[24px] h-[24px]"
       >
         <Glyph mark="×" />

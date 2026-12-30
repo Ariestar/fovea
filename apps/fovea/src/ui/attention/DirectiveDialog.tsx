@@ -1,11 +1,12 @@
 import { signal, Text, View } from "nsh";
-import { Dialog, Input } from "nsh/base";
+import { Input } from "nsh/base";
+import { t } from "nsh/i18n";
+import { PageDialog } from "../PageDialog";
 import { Glyph, Press } from "../atoms";
 import { transitionStyle } from "../motion";
 import {
   areaClass,
   dialogActionClass,
-  dialogClass,
   fieldClass,
   Labeled,
 } from "../dialogParts";
@@ -27,7 +28,7 @@ export function DirectiveDialog(props: { store: FoveaStore; onClose: () => void 
   const attemptsError = () => {
     const value = attempts().trim();
     if (!value) return null;
-    return /^[1-9]\d*$/.test(value) ? null : "maxAttempts 必须是 ≥1 的整数";
+    return /^[1-9]\d*$/.test(value) ? null : t("dialog.directive.attemptsInvalid");
   };
   const canSubmit = () =>
     title().trim().length > 0 &&
@@ -56,30 +57,19 @@ export function DirectiveDialog(props: { store: FoveaStore; onClose: () => void 
   };
 
   return (
-    <Dialog
-      animation="fade"
-      style={transitionStyle("background-color, border-color", "normal")}
-      open
+    <PageDialog
       onOpenChange={(event) => {
         if (!event.open) props.onClose();
       }}
-      accessibilityLabel="New directive"
-      accessibilityDescription="声明等待条件与验收标准；授权与验收由 fovead 决定。"
-      class={`${dialogClass} max-w-[540px] max-h-[84%]`}
-      backdropClass="bg-scrim/30"
+      title={t("dialog.directive.title")}
+      leading={<Glyph mark="◇" />}
+      backTestID="directive-close"
+      class="max-w-[700px]"
     >
-      <View class="flex-row items-center gap-[7px]">
-        <Glyph mark="◇" />
-        <Text class="flex-1 text-(--size-title) font-semibold text-ink">New directive</Text>
-        <Press onPress={props.onClose} testID="directive-close" label="关闭" class="w-[24px] h-[24px]">
-          <Glyph mark="×" />
-        </Press>
-      </View>
-
-      <Labeled label="TITLE">
+      <Labeled label={t("dialog.directive.titleField").toUpperCase()}>
         <Input
           testID="directive-title"
-          accessibilityLabel="指令标题"
+          accessibilityLabel={t("a11y.directiveTitle")}
           value={title()}
           onChange={(event) => title.set(event.value)}
           placeholder="Update docs after PR merges"
@@ -91,48 +81,40 @@ export function DirectiveDialog(props: { store: FoveaStore; onClose: () => void 
         />
       </Labeled>
 
-      <Labeled label="CONDITION">
+      <Labeled label={t("dialog.directive.condition").toUpperCase()}>
         <Input
           testID="directive-condition"
-          accessibilityLabel="条件"
+          accessibilityLabel={t("a11y.directiveCondition")}
           value={condition()}
           onChange={(event) => condition.set(event.value)}
-          placeholder="例如 pr-42（可留空）"
+          placeholder="pr-42"
           autoCapitalize="none"
           autoCorrect={false}
           class={fieldClass}
         />
       </Labeled>
-      <Text class="text-(--size-caption) text-muted-foreground">
-        条件满足前安静等待；对应 dependencies [{`{"kind":"condition","key"}`}]。
-      </Text>
-
-      <Labeled label="ACCEPTANCE CRITERIA">
+      <Labeled label={t("dialog.directive.criteria").toUpperCase()}>
         <Input
           testID="directive-criteria"
-          accessibilityLabel="验收标准"
+          accessibilityLabel={t("a11y.directiveCriteria")}
           value={criteria()}
           onChange={(event) => criteria.set(event.value)}
-          placeholder="每行一条，例如 docs build passes"
+          placeholder={t("dialog.directive.criteriaPlaceholder")}
           multiline
           submitBehavior="newline"
           class={`${areaClass} min-h-[64px] max-h-[120px]`}
           scrollbar={false}
         />
       </Labeled>
-      <Text class="text-(--size-caption) text-muted-foreground">
-        每行转换为一条验收标准（至少一条）；不会替你预填标准。
-      </Text>
-
       <View class="flex-row items-start gap-[8px]">
         <View class="flex-1 min-w-0">
-          <Labeled label="REQUIRED CAPABILITY">
+          <Labeled label={t("dialog.directive.capability").toUpperCase()}>
             <Input
               testID="directive-capability"
-              accessibilityLabel="所需能力"
+              accessibilityLabel={t("a11y.directiveCapability")}
               value={capability()}
               onChange={(event) => capability.set(event.value)}
-              placeholder="可选，如 doc.update"
+              placeholder="doc.update"
               autoCapitalize="none"
               autoCorrect={false}
               class={fieldClass}
@@ -140,10 +122,10 @@ export function DirectiveDialog(props: { store: FoveaStore; onClose: () => void 
           </Labeled>
         </View>
         <View class="w-[118px]">
-          <Labeled label="MAX ATTEMPTS">
+          <Labeled label={t("dialog.directive.attempts").toUpperCase()}>
             <Input
               testID="directive-attempts"
-              accessibilityLabel="最大尝试次数"
+              accessibilityLabel={t("a11y.directiveAttempts")}
               value={attempts()}
               onChange={(event) => attempts.set(event.value)}
               placeholder="1"
@@ -154,23 +136,21 @@ export function DirectiveDialog(props: { store: FoveaStore; onClose: () => void 
       </View>
 
       <If when={attemptsError()}>
-        <Text testID="directive-attempts-error" class="text-(--size-caption) text-danger">
+        <Text testID="directive-attempts-error" accessibilityLiveRegion="assertive" class="text-(--size-caption) text-danger">
           {attemptsError() ?? ""}
         </Text>
       </If>
 
       <If when={error()}>
-        <Text testID="directive-error" class="text-(--size-label) text-danger">
+        <Text testID="directive-error" accessibilityLiveRegion="assertive" class="text-(--size-label) text-danger">
           {error() ?? ""}
         </Text>
       </If>
 
       <View class="flex-row items-center gap-[6px] pt-[2px]">
-        <Text class="flex-1 text-(--size-caption) text-subtle">
-          授权与验收只能由 fovead / 校验器记录。
-        </Text>
-        <Press onPress={props.onClose} label="取消" class={dialogActionClass}>
-          <Text class="text-(--size-label) text-muted-foreground">取消</Text>
+        <View class="flex-1" />
+        <Press onPress={props.onClose} label={t("common.cancel")} class={dialogActionClass}>
+          <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
         </Press>
         <Press
           onPress={() => {
@@ -178,14 +158,14 @@ export function DirectiveDialog(props: { store: FoveaStore; onClose: () => void 
           }}
           disabled={!canSubmit()}
           testID="directive-submit"
-          label="创建指令"
+          label={t("dialog.directive.create")}
           class="h-[30px] px-[13px] bg-ink"
         >
           <Text class="text-(--size-label) text-background font-medium">
-            {busy() ? "创建中…" : "创建指令"}
+            {busy() ? t("dialog.directive.creating") : t("dialog.directive.create")}
           </Text>
         </Press>
       </View>
-    </Dialog>
+    </PageDialog>
   );
 }

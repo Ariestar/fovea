@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import type {
   AgentEvent,
   CancelRequest,
@@ -67,13 +68,13 @@ export class FoveaClient {
     };
   }
   rpc<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-    if (this.closed) return Promise.reject(new Error("连接已断开"));
+    if (this.closed) return Promise.reject(new Error(t("network.disconnected")));
     const id = frameId("rpc");
     const request: RpcRequest = { type: "rpc", id, method, params };
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`请求超时：${method}`));
+        reject(new Error(t("network.timeout", { method })));
       }, RPC_TIMEOUT_MS) as unknown as number;
       this.pending.set(id, {
         resolve: (value) => resolve(value as T),
@@ -108,7 +109,7 @@ export class FoveaClient {
     onError?: (message: string) => void,
   ): void {
     if (this.closed) {
-      onError?.("连接已断开");
+      onError?.(t("network.disconnected"));
       return;
     }
     const id = frameId("permission");
@@ -143,7 +144,7 @@ export class FoveaClient {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.clearPending("连接已断开");
+    this.clearPending(t("network.disconnected"));
     this.runListeners.clear();
     this.terminalListeners.clear();
     this.closeListeners.clear();
@@ -165,7 +166,7 @@ export class FoveaClient {
   private handleTransportClose(): void {
     if (this.closed || this.transportClosed) return;
     this.transportClosed = true;
-    this.clearPending("连接已断开");
+    this.clearPending(t("network.disconnected"));
     for (const listener of Array.from(this.closeListeners)) {
       try {
         listener();
@@ -210,6 +211,9 @@ export class FoveaClient {
       return;
     }
     if (
+      event.type === "commands" ||
+      event.type === "config" ||
+      event.type === "thought" ||
       event.type === "delta" ||
       event.type === "done" ||
       event.type === "error" ||

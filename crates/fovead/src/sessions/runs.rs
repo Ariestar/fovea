@@ -2,7 +2,7 @@
 //! and replay resumption.
 
 use anyhow::bail;
-use fovea_acp::{Command, PermissionMode};
+use fovea_acp::{Command, ConfigValue, PermissionMode};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -66,6 +66,9 @@ impl Sessions {
             text,
             permission_mode,
             None,
+            None,
+            Vec::new(),
+            None,
         )
         .await
     }
@@ -83,6 +86,9 @@ impl Sessions {
         text: String,
         permission_mode: PermissionMode,
         resume_session: Option<String>,
+        model: Option<String>,
+        configs: Vec<ConfigValue>,
+        mode: Option<String>,
     ) -> anyhow::Result<mpsc::Receiver<Value>> {
         check_token("home id", &home_id)?;
         check_token("conversation id", &conversation_id)?;
@@ -238,6 +244,9 @@ impl Sessions {
                 id: id.clone(),
                 text,
                 permission_mode,
+                model,
+                configs,
+                mode,
             })
             .await
             .is_err()

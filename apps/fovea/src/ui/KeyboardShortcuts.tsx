@@ -1,8 +1,7 @@
 import { keymap, Text, View } from "nsh";
-import { Dialog } from "nsh/base";
+import { PageDialog } from "./PageDialog";
 import { Glyph, Press } from "./atoms";
-import { transitionStyle } from "./motion";
-import { dialogClass } from "./dialogParts";
+import { t } from "nsh/i18n";
 
 /** Lists only shortcuts the app really binds; no prototype-only keys. */
 export function KeyboardShortcuts(props: { onClose: () => void }) {
@@ -15,31 +14,16 @@ export function KeyboardShortcuts(props: { onClose: () => void }) {
     { id: "close", keys: ["Esc"], label: "Close dialog or overlay" },
   ];
   return (
-    <Dialog
-      animation="fade"
+    <PageDialog
       testID="shortcuts-overlay"
-      style={transitionStyle("background-color, border-color", "normal")}
-      open
       onOpenChange={(event) => {
         if (!event.open) props.onClose();
       }}
-      accessibilityLabel="Keyboard shortcuts"
-      accessibilityDescription="所有真实可用的键盘快捷键。"
-      class={`${dialogClass} max-w-[430px]`}
-      backdropClass="bg-scrim/30"
+      title={t("settings.nav.shortcuts")}
+      leading={<Glyph mark="⌨" />}
+      backTestID="shortcuts-close"
+      class="max-w-[620px]"
     >
-      <View class="flex-row items-center gap-[7px]">
-        <Glyph mark="⌨" />
-        <Text class="flex-1 text-(--size-title) font-semibold text-ink">Keyboard shortcuts</Text>
-        <Press
-          onPress={props.onClose}
-          testID="shortcuts-close"
-          label="关闭快捷键"
-          class="w-[24px] h-[24px]"
-        >
-          <Glyph mark="×" />
-        </Press>
-      </View>
       <View class="flex-col">
         <Each of={rows} key={(row) => row.id}>
           {(row, index) => (
@@ -65,7 +49,6 @@ export function KeyboardShortcuts(props: { onClose: () => void }) {
           )}
         </Each>
       </View>
-      <Text class="text-(--size-caption) text-subtle">P、T、F 不会在输入框里触发；Mod+K 在编辑时仍可打开命令面板。</Text>
-    </Dialog>
+    </PageDialog>
   );
 }

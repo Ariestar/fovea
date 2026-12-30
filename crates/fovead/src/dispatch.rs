@@ -418,6 +418,79 @@ async fn persist_run(
     }
 }
 
+fn summarize_version(stdout: &str, stderr: &str) -> String {
+    let text = if stdout.trim().is_empty() {
+        stderr
+    } else {
+        stdout
+    };
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let mut summary: String = line.chars().take(160).collect();
+    if line.chars().count() > 160 {
+        summary.push('…');
+    }
+    summary
+}
+
+async fn probe_agent(db: &Db, params: Value) -> Result<Value> {
+    reject_unknown(&params, &["homeId", "agentId"])?;
+    let home = required_string(&params, "homeId")?.to_owned();
+    let agent_id = required_string(&params, "agentId")?.to_owned();
+    let profile = database(db, move |state| {
+        Ok(state.store.get_agent(&home, &agent_id)?)
+    })
+    .await?;
+    let path = PathBuf::from(&profile.executable);
+    let mut result = json!({
+        "agentId": profile.id,
+        "executable": profile.executable,
+        "exists": path.is_file(),
+        "ok": false,
+        "version": null,
+        "detail": null,
+    });
+    if !path.is_file() {
+        result["detail"] = json!("executable not found");
+        return Ok(result);
+    }
+    let mut command = tokio::process::Command::new(&path);
+    command
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    match tokio::time::timeout(Duration::from_secs(3), command.output()).await {
+        Err(_) => result["detail"] = json!("version check timed out after 3s"),
+        Ok(Err(error)) => result["detail"] = json!(format!("failed to start: {error}")),
+        Ok(Ok(output)) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let summary = summarize_version(&stdout, &stderr);
+            if output.status.success() {
+                result["ok"] = json!(true);
+                if !summary.is_empty() {
+                    result["version"] = json!(summary);
+                }
+            } else {
+                let detail = if summary.is_empty() {
+                    format!("exited with {}", output.status)
+                } else {
+                    format!("exited with {}: {summary}", output.status)
+                };
+                result["detail"] = json!(detail);
+            }
+        }
+    }
+    Ok(result)
+}
+
 pub(crate) async fn dispatch(
     db: &Db,
     sessions: &Sessions,
@@ -468,6 +541,31 @@ pub(crate) async fn dispatch(
                 let method_name = method.clone();
                 let registry = terminals.clone();
                 spawn_blocking(move || registry.call(&home, &agent, &method_name, params)).await??
+            } else if method == "agents.probe" {
+                probe_agent(db, params).await?
+            } else if method == "conversations.resetSession" {
+                reject_unknown(&params, &["homeId", "conversationId", "agentId"])?;
+                let home = required_string(&params, "homeId")?.to_owned();
+                let conversation = required_string(&params, "conversationId")?.to_owned();
+                let agent = required_string(&params, "agentId")?.to_owned();
+                ensure!(
+                    sessions.active_runs(&home, Some(&conversation)).is_empty(),
+                    "cannot reset session while a run is active"
+                );
+                let cleared = {
+                    let (home, conversation, agent) =
+                        (home.clone(), conversation.clone(), agent.clone());
+                    database(db, move |state| {
+                        state.store.get_line(&home, &conversation)?;
+                        state.store.get_agent(&home, &agent)?;
+                        Ok(state
+                            .store
+                            .clear_agent_session(&home, &conversation, &agent)?)
+                    })
+                    .await?
+                };
+                sessions.close_conversation(&home, &conversation);
+                json!({ "cleared": cleared })
             } else if method == "conversations.bindProject" {
                 bind_project(db, sessions, params).await?
             } else if method == "conversations.bindAgent" {
@@ -496,7 +594,10 @@ pub(crate) async fn dispatch(
                     .collect();
                 Value::Array(active)
             } else if method.starts_with("workspace.") || method.starts_with("git.") {
-                let (_home, _agent, root) = resolve_workspace_target(db, &params).await?;
+                let (home, _agent, root) = resolve_workspace_target(db, &params).await?;
+                if method == "git.switch" && !sessions.active_runs(&home, None).is_empty() {
+                    bail!("cannot switch branches while an agent run is active");
+                }
                 let method_name = method.clone();
                 spawn_blocking(move || workspace::call(&root, &method_name, params)).await??
             } else {
@@ -567,8 +668,30 @@ pub(crate) async fn dispatch(
             text,
             permission_mode,
             model,
+            config,
+            mode,
         } => {
             ensure!(!text.trim().is_empty(), "empty prompt");
+            ensure!(config.len() <= 16, "too many config values");
+            if let Some(mode) = &mode {
+                ensure!(!mode.is_empty() && mode.len() <= 128, "invalid mode");
+            }
+            for item in &config {
+                ensure!(
+                    !item.id.is_empty()
+                        && item.id.len() <= 128
+                        && !item.value.is_empty()
+                        && item.value.len() <= 256,
+                    "invalid config value"
+                );
+            }
+            let configs: Vec<fovea_acp::ConfigValue> = config
+                .into_iter()
+                .map(|item| fovea_acp::ConfigValue {
+                    id: item.id,
+                    value: item.value,
+                })
+                .collect();
             let prepared = {
                 let (home, conversation, agent_id, text) = (
                     home_id.clone(),
@@ -614,6 +737,9 @@ pub(crate) async fn dispatch(
                     agent_text,
                     permission_mode,
                     session_id,
+                    model.clone(),
+                    configs,
+                    mode,
                 )
                 .await?;
             let (h, c, a, t, id_for_run) = (
@@ -919,5 +1045,21 @@ mod tests {
             !result["value"].as_array().unwrap().is_empty(),
             "homes.list must return the default home"
         );
+    }
+
+    #[test]
+    fn version_summary_prefers_stdout_and_bounds_length() {
+        assert_eq!(
+            summarize_version("  agent 1.2.3 \nsecond\n", "warn"),
+            "agent 1.2.3"
+        );
+        assert_eq!(
+            summarize_version("  \n", "  failed to start\n"),
+            "failed to start"
+        );
+        let long = "x".repeat(200);
+        let summary = summarize_version(&long, "");
+        assert_eq!(summary.chars().count(), 161);
+        assert!(summary.ends_with('…'));
     }
 }

@@ -1,3 +1,4 @@
+use crate::{AgentCommand, AgentConfigOption, AgentMode, ModelChoice};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -80,6 +81,13 @@ pub(crate) async fn run(
         next_rpc_id: 1,
         next_permission_seq: 1,
         pending_permissions: Vec::new(),
+        model_option: None,
+        config_options: Vec::new(),
+        modes: Vec::new(),
+        current_mode: None,
+        modes_advertised: false,
+        available_commands: Vec::new(),
+        commands_advertised: false,
     };
 
     let mut pending_commands = VecDeque::new();
@@ -236,6 +244,143 @@ struct Session {
     next_rpc_id: u64,
     next_permission_seq: u64,
     pending_permissions: Vec<PendingPermission>,
+    model_option: Option<ModelOption>,
+    config_options: Vec<AgentConfigOption>,
+    modes: Vec<AgentMode>,
+    current_mode: Option<String>,
+    modes_advertised: bool,
+    available_commands: Vec<AgentCommand>,
+    commands_advertised: bool,
+}
+
+#[derive(Clone)]
+struct ModelOption {
+    id: String,
+    current: Option<String>,
+    values: Vec<ModelChoice>,
+}
+
+fn parse_config_options(value: &Value) -> (Option<ModelOption>, Vec<AgentConfigOption>) {
+    let mut model = None;
+    let mut configs = Vec::new();
+    let Some(options) = value.get("configOptions").and_then(Value::as_array) else {
+        return (model, configs);
+    };
+    for option in options {
+        let Some(id) = option.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if option
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind != "select")
+        {
+            continue;
+        }
+        let category = option.get("category").and_then(Value::as_str);
+        let current = option
+            .get("currentValue")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut values = Vec::new();
+        if let Some(choices) = option.get("options") {
+            collect_select_values(choices, &mut values);
+        }
+        let is_model = category == Some("model") || (category.is_none() && id == "model");
+        if is_model {
+            if model.is_none() {
+                model = Some(ModelOption {
+                    id: id.to_owned(),
+                    current,
+                    values,
+                });
+            }
+        } else if !values.is_empty()
+            && !configs
+                .iter()
+                .any(|config: &AgentConfigOption| config.id == id)
+        {
+            let name = option
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(id);
+            configs.push(AgentConfigOption {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                current,
+                values,
+            });
+        }
+    }
+    (model, configs)
+}
+
+fn parse_modes(value: &Value) -> Option<(Vec<AgentMode>, Option<String>)> {
+    let modes = value.get("modes")?;
+    if !modes.is_object() {
+        return None;
+    }
+    let current = modes
+        .get("currentModeId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let mut available = Vec::new();
+    if let Some(raw) = modes.get("availableModes").and_then(Value::as_array) {
+        for item in raw {
+            let Some(id) = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
+                continue;
+            };
+            if available.iter().any(|mode: &AgentMode| mode.id == id) {
+                continue;
+            }
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(id);
+            let description = item
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            available.push(AgentMode {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                description,
+            });
+        }
+    }
+    Some((available, current))
+}
+
+fn collect_select_values(options: &Value, out: &mut Vec<ModelChoice>) {
+    let Some(items) = options.as_array() else {
+        return;
+    };
+    for item in items {
+        if let Some(group) = item.get("options") {
+            collect_select_values(group, out);
+            continue;
+        }
+        if let Some(value) = item.get("value").and_then(Value::as_str) {
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(value);
+            out.push(ModelChoice {
+                value: value.to_owned(),
+                name: name.to_owned(),
+            });
+        }
+    }
 }
 
 struct ActivePrompt {
@@ -300,6 +445,7 @@ enum CommandOutcome {
 
 enum SessionUpdate {
     Delta(String),
+    Thought(String),
     Tool(ToolUpdate),
     Plan(Vec<PlanEntry>),
 }
@@ -395,18 +541,21 @@ impl Session {
                     json!({ "sessionId": resume, "cwd": cwd, "mcpServers": [] }),
                 )
                 .await?;
-            if let Ok(Some(response)) = self
+            let Some(response) = self
                 .wait_for_response(load_id, deadline, "session/load", commands, pending)
-                .await
-            {
-                self.session_id = response
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or(resume);
-                return Ok(true);
-            }
+                .await?
+            else {
+                bail!("agent did not complete session/load for '{resume}'");
+            };
+            self.session_id = response
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .unwrap_or(resume);
+            self.set_advertised_config(&response);
+            self.set_advertised_modes(&response);
+            return Ok(true);
         }
         let session_new_id = self
             .send_request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
@@ -423,7 +572,88 @@ impl Session {
             .filter(|session_id| !session_id.is_empty())
             .ok_or_else(|| anyhow!("ACP session/new response is missing sessionId"))?;
         self.session_id = session_id.to_owned();
+        self.set_advertised_config(&session_new);
+        self.set_advertised_modes(&session_new);
         Ok(true)
+    }
+
+    fn set_advertised_config(&mut self, value: &Value) -> bool {
+        if value
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .is_none()
+        {
+            return false;
+        }
+        let (model, configs) = parse_config_options(value);
+        self.model_option = model;
+        self.config_options = configs;
+        true
+    }
+
+    fn set_advertised_modes(&mut self, value: &Value) -> bool {
+        let Some((modes, current)) = parse_modes(value) else {
+            return false;
+        };
+        self.modes = modes;
+        self.current_mode = current;
+        self.modes_advertised = true;
+        true
+    }
+
+    fn record_mode(&mut self, message: &Value) -> bool {
+        if message.get("method").and_then(Value::as_str) != Some("session/update") {
+            return false;
+        }
+        let Some(params) = message.get("params") else {
+            return false;
+        };
+        if params.get("sessionId").and_then(Value::as_str) != Some(self.session_id.as_str()) {
+            return false;
+        }
+        let Some(update) = params.get("update") else {
+            return false;
+        };
+        if update.get("sessionUpdate").and_then(Value::as_str) != Some("current_mode_update") {
+            return false;
+        }
+        let Some(mode) = update
+            .get("currentModeId")
+            .and_then(Value::as_str)
+            .filter(|mode| !mode.is_empty())
+        else {
+            return false;
+        };
+        self.current_mode = Some(mode.to_owned());
+        true
+    }
+
+    fn config_event(&self, id: &str) -> Event {
+        Event::Config {
+            id: id.to_owned(),
+            current: self
+                .model_option
+                .as_ref()
+                .and_then(|option| option.current.clone()),
+            models: self
+                .model_option
+                .as_ref()
+                .map(|option| option.values.clone())
+                .unwrap_or_default(),
+            configs: self.config_options.clone(),
+            mode: self.current_mode.clone(),
+            modes: self.modes.clone(),
+        }
+    }
+
+    fn record_commands(&mut self, message: &Value) -> bool {
+        if let Some(commands) = parse_commands_update(message, &self.session_id) {
+            self.available_commands = commands;
+            self.commands_advertised = true;
+            true
+        } else {
+            false
+        }
     }
 
     async fn wait_for_response(
@@ -451,11 +681,15 @@ impl Session {
                         AgentEvent::Message(message) => {
                             if message.get("method").is_some() {
                                 // Agent-initiated request during setup;
-                                // notifications are ignored. No prompt is
+                                // notifications are recorded for the first
+                                // prompt (advertised commands). No prompt is
                                 // active yet, so permission requests are
                                 // answered as cancelled.
                                 if message.get("id").is_some() {
                                     self.handle_setup_request(&message).await?;
+                                } else {
+                                    let _ = self.record_commands(&message);
+                                    let _ = self.record_mode(&message);
                                 }
                                 continue;
                             }
@@ -520,7 +754,14 @@ impl Session {
         loop {
             if let Some(command) = pending.pop_front() {
                 match self
-                    .handle_command(Some(command), &mut active, &events, prompt_timeout)
+                    .handle_command(
+                        Some(command),
+                        &mut active,
+                        &events,
+                        &mut commands,
+                        &mut pending,
+                        prompt_timeout,
+                    )
                     .await
                 {
                     CommandOutcome::Continue => continue,
@@ -536,7 +777,14 @@ impl Session {
             tokio::select! {
                 command = commands.recv() => {
                     match self
-                        .handle_command(command, &mut active, &events, prompt_timeout)
+                        .handle_command(
+                            command,
+                            &mut active,
+                            &events,
+                            &mut commands,
+                            &mut pending,
+                            prompt_timeout,
+                        )
                         .await
                     {
                         CommandOutcome::Continue => {}
@@ -560,6 +808,23 @@ impl Session {
                                         fatal = Some(error.context("failed to answer agent request"));
                                         break;
                                     }
+                                } else if self.record_commands(&message) {
+                                    if let Some(prompt) = active.as_ref() {
+                                        let event = Event::Commands {
+                                            id: prompt.id.clone(),
+                                            commands: self.available_commands.clone(),
+                                        };
+                                        if events.send(event).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                } else if self.record_mode(&message) {
+                                    if let Some(prompt) = active.as_ref() {
+                                        let event = self.config_event(&prompt.id);
+                                        if events.send(event).await.is_err() {
+                                            break;
+                                        }
+                                    }
                                 } else if let Some(update) =
                                     parse_session_update(&message, &self.session_id)
                                 {
@@ -573,6 +838,15 @@ impl Session {
                                                     continue;
                                                 }
                                                 Event::Delta {
+                                                    id: prompt.id.clone(),
+                                                    text,
+                                                }
+                                            }
+                                            SessionUpdate::Thought(text) => {
+                                                if text.is_empty() {
+                                                    continue;
+                                                }
+                                                Event::Thought {
                                                     id: prompt.id.clone(),
                                                     text,
                                                 }
@@ -685,11 +959,14 @@ impl Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn handle_command(
         &mut self,
         command: Option<Command>,
         active: &mut Option<ActivePrompt>,
         events: &mpsc::Sender<Event>,
+        commands: &mut mpsc::Receiver<Command>,
+        pending: &mut VecDeque<Command>,
         prompt_timeout: Option<Duration>,
     ) -> CommandOutcome {
         match command {
@@ -708,6 +985,9 @@ impl Session {
                 id,
                 text,
                 permission_mode,
+                model,
+                configs,
+                mode,
             }) => {
                 if active.is_some() {
                     if events
@@ -721,6 +1001,81 @@ impl Session {
                         return CommandOutcome::Stop;
                     }
                     return CommandOutcome::Continue;
+                }
+
+                if self.commands_advertised {
+                    let event = Event::Commands {
+                        id: id.clone(),
+                        commands: self.available_commands.clone(),
+                    };
+                    if events.send(event).await.is_err() {
+                        return CommandOutcome::Stop;
+                    }
+                }
+                let advertised = self.model_option.is_some()
+                    || !self.config_options.is_empty()
+                    || self.modes_advertised;
+                let has_requested = model.is_some() || !configs.is_empty() || mode.is_some();
+                if advertised || has_requested {
+                    let config = self.config_event(&id);
+                    if events.send(config).await.is_err() {
+                        return CommandOutcome::Stop;
+                    }
+                }
+                for value in &configs {
+                    if let Err(error) = self
+                        .apply_config_value(
+                            &value.id,
+                            &value.value,
+                            commands,
+                            pending,
+                            prompt_timeout,
+                        )
+                        .await
+                    {
+                        let _ = events
+                            .send(Event::Error {
+                                id,
+                                message: format!("{error:#}"),
+                            })
+                            .await;
+                        return CommandOutcome::Continue;
+                    }
+                }
+                if let Some(requested) = mode.as_deref()
+                    && let Err(error) = self
+                        .apply_mode(requested, commands, pending, prompt_timeout)
+                        .await
+                {
+                    let _ = events
+                        .send(Event::Error {
+                            id,
+                            message: format!("{error:#}"),
+                        })
+                        .await;
+                    return CommandOutcome::Continue;
+                }
+                if let Some(requested) = model.as_deref()
+                    && let Err(error) = self
+                        .apply_model(requested, commands, pending, prompt_timeout)
+                        .await
+                {
+                    let _ = events
+                        .send(Event::Error {
+                            id,
+                            message: format!("{error:#}"),
+                        })
+                        .await;
+                    return CommandOutcome::Continue;
+                }
+                let advertised_now = self.model_option.is_some()
+                    || !self.config_options.is_empty()
+                    || self.modes_advertised;
+                if has_requested && advertised_now {
+                    let config = self.config_event(&id);
+                    if events.send(config).await.is_err() {
+                        return CommandOutcome::Stop;
+                    }
                 }
 
                 let rpc_id = self.next_id();
@@ -839,6 +1194,211 @@ impl Session {
         }
     }
 
+    /// Applies a requested model through the agent's advertised session config
+    /// selector. Agents without a model selector keep their own default.
+    async fn apply_model(
+        &mut self,
+        requested: &str,
+        commands: &mut mpsc::Receiver<Command>,
+        pending: &mut VecDeque<Command>,
+        timeout: Option<Duration>,
+    ) -> Result<()> {
+        let Some(option) = self.model_option.clone() else {
+            bail!("agent does not advertise a model selector; cannot apply model '{requested}'");
+        };
+        self.apply_config_value(&option.id, requested, commands, pending, timeout)
+            .await
+    }
+
+    /// Applies an advertised ACP session mode through `session/set_mode`.
+    async fn apply_mode(
+        &mut self,
+        requested: &str,
+        commands: &mut mpsc::Receiver<Command>,
+        pending: &mut VecDeque<Command>,
+        timeout: Option<Duration>,
+    ) -> Result<()> {
+        if !self.modes_advertised {
+            bail!("agent does not advertise session modes");
+        }
+        if self.current_mode.as_deref() == Some(requested) {
+            return Ok(());
+        }
+        if !self.modes.iter().any(|mode| mode.id == requested) {
+            bail!("mode '{requested}' is not offered by this agent");
+        }
+        let rpc_id = self
+            .send_request(
+                "session/set_mode",
+                json!({
+                    "sessionId": self.session_id,
+                    "modeId": requested,
+                }),
+            )
+            .await?;
+        let deadline = timeout.map(|duration| Instant::now() + duration);
+        loop {
+            tokio::select! {
+                event = self.agent_rx.recv() => {
+                    match event {
+                        Some(AgentEvent::Message(message)) => {
+                            if message.get("method").is_some() {
+                                if message.get("id").is_some() {
+                                    self.handle_setup_request(&message).await?;
+                                } else {
+                                    let _ = self.record_commands(&message);
+                                    let _ = self.record_mode(&message);
+                                }
+                                continue;
+                            }
+                            if message.get("id").and_then(Value::as_u64) != Some(rpc_id) {
+                                continue;
+                            }
+                            if let Some(error) = message.get("error") {
+                                bail!("ACP session/set_mode failed: {}", agent_error_message(error));
+                            }
+                            if let Some(result) = message.get("result") {
+                                self.set_advertised_modes(result);
+                            }
+                            self.current_mode = Some(requested.to_owned());
+                            return Ok(());
+                        }
+                        Some(AgentEvent::Eof) => bail!("agent closed its output while setting mode"),
+                        Some(AgentEvent::ReadError(error)) | Some(AgentEvent::WriteError(error)) => {
+                            bail!("agent channel failed while setting mode: {error}");
+                        }
+                        None => bail!("agent closed while setting mode"),
+                    }
+                }
+                command = commands.recv() => {
+                    match command {
+                        Some(command) => pending.push_back(command),
+                        None => bail!("shutting down while setting mode"),
+                    }
+                }
+                _ = async {
+                    match deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => bail!("mode selection timed out"),
+            }
+        }
+    }
+
+    /// Applies one advertised select config value before a prompt starts.
+    async fn apply_config_value(
+        &mut self,
+        config_id: &str,
+        requested: &str,
+        commands: &mut mpsc::Receiver<Command>,
+        pending: &mut VecDeque<Command>,
+        timeout: Option<Duration>,
+    ) -> Result<()> {
+        let advertised = if let Some(option) = self
+            .config_options
+            .iter()
+            .find(|option| option.id == config_id)
+        {
+            Some((option.current.clone(), option.values.clone()))
+        } else {
+            self.model_option
+                .as_ref()
+                .filter(|option| option.id == config_id)
+                .map(|option| (option.current.clone(), option.values.clone()))
+        };
+        let Some((current, values)) = advertised else {
+            bail!("config option '{config_id}' is not offered by this agent");
+        };
+        if current.as_deref() == Some(requested) {
+            return Ok(());
+        }
+        if !values.iter().any(|choice| choice.value == requested) {
+            let is_model = self
+                .model_option
+                .as_ref()
+                .is_some_and(|option| option.id == config_id);
+            if is_model {
+                bail!("model '{requested}' is not offered by this agent");
+            }
+            bail!("value '{requested}' is not offered for config option '{config_id}'");
+        }
+        let rpc_id = self
+            .send_request(
+                "session/set_config_option",
+                json!({
+                    "sessionId": self.session_id,
+                    "configId": config_id,
+                    "value": requested,
+                }),
+            )
+            .await?;
+        let deadline = timeout.map(|duration| Instant::now() + duration);
+        loop {
+            tokio::select! {
+                event = self.agent_rx.recv() => {
+                    match event {
+                        Some(AgentEvent::Message(message)) => {
+                            if message.get("method").is_some() {
+                                if message.get("id").is_some() {
+                                    self.handle_setup_request(&message).await?;
+                                } else {
+                                    let _ = self.record_commands(&message);
+                                    let _ = self.record_mode(&message);
+                                }
+                                continue;
+                            }
+                            if message.get("id").and_then(Value::as_u64) != Some(rpc_id) {
+                                continue;
+                            }
+                            if let Some(error) = message.get("error") {
+                                bail!("ACP session/set_config_option failed: {}", agent_error_message(error));
+                            }
+                            let updated = message
+                                .get("result")
+                                .filter(|result| result.get("configOptions").is_some())
+                                .filter(|result| self.set_advertised_config(result));
+                            if updated.is_none() {
+                                if let Some(option) = self
+                                    .config_options
+                                    .iter_mut()
+                                    .find(|option| option.id == config_id)
+                                {
+                                    option.current = Some(requested.to_owned());
+                                }
+                                if let Some(option) = self
+                                    .model_option
+                                    .as_mut()
+                                    .filter(|option| option.id == config_id)
+                                {
+                                    option.current = Some(requested.to_owned());
+                                }
+                            }
+                            return Ok(());
+                        }
+                        Some(AgentEvent::Eof) => bail!("agent closed its output while updating config"),
+                        Some(AgentEvent::ReadError(error)) | Some(AgentEvent::WriteError(error)) => {
+                            bail!("agent channel failed while updating config: {error}");
+                        }
+                        None => bail!("agent closed while updating config"),
+                    }
+                }
+                command = commands.recv() => {
+                    match command {
+                        Some(command) => pending.push_back(command),
+                        None => bail!("shutting down while updating config"),
+                    }
+                }
+                _ = async {
+                    match deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => bail!("config update timed out"),
+            }
+        }
+    }
+
     /// Sends `session/cancel` for the active prompt and answers every pending
     /// permission request for it with `cancelled`. Pending requests are
     /// removed first so a racing decision cannot answer them twice.
@@ -952,6 +1512,43 @@ fn session_update_text_only(update: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn parse_commands_update(message: &Value, session_id: &str) -> Option<Vec<AgentCommand>> {
+    if message.get("method").and_then(Value::as_str) != Some("session/update") {
+        return None;
+    }
+    let params = message.get("params")?;
+    if params.get("sessionId").and_then(Value::as_str) != Some(session_id) {
+        return None;
+    }
+    let update = params.get("update")?;
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("available_commands_update") {
+        return None;
+    }
+    let raw = update.get("availableCommands")?.as_array()?;
+    let mut commands: Vec<AgentCommand> = Vec::new();
+    for item in raw {
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())?;
+        if commands.iter().any(|command| command.name == name) {
+            continue;
+        }
+        let description = item
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        commands.push(AgentCommand {
+            name: name.to_owned(),
+            description,
+        });
+    }
+    Some(commands)
+}
+
 fn parse_session_update(message: &Value, session_id: &str) -> Option<SessionUpdate> {
     if message.get("method").and_then(Value::as_str) != Some("session/update") {
         return None;
@@ -963,6 +1560,7 @@ fn parse_session_update(message: &Value, session_id: &str) -> Option<SessionUpda
     let update = params.get("update")?;
     match update.get("sessionUpdate").and_then(Value::as_str)? {
         "agent_message_chunk" => session_update_text_only(update).map(SessionUpdate::Delta),
+        "agent_thought_chunk" => session_update_text_only(update).map(SessionUpdate::Thought),
         "tool_call" | "tool_call_update" => {
             let call_id = update
                 .get("toolCallId")

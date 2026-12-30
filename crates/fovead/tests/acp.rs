@@ -620,9 +620,9 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
                 "homeId": home_id,
                 "name": "Custom Agent",
                 "executable": mock,
-                "args": ["basic", scratch],
+                "args": ["model_config", scratch],
                 "projectId": project_id,
-                "model": "test-model",
+                "model": "model-1",
                 "permissionMode": "ask"
             }),
         )
@@ -645,13 +645,13 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
                 "homeId": home_id,
                 "conversationId": line_id,
                 "agentId": agent_id,
-                "model": "override-model",
+                "model": "model-2",
                 "permissionMode": "full_access"
             }),
         )
         .await;
     assert_eq!(scope["agentId"], agent_id);
-    assert_eq!(scope["model"], "override-model");
+    assert_eq!(scope["model"], "model-2");
     assert_eq!(scope["permissionMode"], "full_access");
 
     let bound = client
@@ -733,7 +733,7 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
     let runs = store.list_runs(&home_id, &line_id).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].permission_mode, "full_access");
-    assert_eq!(runs[0].model.as_deref(), Some("override-model"));
+    assert_eq!(runs[0].model.as_deref(), Some("model-2"));
 
     let cleared = client
         .rpc(
@@ -1567,4 +1567,116 @@ async fn rejected_prompts_do_not_persist_phantom_user_messages() {
         collect_terminal(&mut client).await,
         vec![json!({"type":"error","id":"held","seq":1,"message":"cancelled"})]
     );
+}
+
+#[tokio::test]
+async fn prompt_applies_model_config_and_mode_before_running() {
+    let env = Env::new();
+    let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation_id = new_line(&env, &home_id, "Tuned chat");
+    let daemon = env
+        .start(vec![AgentSpec::new("tuned", &home_id, "model_config")])
+        .await;
+    let mut client = daemon.connect().await;
+    let mut frame = prompt_frame(
+        "run-tuned",
+        &home_id,
+        &conversation_id,
+        "tuned",
+        "hello",
+        None,
+    );
+    frame["model"] = json!("model-2");
+    frame["config"] = json!([{"id":"thought_level","value":"high"}]);
+    frame["mode"] = json!("plan");
+    client.send(frame).await;
+    let events = collect_terminal(&mut client).await;
+    let configs: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "config")
+        .collect();
+    assert_eq!(configs.len(), 2, "events: {events:?}");
+    assert_eq!(configs[0]["current"], "model-1");
+    assert_eq!(configs[0]["mode"], "default");
+    assert_eq!(configs[1]["current"], "model-2");
+    assert_eq!(configs[1]["configs"][0]["id"], "thought_level");
+    assert_eq!(configs[1]["configs"][0]["current"], "high");
+    assert_eq!(configs[1]["mode"], "plan");
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "delta" && event["text"] == "model-2")
+    );
+    assert_eq!(events.last().unwrap()["type"], "done");
+}
+
+#[tokio::test]
+async fn reset_session_clears_stored_acp_session_and_next_prompt_starts_fresh() {
+    let env = Env::new();
+    let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation_id = new_line(&env, &home_id, "Reset chat");
+    let daemon = env
+        .start(vec![AgentSpec::new("fresh", &home_id, "basic")])
+        .await;
+    let mut client = daemon.connect().await;
+    client
+        .send(prompt_frame(
+            "run-before-reset",
+            &home_id,
+            &conversation_id,
+            "fresh",
+            "first",
+            None,
+        ))
+        .await;
+    let events = collect_terminal(&mut client).await;
+    assert_eq!(events.last().unwrap()["type"], "done");
+
+    let data_dir = daemon.config_path.parent().unwrap().join("data");
+    let cwd = daemon.agent_dir("fresh").to_string_lossy().into_owned();
+    {
+        let store = Store::open(&data_dir).expect("open store to inspect session id");
+        assert_eq!(
+            store
+                .agent_session(&home_id, &conversation_id, "fresh", &cwd)
+                .unwrap()
+                .as_deref(),
+            Some("mock-session")
+        );
+    }
+
+    let result = client
+        .rpc(
+            "conversations.resetSession",
+            json!({
+                "homeId": home_id,
+                "conversationId": conversation_id,
+                "agentId": "fresh"
+            }),
+        )
+        .await;
+    assert_eq!(result, json!({"cleared": 1}));
+    {
+        let store = Store::open(&data_dir).expect("open store after reset");
+        assert_eq!(
+            store
+                .agent_session(&home_id, &conversation_id, "fresh", &cwd)
+                .unwrap(),
+            None
+        );
+    }
+
+    client
+        .send(prompt_frame(
+            "run-after-reset",
+            &home_id,
+            &conversation_id,
+            "fresh",
+            "second",
+            None,
+        ))
+        .await;
+    let events = collect_terminal(&mut client).await;
+    assert_eq!(events.last().unwrap()["type"], "done");
+    assert_eq!(daemon.prompt_texts("fresh"), vec!["first", "second"]);
 }

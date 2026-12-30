@@ -1707,23 +1707,72 @@ fn human_rank(reason: Option<Reason>) -> u8 {
     }
 }
 
+fn blocked_dependents(
+    id: &str,
+    dependents: &HashMap<String, Vec<String>>,
+    active: &HashSet<String>,
+) -> usize {
+    let mut seen = HashSet::new();
+    let mut queue = vec![id.to_string()];
+    while let Some(current) = queue.pop() {
+        if let Some(next) = dependents.get(&current) {
+            for dependent in next {
+                if seen.insert(dependent.clone()) {
+                    queue.push(dependent.clone());
+                }
+            }
+        }
+    }
+    seen.into_iter()
+        .filter(|dependent| active.contains(dependent))
+        .count()
+}
+
 pub(crate) fn attention_list(conn: &Connection, home_id: &str) -> Result<AttentionList> {
     let rows = load_instructions_for_home(conn, home_id)?;
-    let mut needs_human: Vec<(i64, InstructionView)> = Vec::new();
+    let mut needs_human: Vec<(i64, InstructionView, usize)> = Vec::new();
     let mut machine: Vec<InstructionView> = Vec::new();
     let mut settled: Vec<(i64, InstructionView)> = Vec::new();
+    let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
+    for row in &rows {
+        for dependency in &row.dependencies {
+            if let Dependency::Instruction { instruction_id } = dependency {
+                dependents
+                    .entry(instruction_id.clone())
+                    .or_default()
+                    .push(row.id.clone());
+            }
+        }
+    }
+    let mut active: HashSet<String> = HashSet::new();
+    let mut views: Vec<(&InstructionRow, InstructionView)> = Vec::with_capacity(rows.len());
     for row in &rows {
         let view = instruction_view(conn, row)?;
+        if matches!(
+            view.status,
+            Status::NeedsHuman | Status::WaitingMachine | Status::Ready | Status::Running
+        ) {
+            active.insert(row.id.clone());
+        }
+        views.push((row, view));
+    }
+    for (row, view) in views {
         match view.status {
-            Status::NeedsHuman => needs_human.push((row.seq, view)),
+            Status::NeedsHuman => {
+                let blocked = blocked_dependents(&row.id, &dependents, &active);
+                needs_human.push((row.seq, view, blocked));
+            }
             Status::WaitingMachine | Status::Ready | Status::Running => machine.push(view),
             Status::Completed | Status::Failed | Status::Cancelled => {
                 settled.push((row.seq, view));
             }
         }
     }
-    needs_human.sort_by_key(|(seq, view)| (human_rank(view.reason), *seq));
-    let needs_human: Vec<InstructionView> = needs_human.into_iter().map(|(_, view)| view).collect();
+    needs_human.sort_by_key(|(seq, view, blocked)| {
+        (human_rank(view.reason), std::cmp::Reverse(*blocked), *seq)
+    });
+    let needs_human: Vec<InstructionView> =
+        needs_human.into_iter().map(|(_, view, _)| view).collect();
     settled.sort_by(|(seq_a, a), (seq_b, b)| {
         b.updated_at
             .cmp(&a.updated_at)

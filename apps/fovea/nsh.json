@@ -5,6 +5,12 @@
   "build": 1,
   "capabilities": {
     "clipboard": true,
+    "notifications": true,
+    "process": {
+      "execute": [
+        "fovead"
+      ]
+    },
     "network": {
       "http": [
         {
@@ -67,6 +73,10 @@
     "minSize": {
       "width": 380,
       "height": 520
+    },
+    "titleBar": {
+      "style": "hidden",
+      "height": 48
     }
   },
   "theme": {
@@ -76,13 +86,24 @@
         "scrim": "#000000",
         "font-sans": "system-ui, -apple-system, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
         "font-mono": "ui-monospace, \"SF Mono\", \"Cascadia Mono\", Menlo, Consolas, monospace",
+        "size-micro": "11px",
         "size-caption": "12px",
         "size-label": "13px",
         "size-body": "14px",
+        "size-subtitle": "15px",
         "size-title": "16px",
-        "size-heading": "22px",
+        "size-heading": "24px",
+        "size-display": "28px",
         "radius-control": "8px",
+        "radius-inner": "10px",
         "radius-panel": "14px",
+        "radius-pill": "999px",
+        "space-1": "4px",
+        "space-2": "8px",
+        "space-3": "12px",
+        "space-4": "16px",
+        "space-5": "20px",
+        "space-6": "24px",
         "space-row": "8px",
         "space-panel": "12px"
       },

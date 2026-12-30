@@ -539,6 +539,31 @@ describe("authenticated protocol", () => {
 });
 
 describe("local validation", () => {
+  test("forwards model and non-model session config prompt fields", async () => {
+    const received: any[] = [];
+    const fake = fakeFovead({
+      onRequest(frame) {
+        received.push(frame);
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send({
+      ...prompt("p-options"),
+      model: "model-2",
+      config: [{ id: "thought_level", value: "high" }],
+      mode: "plan",
+    });
+    await waitFor(() => received.find((frame) => frame.id === "p-options"), "prompt forwarded");
+    expect(recorder.errorFor("p-options")).toBeUndefined();
+    expect(received.find((frame) => frame.id === "p-options")).toMatchObject({
+      type: "prompt",
+      model: "model-2",
+      config: [{ id: "thought_level", value: "high" }],
+      mode: "plan",
+    });
+  });
+
   test("rejects malformed requests without writing them", async () => {
     const fake = fakeFovead();
     const transport = transportFor({ url: fake.url, token: TOKEN });
@@ -552,6 +577,33 @@ describe("local validation", () => {
       {
         request: { ...prompt("bad-command"), command: "rm -rf /" },
         message: "unexpected field",
+      },
+      {
+        request: { ...prompt("bad-model"), model: 42 },
+        message: "prompt.model must be a string",
+      },
+      {
+        request: { ...prompt("bad-config"), config: "thought_level=high" },
+        message: "prompt.config must be an array",
+      },
+      {
+        request: { ...prompt("bad-config-entry"), config: [{ id: "thought_level", value: "" }] },
+        message: "prompt.config entries require id and value strings",
+      },
+      {
+        request: { ...prompt("bad-mode"), mode: "" },
+        message: "prompt.mode must be a non-empty string",
+      },
+      {
+        request: { ...prompt("bad-mode-type"), mode: 7 },
+        message: "prompt.mode must be a non-empty string",
+      },
+      {
+        request: {
+          ...prompt("bad-config-unknown"),
+          config: [{ id: "thought_level", value: "high", extra: 1 }],
+        },
+        message: "prompt.config entries require id and value strings",
       },
       {
         request: {
@@ -1677,6 +1729,65 @@ describe("structured events and permission decisions", () => {
         },
         message: "permission.requestId must be a non-empty string",
       },
+      {
+        frame: {
+          type: "commands",
+          commands: [{ name: "", description: "x" }],
+        },
+        message: "commands.commands[].name must be a non-empty string",
+      },
+      {
+        frame: {
+          type: "commands",
+          commands: [{ name: "compact", description: 42 }],
+        },
+        message: "commands.commands[].description must be a string when present",
+      },
+      {
+        frame: {
+          type: "config",
+          current: null,
+          models: "model-1",
+        },
+        message: "config.models must be an array",
+      },
+      {
+        frame: {
+          type: "config",
+          current: null,
+          models: [{ value: "", name: "Model" }],
+        },
+        message: "config.models[].value must be a non-empty string",
+      },
+      {
+        frame: {
+          type: "config",
+          current: 42,
+          models: [],
+        },
+        message: "config.current must be a string or null",
+      },
+      {
+        frame: {
+          type: "config",
+          current: null,
+          models: [],
+          configs: [],
+          mode: null,
+        },
+        message: "config.modes must be an array",
+      },
+      {
+        frame: {
+          type: "config",
+          current: null,
+          models: [],
+          configs: [],
+          mode: 7,
+          modes: [],
+        },
+        message: "config.mode must be a string or null",
+      },
     ];
     for (const [index, item] of cases.entries()) {
       const id = `p-bad-structured-${index}`;
@@ -1700,6 +1811,109 @@ describe("structured events and permission decisions", () => {
       );
       expect(closed.code).toBe(4002);
     }
+  });
+
+  test("delivers streamed agent thought chunks with sequence numbers", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(JSON.stringify({ type: "thought", id: frame.id, seq: 1, text: "thinking" }));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-thought"));
+    const event = await waitFor(
+      () => recorder.events.find((item) => item.type === "thought"),
+      "thought event",
+    );
+    expect(event).toEqual({ type: "thought", id: "p-thought", seq: 1, text: "thinking" });
+  });
+
+  test("delivers agent slash commands advertised on a run", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(
+          JSON.stringify({
+            type: "commands",
+            id: frame.id,
+            seq: 1,
+            commands: [{ name: "compact", description: "Compact context" }],
+          }),
+        );
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-commands"));
+    const event = await waitFor(
+      () => recorder.events.find((item) => item.type === "commands"),
+      "commands event",
+    );
+    expect(event).toEqual({
+      type: "commands",
+      id: "p-commands",
+      seq: 1,
+      commands: [{ name: "compact", description: "Compact context" }],
+    });
+  });
+
+  test("delivers an advertised model config event before model deltas", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(
+          JSON.stringify({
+            type: "config",
+            id: frame.id,
+            seq: 1,
+            current: "model-1",
+            models: [
+              { value: "model-1", name: "Model 1" },
+              { value: "model-2", name: "" },
+            ],
+            configs: [
+              {
+                id: "thought_level",
+                name: "Reasoning",
+                current: "medium",
+                values: [{ value: "high", name: "High" }],
+              },
+            ],
+            mode: "plan",
+            modes: [{ id: "plan", name: "Plan", description: "Read-only" }],
+          }),
+        );
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-config"));
+    const event = await waitFor(
+      () => recorder.events.find((item) => item.type === "config"),
+      "config event",
+    );
+    expect(event).toEqual({
+      type: "config",
+      id: "p-config",
+      seq: 1,
+      current: "model-1",
+      models: [
+        { value: "model-1", name: "Model 1" },
+        { value: "model-2", name: "model-2" },
+      ],
+      configs: [
+        {
+          id: "thought_level",
+          name: "Reasoning",
+          current: "medium",
+          values: [{ value: "high", name: "High" }],
+        },
+      ],
+      mode: "plan",
+      modes: [{ id: "plan", name: "Plan", description: "Read-only" }],
+    });
   });
 
   test("delivers terminal output and exit without run sequence bookkeeping", async () => {

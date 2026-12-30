@@ -1,4 +1,5 @@
 import { FoveaClient } from "./client";
+import { t } from "nsh/i18n";
 import type {
   PromptRequest,
   RunEvent,
@@ -226,7 +227,7 @@ export class ConnectionRuntime {
     mode: "initial" | "reconnect",
   ): Promise<OpenOutcome> {
     const config = this.credentials;
-    if (!config) return { ok: false, message: "尚未连接" };
+    if (!config) return { ok: false, message: t("store.notConnected") };
     try {
       const transport = this.host.createTransport({
         url: config.url,

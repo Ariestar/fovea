@@ -63,9 +63,23 @@ test('client transport authenticates to fovead and forks selected context', asyn
     const homeId = homes[0].id;
     const parent = await rpc<{id:string}>('conversations.create',{homeId,title:'原话'});
     const message = await rpc<{id:string}>('messages.add',{homeId,conversationId:parent.id,text:'独立创作'});
+    const renamed = await rpc<{id:string;title:string}>('conversations.rename',{homeId,conversationId:parent.id,title:'改名后的原话'});
+    expect(renamed.id).toBe(parent.id);
+    expect(renamed.title).toBe('改名后的原话');
+    const listed = await rpc<{id:string;title:string}[]>('conversations.list',{homeId});
+    expect(listed.find((line) => line.id === parent.id)?.title).toBe('改名后的原话');
+    const found = await rpc<{conversationId:string;messageId:string;title:string;snippet:string}[]>('conversations.search',{homeId,query:'独立创作'});
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({conversationId:parent.id,messageId:message.id,title:'改名后的原话',snippet:'独立创作'});
     const fork = await rpc<{id:string}>('conversations.create',{homeId,parentId:parent.id,messageIds:[message.id],title:'分支'});
     expect(await rpc('messages.list',{homeId,conversationId:fork.id})).toEqual([{id:message.id,role:'user',text:'独立创作'}]);
     expect(await rpc('agents.list',{homeId})).toEqual([]);
+    const created = await rpc<{id:string}>('agents.create',{homeId,name:'Probe Agent',executable:process.execPath,args:[],projectId:null,model:null,permissionMode:'ask'});
+    const probe = await rpc<{ok:boolean;exists:boolean;version:string|null;detail:string|null}>('agents.probe',{homeId,agentId:created.id});
+    expect(probe.exists).toBe(true);
+    expect(probe.ok).toBe(true);
+    expect(probe.detail).toBe(null);
+    expect(probe.version).toMatch(/\d+\.\d+/);
   } finally {
     transport?.close();
     if (daemon) { daemon.kill(); await daemon.exited; }

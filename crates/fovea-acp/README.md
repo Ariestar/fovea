@@ -93,9 +93,23 @@ The bridge performs:
    requested `cwd` and no MCP servers; the created/loaded session id is reported
    through the optional `SessionNotice` callback.
 3. `session/prompt` for each `Command::Prompt`, with a single text content block.
+   When the session advertises `configOptions` select entries, the bridge first
+   applies requested non-model values (`Command::Prompt.configs`, by config id)
+   and a requested `"model"` option through `session/set_config_option`,
+   rejecting unoffered ids or values before any prompt is sent; agents without
+   a model selector keep their own default. Before each prompt the bridge emits
+   `Event::Config` with the advertised model values, current value and the other
+   select config options, so clients can replace configured guesses with what
+   the agent actually offers; an empty model list explains why a requested
+   model was ignored. ACP `modes` on the session response and
+   `current_mode_update` notifications are tracked in the same event, and a
+   requested `mode` is applied through `session/set_mode` after verifying it is
+   advertised.
 4. `session/cancel` for `Command::Cancel` and prompt timeouts.
 5. Streams `session/update` notifications for the active prompt:
-   - `agent_message_chunk` text content becomes `Event::Delta`.
+   - `agent_message_chunk` text content becomes `Event::Delta`;
+     `agent_thought_chunk` text becomes `Event::Thought` (streamed reasoning,
+     rendered collapsed in the client).
    - `tool_call` and `tool_call_update` become `Event::Tool` snapshots. Fields
      missing from an update keep the previous value for that `toolCallId`;
      `title` falls back to the call id. `details` is derived from `rawInput`

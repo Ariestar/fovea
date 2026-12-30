@@ -50,6 +50,6 @@ pub use bundle::{BUNDLE_FORMAT, BUNDLE_FORMAT_VERSION, MAX_BUNDLE_BYTES};
 pub use error::StoreError;
 pub use model::{
     AgentProfile, AgentSession, ConversationScope, Home, Line, MergeRecord, Message, MessageRole,
-    Project, RunRecord, RunStatus,
+    MessageSearchHit, Project, RunRecord, RunStatus,
 };
 pub use store::{CREDENTIALS_FILE_NAME, ExportSummary, ImportSummary, Store};
