@@ -1,7 +1,13 @@
 import { expect, open, test } from "nsh/test";
-import type { App } from "nsh/test";
+import type { App, LayoutTreeNode } from "nsh/test";
 
 const ENTRY = "./src/testing/app-entry.tsx";
+
+function findTestIds(node: LayoutTreeNode, prefix: string, out: string[] = []): string[] {
+  if (node.testID?.startsWith(prefix)) out.push(node.testID);
+  for (const child of node.children) findTestIds(child, prefix, out);
+  return out;
+}
 
 function joined(app: App): string {
   return app.texts().join("\n");
@@ -176,12 +182,13 @@ test("Right panel splits into two resizable panes and collapses back", async () 
   await connect(app);
   await app.waitUntil(() => joined(app).includes("Attention shell"));
   await app.press("id:toggle-right");
-  await app.waitFor("id:right-split-toggle");
-  await app.press("id:right-split-toggle");
-  await app.waitFor("id:right-split");
+  await app.waitFor("id:dock-split-v-dock-main");
+  await app.press("id:dock-split-v-dock-main");
+  await app.waitFor("id:workspace-dock-split");
+  await app.press("id:right-tab-terminal");
   await app.waitFor("id:terminal-open");
-  await app.press("id:right-split-toggle");
-  await app.waitFor("id:right-split", { state: "gone" });
+  await app.press("id:right-layout-reset");
+  await app.waitFor("id:workspace-dock");
 });
 
 test("Right panel browses workspace files and shows git status with diffs", async () => {
@@ -241,6 +248,11 @@ test("Terminal tab starts a workspace shell and closes it", async () => {
   await app.waitUntil(() => joined(app).includes("运行中"));
 
   await app.press("id:terminal-close");
+  await app.press("id:terminal-close-cancel");
+  await app.waitFor("id:terminal-close-confirm", { state: "gone" });
+  await app.waitFor("id:terminal-view");
+  await app.press("id:terminal-close");
+  await app.press("id:terminal-close-confirm");
   await app.waitFor("id:terminal-open");
   await app.waitUntil(() => !app.shows("id:terminal-view"));
 });
@@ -401,7 +413,9 @@ test("Model chip replaces configured guesses with models the Agent advertises", 
   await app.waitFor("id:open-workbench");
   await app.press("id:open-workbench");
   await app.press("id:workbench-tab-agents");
-  await app.waitUntil(() => joined(app).includes("Agent 声明 2 个模型"));
+  await app.waitFor("id:agent-details-agent_claude");
+  await app.press("id:agent-details-agent_claude");
+  await app.waitUntil(() => app.texts("id:agent-ledger-agent_claude-models").join(" ").includes("已声明 2 项"));
 });
 
 test("Model chip reports when the Agent advertises no model selector", async () => {
@@ -798,4 +812,218 @@ test("Markdown files toggle between source editor and rendered preview", async (
   expect(app.shows("id:workspace-file-editor")).toBe(false);
   await app.press("id:workspace-preview-toggle");
   await app.waitFor("id:workspace-file-editor");
+});
+
+test("Review width and tree visibility preserve the open document and panel size", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 820, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:right-tab-files");
+  await app.press("id:right-tab-files");
+  await app.waitFor("id:workspace-entry-README.md");
+  const initial = app.layout("id:right-panel")!.width;
+  await app.press("id:workspace-entry-README.md");
+  await app.waitFor("id:workspace-toggle-tree");
+  await app.press("id:workspace-edit");
+  await app.press("id:workspace-toggle-tree");
+  await app.waitFor("id:workspace-file-search", { state: "gone" });
+  await app.press("id:right-wide-toggle");
+  await app.waitUntil(() => (app.layout("id:right-panel")?.width ?? 0) > initial + 100);
+  expect(app.shows("id:workspace-save")).toBe(true);
+  await app.press("id:right-wide-toggle");
+  await app.waitUntil(() => app.layout("id:right-panel")?.width === initial);
+  await app.press("id:workspace-cancel");
+  await app.press("id:workspace-tab-close-README.md");
+  await app.waitFor("id:workspace-entry-README.md");
+  expect(app.shows("id:workspace-file-path")).toBe(false);
+  await app.press("id:right-open-git");
+  await app.waitFor("id:git-change-src/main.ts");
+});
+
+test("Terminal shortcut toggles the workspace without changing the draft", async () => {
+  const app = await open(ENTRY, { width: 1100, height: 760, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.type("id:composer", "keep this");
+  await app.keyboard.press("Control+`");
+  await app.waitFor("id:right-panel");
+  expect(app.accessibility("id:right-tab-terminal")?.selected).toBe(true);
+  await app.keyboard.press("Control+`");
+  await app.waitFor("id:right-panel", { state: "gone" });
+  expect(app.value("id:composer")).toBe("keep this");
+});
+
+test("A decision has one visible entry and stays available when navigation closes", async () => {
+  const app = await open(ENTRY, { width: 1100, height: 760, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.waitFor("id:attention-item-instr_docs");
+  expect(app.shows("id:conversation-decision")).toBe(false);
+  const row = app.layout("id:attention-item-instr_docs")!;
+  const reason = app.layout("id:attention-reason-instr_docs")!;
+  expect(reason.y + reason.height).toBeLessThanOrEqual(row.y + row.height);
+  await app.press("id:toggle-sidebar");
+  await app.waitFor("id:conversation-decision-open");
+  await app.press("id:conversation-decision-open");
+  await app.waitFor("id:instruction-detail-title");
+});
+
+test("F6 cycles visible areas in both directions and skips closed panels", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 800, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.type("id:composer", "hold");
+  await app.keyboard.press("f6");
+  await app.keyboard.press("shift+f6");
+  await app.keyboard.press("x");
+  expect(app.value("id:composer")).toBe("holdx");
+  await app.press("id:toggle-right");
+  await app.press("id:toggle-sidebar");
+  await app.keyboard.press("f6");
+  await app.keyboard.press("f6");
+  await app.keyboard.press("y");
+  expect(app.value("id:composer")).toBe("holdxy");
+});
+
+test("File navigation preserves forward history and pinned order", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows" });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:right-tab-files");
+  await app.press("id:right-tab-files");
+  await app.waitFor("id:workspace-entry-README.md");
+  await app.press("id:workspace-entry-README.md");
+  await app.waitFor("id:file-pin");
+  await app.press("id:workspace-entry-src");
+  await app.waitFor("id:workspace-entry-src/main.ts");
+  await app.press("id:workspace-entry-src/main.ts");
+  await app.waitFor("id:file-back");
+  await app.press("id:file-pin");
+  const main = "id:workspace-tab-src/main.ts";
+  const readme = "id:workspace-tab-README.md";
+  await app.waitUntil(() => app.layout(main)!.x < app.layout(readme)!.x);
+  await app.press("id:file-back");
+  await app.waitUntil(() => app.texts("id:workspace-file-path").join("").includes("README.md"));
+  await app.press("id:file-forward");
+  await app.waitUntil(() => app.texts("id:workspace-file-path").join("").includes("src/main.ts"));
+  expect(app.accessibility("id:file-pin")?.selected).toBe(true);
+});
+
+test("Settings search finds agent resources and opens their inventory", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows" });
+  await connect(app);
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-search");
+  await app.type("id:settings-search", "MCP");
+  await app.submit("id:settings-search");
+  await app.waitFor("id:workbench-tab-agents");
+  await app.press("id:workbench-tab-agents");
+  await app.waitFor("id:agent-details-agent_claude");
+  await app.press("id:agent-details-agent_claude");
+  await app.waitFor("id:agent-resource-search-agent_claude");
+  expect(app.shows("id:settings-tab-about")).toBe(false);
+});
+
+test("Overview defaults to agent operations without opening the editor", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 820, platform: "windows" });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:workspace-overview");
+  expect(app.shows("id:workspace-file-editor")).toBe(false);
+  expect(app.texts("id:overview-agent").join(" ")).toContain("Claude Code");
+  await app.waitFor("id:overview-changes");
+  await app.press("id:overview-changes");
+  await app.waitFor("id:git-change-src/main.ts");
+  await app.waitFor("id:git-diff-view");
+});
+
+test("Pull request page shows body, authorship and native checks", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 820, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:overview-checks");
+  await app.waitUntil(() => app.texts("id:overview-checks").join(" ").includes("2/3"));
+  await app.press("id:overview-checks");
+  await app.waitFor("id:pull-request-page");
+  expect(joined(app)).toContain("Attention workspace");
+  expect(app.texts("id:pull-request-body").join(" ")).toContain("Native controls");
+  expect(app.texts("id:pull-request-checks").join(" ")).toContain("2/3");
+  expect(app.texts("id:pull-request-files").join(" ")).toContain("src/main.ts");
+  expect(app.texts("id:pull-request-commits").join(" ")).toContain("attention workspace");
+  await app.press("id:pull-request-ask");
+  await app.waitFor("id:pull-request-page", { state: "gone" });
+  expect(app.value("id:composer")).toContain("Review PR demo/fovea #12");
+});
+
+test("Dock splits recursively in both directions and moves tabs", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:dock-split-h-dock-main");
+  await app.press("id:dock-split-v-dock-main");
+  await app.waitFor("id:workspace-dock-split");
+  await app.press("id:right-tab-terminal");
+  await app.press("id:dock-split-h-dock-main");
+  expect(app.shows("id:right-tab-terminal")).toBe(true);
+  expect(app.shows("id:right-tab-git")).toBe(true);
+  await app.press("id:right-layout-reset");
+  await app.waitFor("id:workspace-dock");
+  expect(app.shows("id:right-tab-files")).toBe(true);
+});
+
+test("Dock tabs move between leaves by drag", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:dock-split-v-dock-main");
+  await app.press("id:dock-split-v-dock-main");
+  await app.waitFor("id:workspace-dock-split");
+  const ids = findTestIds(app.layoutTree()[0], "dock-leaf-");
+  const target = ids.find((id) => id !== "dock-leaf-dock-main");
+  if (!target) throw new Error("missing second dock leaf");
+  await app.drag("id:right-tab-terminal", "id:" + target);
+  await app.waitFor("id:right-tab-terminal");
+  expect(app.texts("id:" + target).join(" ")).toContain("终端");
+});
+
+test("Saved layout documents switch without hardcoded work modes", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:right-layout-menu");
+  await app.press("id:right-layout-menu");
+  await app.type("id:dock-layout-name", "Review layout");
+  await app.press("id:dock-layout-save");
+  await app.waitFor("id:dock-layout-save", { state: "gone" });
+  await app.press("id:dock-split-v-dock-main");
+  await app.waitFor("id:workspace-dock-split");
+  await app.press("id:right-layout-menu");
+  await app.press("id:dock-layout-default");
+  await app.waitFor("id:workspace-dock");
+  await app.press("id:right-layout-menu");
+  await app.press("text:Review layout");
+  await app.waitFor("id:workspace-dock-split");
+  expect(app.shows("id:right-tab-overview")).toBe(true);
+});
+
+test("Narrow workspace disables horizontal splits instead of creating tiny panes", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:dock-split-h-dock-main");
+  await app.press("id:dock-split-h-dock-main");
+  expect(app.shows("id:workspace-dock-split")).toBe(false);
+  await app.press("id:dock-split-v-dock-main");
+  await app.waitFor("id:workspace-dock-split");
+});
+
+test("Closing a companion panel returns to the previous context", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:right-tab-overview");
+  await app.press("id:right-tab-git");
+  await app.press("id:right-tab-terminal");
+  await app.waitFor("id:dock-close-terminal");
+  await app.press("id:dock-close-terminal");
+  await app.waitFor("id:right-tab-git");
+  expect(app.accessibility("id:right-tab-git")?.selected).toBe(true);
 });

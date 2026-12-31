@@ -39,8 +39,8 @@ const PRESETS: &[Preset] = &[
         id: "codex",
         interactive: "codex",
         name: "Codex",
-        binaries: &["codex-acp.exe", "codex-acp"],
-        args: &[],
+        binaries: &["codex.exe", "codex"],
+        args: &["app-server"],
     },
     Preset {
         id: "opencode",
@@ -87,13 +87,7 @@ const PRESETS: &[Preset] = &[
 ];
 /// Resolves a stored agent profile to the known adapter preset that owns its
 /// native system configuration layout.
-pub fn preset_id_for(profile_id: &str, executable: &Path) -> Option<&'static str> {
-    if let Some(preset) = PRESETS
-        .iter()
-        .find(|preset| preset.id.eq_ignore_ascii_case(profile_id))
-    {
-        return Some(preset.id);
-    }
+pub fn preset_id_for(executable: &Path) -> Option<&'static str> {
     let name = executable.file_name()?.to_str()?;
     PRESETS
         .iter()
@@ -155,12 +149,52 @@ pub(crate) fn discover_agents_in(path: &std::ffi::OsStr) -> Vec<Value> {
             }));
         }
     }
+    #[derive(serde::Deserialize)]
+    struct RegistryEntry {
+        id: String,
+        name: String,
+        bin: String,
+        args: Vec<String>,
+    }
+    let entries: Vec<RegistryEntry> = serde_json::from_str(include_str!("acp-registry.json"))
+        .expect("checked-in ACP discovery catalog must be valid");
+    for entry in entries {
+        let binary = format!("{}{}", entry.bin, std::env::consts::EXE_SUFFIX);
+        if let Some(path) = dirs
+            .iter()
+            .map(|dir| dir.join(&binary))
+            .find(|p| installed_file(p))
+        {
+            found
+                .push(json!({"id":entry.id,"name":entry.name,"executable":path,"args":entry.args}));
+        }
+    }
     found
 }
 
 #[cfg(test)]
 mod tests {
     use super::interactive_in;
+
+    #[test]
+    fn native_codex_and_registry_agents_use_their_own_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["codex", "cline"] {
+            let binary = dir
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            std::fs::write(&binary, []).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let found = super::discover_agents_in(&std::env::join_paths([dir.path()]).unwrap());
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0]["args"], serde_json::json!(["app-server"]));
+        assert_eq!(found[1]["args"], serde_json::json!(["--acp"]));
+    }
 
     #[test]
     fn interactive_launch_requires_a_known_adapter_and_installed_native_cli() {

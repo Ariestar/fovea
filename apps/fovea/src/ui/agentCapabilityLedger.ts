@@ -24,11 +24,14 @@ export function agentCapabilityLedger(input: {
   online: boolean;
 }): CapabilityLedgerRow[] {
   const { agent, probe, config, commands, integrations, online } = input;
+  const native = agent.adapter === "codex" && agent.args?.[0] === "app-server";
+  const modelCount = config?.models.length || integrations?.models?.length || 0;
+  const modeCount = config?.modes.length || integrations?.modes?.length || 0;
   const declaredSession = Boolean(config && (config.models.length > 0 || config.options.length > 0 || config.modes.length > 0)) || commands.length > 0;
   return [
     {
       id: "acp",
-      label: t("workbench.ledger.acp"),
+      label: native ? "Codex App Server" : t("workbench.ledger.acp"),
       status: online && declaredSession ? "observed" : probe?.ok ? "available" : "unverified",
       detail: online && declaredSession
         ? t("workbench.ledger.sessionDeclared")
@@ -39,9 +42,9 @@ export function agentCapabilityLedger(input: {
     {
       id: "models",
       label: t("workbench.ledger.models"),
-      status: config && config.models.length > 0 ? "declared" : "unverified",
-      detail: config && config.models.length > 0
-        ? t("workbench.ledger.countDeclared", { count: config.models.length })
+      status: modelCount > 0 ? "declared" : "unverified",
+      detail: modelCount > 0
+        ? t("workbench.ledger.countDeclared", { count: modelCount })
         : t("workbench.ledger.notDeclared"),
     },
     {
@@ -55,9 +58,9 @@ export function agentCapabilityLedger(input: {
     {
       id: "modes",
       label: t("workbench.ledger.modes"),
-      status: config && config.modes.length > 0 ? "declared" : "unverified",
-      detail: config && config.modes.length > 0
-        ? t("workbench.ledger.countDeclared", { count: config.modes.length })
+      status: modeCount > 0 ? "declared" : "unverified",
+      detail: modeCount > 0
+        ? t("workbench.ledger.countDeclared", { count: modeCount })
         : t("workbench.ledger.notDeclared"),
     },
     {

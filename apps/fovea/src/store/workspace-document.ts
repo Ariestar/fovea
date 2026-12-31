@@ -17,6 +17,9 @@ export class WorkspaceDocumentState {
   readonly editing = signal(false);
   readonly draft = signal("");
   readonly tabs = signal<string[]>([]);
+  readonly pinned = signal<ReadonlySet<string>>(new Set());
+  readonly history = signal<string[]>([]);
+  readonly position = signal(-1);
   readonly conflict = signal<WorkspaceConflict | null>(null);
   private drafts = new Map<string, Draft>();
 
@@ -39,7 +42,14 @@ export class WorkspaceDocumentState {
     return this.editing() && !!file && this.draft() !== file.text;
   }
 
-  open(owner: string, file: WorkspaceFile): void {
+  open(owner: string, file: WorkspaceFile, position?: number): void {
+    if (position !== undefined && this.history()[position] === file.path) {
+      this.position.set(position);
+    } else if (this.history()[this.position()] !== file.path) {
+      const history = [...this.history().slice(0, this.position() + 1), file.path].slice(-100);
+      this.history.set(history);
+      this.position.set(history.length - 1);
+    }
     const stashed = this.drafts.get(this.key(owner, file.path));
     this.editing.set(stashed !== undefined);
     this.draft.set(stashed?.text ?? file.text);
@@ -80,12 +90,40 @@ export class WorkspaceDocumentState {
     this.drafts.delete(this.key(owner, path));
   }
 
-  removeTab(path: string): void {
+  moveTab(from: string, to: string): void {
+    const tabs = [...this.tabs()];
+    const start = tabs.indexOf(from);
+    const end = tabs.indexOf(to);
+    if (start < 0 || end < 0 || start === end || this.pinned().has(from) !== this.pinned().has(to)) return;
+    tabs.splice(start, 1);
+    tabs.splice(end, 0, from);
+    this.tabs.set(tabs);
+  }
+
+  togglePin(path: string): void {
+    if (!this.tabs().includes(path)) return;
+    const pins = new Set(this.pinned());
+    if (!pins.delete(path)) pins.add(path);
+    this.pinned.set(pins);
+    this.tabs.update((tabs) => [...tabs].sort((a, b) => Number(pins.has(b)) - Number(pins.has(a))));
+  }
+
+  closeTab(path: string): void {
+    this.pinned.update((pins) => new Set([...pins].filter((p) => p !== path)));
     this.tabs.update((tabs) => tabs.filter((tab) => tab !== path));
+  }
+
+  removeTab(path: string): void {
+    this.closeTab(path);
+    const index = this.history().slice(0, this.position() + 1).filter((p) => p !== path).length - 1;
+    this.history.update((history) => history.filter((p) => p !== path));
+    this.position.set(index);
   }
 
   rename(owner: string, from: string, to: string): void {
     this.tabs.update((tabs) => tabs.map((tab) => (tab === from ? to : tab)));
+    this.history.update((history) => history.map((path) => path === from ? to : path));
+    this.pinned.update((pins) => new Set([...pins].map((path) => path === from ? to : path)));
     const oldKey = this.key(owner, from);
     const draft = this.drafts.get(oldKey);
     if (draft !== undefined) {
@@ -103,6 +141,9 @@ export class WorkspaceDocumentState {
   reset(): void {
     this.clearOpen();
     this.tabs.set([]);
+    this.pinned.set(new Set());
+    this.history.set([]);
+    this.position.set(-1);
   }
 
   useDisk(owner: string, conflict: WorkspaceConflict): void {

@@ -51,6 +51,7 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod codex;
 
 use std::path::PathBuf;
 
@@ -259,7 +260,7 @@ pub async fn run(
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) -> anyhow::Result<()> {
-    bridge::run(
+    run_resume(
         executable,
         args,
         cwd,
@@ -287,6 +288,18 @@ pub async fn run_resume(
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) -> anyhow::Result<()> {
+    if codex::matches(&executable, &args) {
+        // Codex loads its native MCP configuration itself, including credentials.
+        return codex::run(
+            executable,
+            cwd,
+            resume_session,
+            on_session,
+            commands,
+            events,
+        )
+        .await;
+    }
     bridge::run(
         executable,
         args,

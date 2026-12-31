@@ -1,4 +1,5 @@
 import { signal, Storage } from "nsh";
+import type { EditorSelection } from "nsh/base";
 import type { GitDiff } from "../model";
 
 export type ReviewSide = "old" | "new";
@@ -14,8 +15,28 @@ export interface ReviewNote {
   start: number;
   end: number;
   text: string;
-  /** Diff fingerprint the note was written against; null for notes stored before revisions existed. */
+  source?: "editor";
+  /** Content fingerprint the note was written against; null for notes stored before revisions existed. */
   revision: string | null;
+}
+
+/** Convert the editor's half-open selection to inclusive review lines. */
+export function editorReviewRange(selection?: EditorSelection) {
+  if (!selection) return null;
+  const { anchor, head } = selection;
+  if (anchor.line === head.line && anchor.column === head.column) return null;
+  const [first, last] = anchor.line <= head.line ? [anchor, head] : [head, anchor];
+  return { start: first.line, end: Math.max(first.line, last.line - Number(last.column === 0)) };
+}
+
+export interface ReviewTarget {
+  path: string | null;
+  source: "editor" | "diff";
+  revision: string | null;
+}
+
+export function matchesReviewTarget(note: ReviewNote, target: ReviewTarget): boolean {
+  return note.path === target.path && (note.source ?? "diff") === target.source;
 }
 
 /** Deterministic fingerprint for the loaded diff content. */
@@ -57,6 +78,7 @@ export function parseStoredReviewNotes(raw: string): ReviewNote[] {
       continue;
     }
     loaded.push({
+      ...(record.source === "editor" ? { source: "editor" as const } : {}),
       id: record.id,
       scope: record.scope,
       path: record.path as string | null,
@@ -139,7 +161,7 @@ export function clearReviewNotes(scope: string): void {
   persistReviewNotes();
 }
 
-export function formatReviewNotes(notes: ReviewNote[], currentRevision: string | null = null): string {
+export function formatReviewNotes(notes: ReviewNote[], currentRevision: string | ReviewTarget | null = null): string {
   const lines = ["[Code review notes]"];
   for (const note of notes) {
     const target = note.path ?? "workspace";
@@ -148,8 +170,11 @@ export function formatReviewNotes(notes: ReviewNote[], currentRevision: string |
       : note.start === note.end
         ? `line ${note.start + 1}`
         : `lines ${note.start + 1}-${note.end + 1}`;
-    const stale = isReviewNoteStale(note, currentRevision) ? " [stale]" : "";
-    lines.push(`${target} (${span})${stale}: ${note.text.trim()}`);
+    const revision = typeof currentRevision === "object" && currentRevision !== null
+      ? matchesReviewTarget(note, currentRevision) ? currentRevision.revision : null
+      : currentRevision;
+    const stale = isReviewNoteStale(note, revision) ? " [stale]" : "";
+    lines.push(`${target} (${note.side === "old" && !note.fileLevel ? "old " : ""}${span})${stale}: ${note.text.trim()}`);
   }
   return lines.join("\n");
 }

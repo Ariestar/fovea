@@ -243,3 +243,17 @@ test("palette jumps to another branch by title or id", async () => {
   await app.waitUntil(() => !app.shows("id:command-palette"));
   await app.waitUntil(() => !joined(app).includes("先说结果：三条分支已经合并"));
 });
+
+test("Mod+P finds files by path without mixing in commands or consuming the draft", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.type("id:composer", "draft");
+  await app.keyboard.press("mod+p");
+  await app.waitFor("id:command-file-README.md");
+  expect(app.shows("id:command-new-branch")).toBe(false);
+  await typeQuery(app, "main");
+  await app.waitFor("id:command-file-src/main.ts");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts("id:workspace-file-path").join("").includes("src/main.ts"));
+  expect(app.value("id:composer")).toBe("draft");
+});

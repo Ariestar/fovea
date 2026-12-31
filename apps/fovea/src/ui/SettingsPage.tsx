@@ -1,6 +1,6 @@
 import { appInfo, reduceMotion, signal, windowSize, Scroll, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Switch, Tabs, TabsList, TabsTrigger } from "nsh-ui";
+import { Input, Switch, Tabs, TabsList, TabsTrigger } from "nsh-ui";
 import { FileDialog } from "nsh/desktop";
 import { Glyph, Press } from "./atoms";
 import { Appearance } from "./Appearance";
@@ -407,6 +407,21 @@ export function SettingsPage(props: {
   const section = () => props.section;
   const narrow = () => windowSize().width < 720;
   const heading = (id: SettingsSection) => t(`settings.nav.${id}` as const);
+  const query = signal("");
+  const matches = () => {
+    const words = query().trim().toLowerCase().split(/\s+/);
+    const keywords = {
+      appearance: "theme dark light language 主题 深色 浅色 语言",
+      conversation: [t("settings.conversation.machineActivity"), t("settings.conversation.composerContext")].join(" "),
+      notifications: "alerts 通知",
+      shortcuts: "keyboard 键盘",
+      workspace: "projects agent acp codex claude opencode mcp skills 模型 项目",
+      connection: "daemon home 连接",
+      storage: [t("settings.storage.drafts"), t("settings.storage.exportHome"), t("settings.storage.importHome")].join(" "),
+      about: "version 版本",
+    };
+    return sections.filter(({ id }) => words.every((word) => (heading(id) + " " + id + " " + keywords[id]).toLowerCase().includes(word)));
+  };
   return (
     <View
       testID="settings-page"
@@ -417,6 +432,13 @@ export function SettingsPage(props: {
       <If when={!narrow()}>
         <Scroll class="shrink-0 bg-sidebar border-r border-rule-soft" style={{ width: store.sidebarWidth() }}
           contentClass="px-[10px] pt-[10px] pb-[16px]">
+          <Input testID="settings-search" size="sm" class="w-full mb-[8px]"
+            accessibilityLabel={t("settings.search")} placeholder={t("settings.search")}
+            value={query()} onChange={({ value }) => query.set(value)}
+            onSubmit={() => { const first = matches()[0]; if (first) props.onSection(first.id); }} />
+          <If when={matches().length === 0}>
+            <Text class="p-[12px] text-(--size-label) text-subtle">{t("settings.noMatches")}</Text>
+          </If>
           <Tabs
             value={section()}
             onChange={({ value }) => props.onSection(value as SettingsSection)}
@@ -428,10 +450,10 @@ export function SettingsPage(props: {
               accessibilityLabel={t("settings.title")}
               class="w-full bg-transparent p-0 gap-[2px]"
             >
-              <Each of={sections} key={(item) => item.id}>
+              <Each of={matches()} key={(item) => item.id}>
                 {(item) => (
                   <View class="gap-[2px]">
-                    <If when={item().group}>
+                    <If when={!query().trim() && item().group}>
                       <NavGroup label={t(`settings.group.${item().group!}` as const)} />
                     </If>
                     <TabsTrigger

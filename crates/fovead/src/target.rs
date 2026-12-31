@@ -62,11 +62,11 @@ pub(crate) fn runtime_agent(agent: &AgentProfile, cwd: PathBuf) -> Result<crate:
         Path::new(&agent.executable).is_absolute(),
         "agent executable must be absolute"
     );
-    let mcp_servers = crate::agent_integrations::mcp_servers_for_agent(agent, &cwd)?;
     Ok(crate::sessions::Agent {
         executable: PathBuf::from(&agent.executable),
         args: agent.args.clone(),
         cwd,
-        mcp_servers,
+        // Project files cannot grant permission to launch subprocesses. The agent owns trust.
+        mcp_servers: Vec::new(),
     })
 }

@@ -1,4 +1,4 @@
-import { effect, signal, Text, View } from "nsh";
+import { Scroll, effect, untracked, signal, Text, View } from "nsh";
 import { Badge, Glyph, IconButton, Press } from "./atoms";
 import { areaClass, fieldClass, Labeled } from "./dialogParts";
 import type { PermissionMode } from "../transport";
@@ -6,7 +6,7 @@ import type { AgentInfo } from "../model";
 import type { AgentIntegrations, AgentModelConfig, AgentProbe, DetectedAgent, FoveaStore } from "../store";
 import { t } from "nsh/i18n";
 import { agentCapabilityLedger, capabilityStatusLabel } from "./agentCapabilityLedger";
-import { Input, Tabs, TabsList, TabsTrigger, Textarea } from "nsh-ui";
+import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger, Input, Tabs, TabsList, TabsTrigger, Textarea } from "nsh-ui";
 
 type Section = "projects" | "agents";
 
@@ -26,12 +26,20 @@ function AgentRow(props: {
   onProbe: () => void;
   onDelete: () => void;
 }) {
-  const modelLine = () => {
-    const config = props.modelConfig();
-    if (!config) return null;
-    if (config.models.length === 0) return t("workbench.noModels");
-    const current = config.current ? t("workbench.modelCurrent", { model: config.current }) : "";
-    return `${t("workbench.modelsSummary", { count: config.models.length })}${current}`;
+  const expanded = signal(false);
+  const query = signal("");
+  const ledger = () => agentCapabilityLedger({
+    agent: props.agent(), probe: props.probe(), config: props.modelConfig(),
+    commands: props.commands(), integrations: props.integrations(), online: props.online,
+  });
+  const resources = () => {
+    const data = props.integrations();
+    const filter = query().trim().toLowerCase();
+    return [
+      ...(data?.mcpServers ?? []).map(name => ({ name, kind: "MCP" })),
+      ...(data?.skills ?? []).map(name => ({ name, kind: "Skill" })),
+      ...props.commands().map(({ name }) => ({ name: "/" + name, kind: t("workbench.ledger.commands") })),
+    ].filter(({ name, kind }) => (name + " " + kind).toLowerCase().includes(filter));
   };
   return (
     <View
@@ -42,7 +50,7 @@ function AgentRow(props: {
     >
       <View class="flex-row items-center flex-wrap gap-[6px]">
         <Press
-          onPress={props.onEdit}
+          row onPress={props.onEdit}
           label={`${t("common.edit")} · ${props.agent().name}`}
           class="flex-1 min-w-[204px] justify-start gap-[8px]"
         >
@@ -88,74 +96,42 @@ function AgentRow(props: {
           </Text>
         </View>
       </If>
-      <If when={modelLine()}>
-        <Text
-          testID={`agent-models-${props.agent().id}`}
-          class="text-(--size-caption) font-mono text-subtle"
-          style={{ numberOfLines: 1 }}
-        >
-          {modelLine() ?? ""}
-        </Text>
-      </If>
-      <If when={props.modes().length > 0 || props.commands().length > 0}>
-        <Text
-          testID={`agent-capabilities-${props.agent().id}`}
-          class="text-(--size-caption) font-mono text-subtle"
-          style={{ numberOfLines: 1 }}
-        >
-          {t("workbench.capabilities", {
-            modes: props.modes().length,
-            commands: props.commands().length,
-          })}
-        </Text>
-      </If>
-      <If when={props.modes().length > 0}>
-        <Text
-          testID={`agent-modes-${props.agent().id}`}
-          class="text-(--size-caption) font-mono text-subtle"
-          style={{ numberOfLines: 1 }}
-        >
-          {props.modes().map((mode) => mode.name).join(" · ")}
-        </Text>
-      </If>
-      <View testID={`agent-ledger-${props.agent().id}`} class="flex-col gap-[2px]">
-        <Text class="text-(--size-caption) font-medium text-subtle">{t("workbench.ledger.acp")} · {t("workbench.ledger.models")} · {t("workbench.ledger.tui")}</Text>
-        <Each
-          of={agentCapabilityLedger({
-            agent: props.agent(),
-            probe: props.probe(),
-            config: props.modelConfig(),
-            commands: props.commands(),
-            integrations: props.integrations(),
-            online: props.online,
-          })}
-          key={(entry) => entry.id}
-        >
-          {(entry) => (
-            <Text
-              testID={`agent-ledger-${props.agent().id}-${entry().id}`}
-              class={`text-(--size-caption) leading-[1.5] ${
-                entry().status === "observed" || entry().status === "declared" || entry().status === "available"
-                  ? "text-muted-foreground"
-                  : entry().status === "unsupported"
-                    ? "text-warn"
-                    : "text-subtle"
-              }`}
-            >
-              {entry().label}: {capabilityStatusLabel(entry().status)} · {entry().detail}
-            </Text>
-          )}
-        </Each>
-      </View>
-      <If when={props.commands().length > 0}>
-        <Text
-          testID={`agent-commands-${props.agent().id}`}
-          class="text-(--size-caption) font-mono text-subtle"
-          style={{ numberOfLines: 1 }}
-        >
-          {props.commands().map((command) => `/${command.name}`).join(" ")}
-        </Text>
-      </If>
+      <Accordion value={expanded() ? ["details"] : []} onChange={({value}) => expanded.set(value.includes("details"))}>
+        <AccordionItem value="details" class="border-b-0">
+          <AccordionTrigger testID={`agent-details-${props.agent().id}`} class="h-[32px] px-[8px]" accessibilityLabel={t("agent.details")}>
+            <View class="flex-1 min-w-0 flex-row items-center gap-[8px]">
+              <Text class="text-(--size-caption) font-medium text-ink">{ledger()[0].label}</Text>
+              <Text class="flex-1 text-(--size-caption) text-muted-foreground" style={{numberOfLines: 1}}>
+                {props.integrations()?.detail ?? t("workbench.capabilities", { modes: props.modes().length, commands: props.commands().length })}
+              </Text>
+            </View>
+          </AccordionTrigger>
+          <AccordionPanel class="px-[8px] pb-[8px]">
+            <View testID={`agent-ledger-${props.agent().id}`} class="gap-[4px]">
+              <Each of={ledger()} key={(entry) => entry.id}>
+                {(entry) => (
+                  <View testID={`agent-ledger-${props.agent().id}-${entry().id}`} class="flex-row flex-wrap items-center gap-[8px] py-[4px]">
+                    <Text class="w-[108px] text-(--size-caption) font-medium text-ink">{entry().label}</Text>
+                    <Text class="flex-1 min-w-[112px] text-(--size-caption) text-muted-foreground">{entry().detail}</Text>
+                    <Badge text={capabilityStatusLabel(entry().status)} />
+                  </View>
+                )}
+              </Each>
+              <Input testID={`agent-resource-search-${props.agent().id}`} size="sm" class="w-full"
+                value={query()} onChange={({value}) => query.set(value)}
+                placeholder={t("agent.searchResources")} accessibilityLabel={t("agent.searchResources")} />
+              <Scroll class="max-h-[180px]">
+                <Each of={resources()} key={(item) => item.kind + ":" + item.name}>
+                  {(item) => <View class="flex-row items-center gap-[8px] py-[4px]">
+                    <Text class="flex-1 min-w-0 text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>{item().name}</Text>
+                    <Text class="text-(--size-caption) text-muted-foreground">{item().kind}</Text>
+                  </View>}
+                </Each>
+              </Scroll>
+            </View>
+          </AccordionPanel>
+        </AccordionItem>
+      </Accordion>
     </View>
   );
 }
@@ -172,9 +148,9 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
   }
   effect(() => {
     if (store.connection() !== "online") return;
-    const loaded = store.agentIntegrations();
+    const loaded = untracked(() => store.agentIntegrations());
     for (const agent of store.agents()) {
-      if (!(agent.id in loaded)) void store.loadAgentIntegrations(agent.id);
+      if (!(agent.id in loaded)) untracked(() => void store.loadAgentIntegrations(agent.id));
     }
   });
 
@@ -235,7 +211,7 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
   const probeAgent = async (agentId: string) => {
     if (probingId()) return;
     probingId.set(agentId);
-    await store.probeAgent(agentId);
+    await Promise.all([store.probeAgent(agentId), store.loadAgentIntegrations(agentId)]);
     probingId.set(null);
   };
   const addDetected = async (detected: DetectedAgent) => {
@@ -360,11 +336,11 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
                 class={fieldClass}
               />
             </Labeled>
-            <Press
+            <Press primary
               testID="project-add"
               onPress={() => void addProject()}
               disabled={!projectName().trim() || !projectPath().trim()}
-              class="h-[30px] px-[12px] self-start bg-ink"
+              class="h-[30px] px-[12px] self-start"
             >
               <Text class="text-(--size-label) text-background font-medium">{t("workbench.addProject")}</Text>
             </Press>
@@ -456,11 +432,11 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
                       .agents()
                       .some((agent) => agent.executable === item().executable)}
                     else={
-                      <Press
+                      <Press primary
                         testID={`detected-agent-add-${item().id}`}
                         label={`${t("common.add")} · ${item().name}`}
                         onPress={() => void addDetected(item())}
-                        class="h-[26px] px-[9px] rounded-(--radius-control) bg-ink"
+                        class="h-[26px] px-[9px] rounded-(--radius-control)"
                       >
                         <Text class="text-(--size-caption) text-background font-medium">{t("common.add")}</Text>
                       </Press>
@@ -571,11 +547,11 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
                 </TabsList>
               </Tabs>
             </Labeled>
-            <Press
+            <Press primary
               testID="agent-save"
               onPress={() => void saveAgent()}
               disabled={!agentName().trim() || !agentExecutable().trim()}
-              class="h-[30px] px-[12px] self-start bg-ink"
+              class="h-[30px] px-[12px] self-start"
             >
               <Text class="text-(--size-label) text-background font-medium">
                 {editingId() ? t("workbench.saveAgent") : t("workbench.addAgent")}

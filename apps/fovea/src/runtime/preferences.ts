@@ -8,6 +8,7 @@ import { frameId } from "../client";
 import type { ReadingPosition, StashItem } from "../model";
 import { NotificationPolicy } from "../store/notification-policy";
 import { messageOf } from "../store/parse";
+import { collapseDock, defaultDockLayouts, defaultDockTree, normalizeDockLayouts, type DockLayoutDocument, type DockNode } from "./dock";
 
 /** Durable appearance, drafts, local stash and notification preferences. */
 export class PreferencesRuntime {
@@ -23,6 +24,9 @@ export class PreferencesRuntime {
   readonly workspaceTreeHeight = signal(240);
   readonly gitDiffLayout = signal<"unified" | "split">("unified");
   readonly gitIgnoreWhitespace = signal(false);
+  readonly layouts = signal<DockLayoutDocument[]>(defaultDockLayouts());
+  readonly activeLayoutId = signal("default");
+  readonly dockLayout = signal<DockNode>(defaultDockTree());
   readonly drafts = signal<Record<string, string>>({});
   readonly stash = signal<StashItem[]>([]);
   private readonly notificationPolicy = new NotificationPolicy();
@@ -46,6 +50,11 @@ export class PreferencesRuntime {
     this.rightWidth.set(prefs.rightWidth);
     this.workspaceTreeHeight.set(prefs.workspaceTreeHeight ?? 240);
     this.gitDiffLayout.set(prefs.gitDiffLayout ?? "unified");
+    const layouts = normalizeDockLayouts(prefs.workspaceLayouts);
+    const active = layouts.find((layout) => layout.id === prefs.activeWorkspaceLayoutId) ?? layouts[0];
+    this.layouts.set(layouts);
+    this.activeLayoutId.set(active.id);
+    this.dockLayout.set(active.tree);
     this.gitIgnoreWhitespace.set(prefs.gitIgnoreWhitespace === true);
     this.drafts.set({ ...prefs.drafts });
     this.stash.set(prefs.stash.slice());
@@ -163,6 +172,51 @@ export class PreferencesRuntime {
     this.prefs.gitIgnoreWhitespace = enabled;
     this.touch();
   }
+  private commitLayouts(layouts: DockLayoutDocument[], activeId: string): void {
+    this.layouts.set(layouts);
+    this.activeLayoutId.set(activeId);
+    this.prefs.workspaceLayouts = layouts;
+    this.prefs.activeWorkspaceLayoutId = activeId;
+    const active = layouts.find((layout) => layout.id === activeId) ?? layouts[0];
+    this.dockLayout.set(active.tree);
+    this.touch();
+  }
+
+  setDockLayout(next: DockNode): void {
+    const id = this.activeLayoutId();
+    const layouts = this.layouts().map((layout) => layout.id === id ? { ...layout, tree: next } : layout);
+    this.commitLayouts(layouts, id);
+  }
+
+  switchLayout(id: string): boolean {
+    if (!this.layouts().some((layout) => layout.id === id)) return false;
+    this.commitLayouts(this.layouts(), id);
+    return true;
+  }
+
+  saveLayout(name: string): DockLayoutDocument | null {
+    const clean = name.trim().slice(0, 40);
+    if (!clean) return null;
+    const id = `layout-${Date.now().toString(36)}-${Math.floor(Math.random() * 1_000_000).toString(36)}`;
+    const document: DockLayoutDocument = { id, name: clean, tree: this.dockLayout() };
+    this.commitLayouts([...this.layouts(), document], id);
+    return document;
+  }
+
+  deleteLayout(id: string): boolean {
+    const layouts = this.layouts();
+    if (layouts.length <= 1 || !layouts.some((layout) => layout.id === id)) return false;
+    const remaining = layouts.filter((layout) => layout.id !== id);
+    const active = this.activeLayoutId() === id ? remaining[0].id : this.activeLayoutId();
+    this.commitLayouts(remaining, active);
+    return true;
+  }
+
+  resetLayout(): void {
+    this.setDockLayout(collapseDock(this.dockLayout()));
+  }
+
+
   setWorkspaceTreeHeight(height: number): void {
     const next = Math.round(Math.max(120, Math.min(460, height)));
     if (next === this.workspaceTreeHeight()) return;

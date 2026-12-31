@@ -756,15 +756,9 @@ terminal.ended:
 terminal.new:
   en: New terminal
   zh-CN: 新建终端
-terminal.newShort:
-  en: New
-  zh-CN: 新建
 terminal.close:
   en: Close terminal
   zh-CN: 关闭当前终端
-terminal.closeShort:
-  en: Close
-  zh-CN: 关闭
 terminal.openTitle:
   en: Open workspace terminal
   zh-CN: 打开工作区终端
@@ -1714,9 +1708,6 @@ workspace.explorer:
 workspace.resizeExplorer:
   en: Resize editor and explorer
   zh-CN: 调整资源管理器与编辑器高度
-workspace.selectFile:
-  en: Select a file
-  zh-CN: 选择一个文件
 store.prefsSaveFailed:
   en: Could not save preferences; changes stay for this session only
   zh-CN: 偏好保存失败，本次修改仅在当前会话生效
@@ -1751,8 +1742,8 @@ workspace.toggleWhitespace:
   en: Ignore whitespace changes
   zh-CN: 忽略空白修改
 workspace.ignoreWhitespace:
-  en: Whitespace
-  zh-CN: 空白
+  en: Ignore whitespace
+  zh-CN: 忽略空白
 workbench.capabilities:
   en: "%{modes} modes · %{commands} commands advertised"
   zh-CN: 已声明 %{modes} 种模式 · %{commands} 条命令
@@ -2134,9 +2125,6 @@ store.failed.gitDiff:
 settings.storage.exportAs:
   en: Export as…
   zh-CN: 另存为…
-workspace.split:
-  en: Split panel
-  zh-CN: 分屏面板
 workspace.diagnostics:
   en: Diagnostics
   zh-CN: 诊断
@@ -2170,3 +2158,219 @@ workbench.ledger.integrationsPending:
 workbench.ledger.integrationsUnsupported:
   en: No native configuration adapter for this Agent
   zh-CN: 该 Agent 没有原生配置适配器
+workspace.expandWidth:
+  en: Widen workspace
+  zh-CN: 加宽工作区
+workspace.restoreWidth:
+  en: Restore workspace width
+  zh-CN: 恢复工作区宽度
+workspace.hideTree:
+  en: Hide file tree
+  zh-CN: 隐藏文件树
+workspace.showTree:
+  en: Show file tree
+  zh-CN: 显示文件树
+terminalTabs.rename:
+  en: Rename terminal
+  zh-CN: 重命名终端
+terminalTabs.hint:
+  en: Double-click or press F2 to rename. Drag or press Alt+Left/Right to reorder.
+  zh-CN: 双击或按 F2 重命名，拖动或按 Alt+左右方向键排序。
+terminalTabs.warning:
+  en: "Close %{name}? This will stop the shell and may interrupt running commands."
+  zh-CN: "关闭「%{name}」？这将终止 Shell，可能中断正在运行的命令。"
+terminalTabs.stop:
+  en: Stop and close
+  zh-CN: 终止并关闭
+review.attachAll:
+  en: "Attach all (%{count})"
+  zh-CN: "全部附加 (%{count})"
+review.searchFiles:
+  en: Filter changed files
+  zh-CN: 筛选变更文件
+review.all:
+  en: All
+  zh-CN: 全部
+review.staged:
+  en: Staged
+  zh-CN: 已暂存
+review.unstaged:
+  en: Unstaged
+  zh-CN: 未暂存
+review.noMatches:
+  en: No matching changes
+  zh-CN: 没有匹配的变更
+focus.navigation:
+  en: Threads and decisions
+  zh-CN: 对话与决策
+focus.conversation:
+  en: Conversation
+  zh-CN: 对话内容
+focus.cycle:
+  en: Next or previous workspace area
+  zh-CN: 切换到下一个或上一个区域
+files.pin:
+  en: Pin tab
+  zh-CN: 固定标签
+files.unpin:
+  en: Unpin tab
+  zh-CN: 取消固定标签
+files.forward:
+  en: Next file in history
+  zh-CN: 前进到下一文件
+sync.fetch:
+  en: Fetch
+  zh-CN: 获取远端
+sync.pull:
+  en: Pull (fast-forward)
+  zh-CN: 快进拉取
+sync.stash.save:
+  en: Stash including new files
+  zh-CN: 贮藏含新文件
+sync.stash.apply:
+  en: Apply latest stash
+  zh-CN: 应用最新贮藏
+sync.confirm:
+  en: "Confirm %{action}"
+  zh-CN: "确认%{action}"
+settings.search:
+  en: Search settings
+  zh-CN: 搜索设置
+settings.noMatches:
+  en: No matching settings
+  zh-CN: 无匹配设置
+agent.details:
+  en: Agent capabilities and resources
+  zh-CN: Agent 能力与资源
+agent.searchResources:
+  en: Search commands, MCP and skills
+  zh-CN: 搜索命令、MCP 和技能
+overview.title:
+  en: Overview
+  zh-CN: 概览
+overview.idle:
+  en: Ready
+  zh-CN: 就绪
+overview.defaultModel:
+  en: Agent default
+  zh-CN: Agent 默认
+overview.openTerminal:
+  en: Open terminal
+  zh-CN: 打开终端
+overview.terminal:
+  en: Terminal
+  zh-CN: 终端
+overview.focusAgent:
+  en: Open files
+  zh-CN: 打开文件
+overview.files:
+  en: Files
+  zh-CN: 文件
+overview.attention:
+  en: Needs your attention
+  zh-CN: 待你处理
+overview.clear:
+  en: Nothing needs you right now
+  zh-CN: 当前没有需要你处理的事
+overview.changes:
+  en: Changes
+  zh-CN: 变更
+overview.clean:
+  en: Working tree clean
+  zh-CN: 工作树干净
+overview.checks:
+  en: Pull request checks
+  zh-CN: PR 检查
+overview.noPr:
+  en: No open pull request
+  zh-CN: 没有打开的 PR
+overview.plan:
+  en: "Plan · %{done}/%{total} complete"
+  zh-CN: "计划 · 已完成 %{done}/%{total}"
+pullRequest.title:
+  en: Pull request
+  zh-CN: Pull Request
+pullRequest.copyLink:
+  en: Copy link
+  zh-CN: 复制链接
+pullRequest.linkCopied:
+  en: Link copied
+  zh-CN: 链接已复制
+pullRequest.files:
+  en: "%{count} files"
+  zh-CN: "%{count} 个文件"
+pullRequest.commits:
+  en: "%{count} commits"
+  zh-CN: "%{count} 个提交"
+pullRequest.description:
+  en: Description
+  zh-CN: 描述
+pullRequest.noDescription:
+  en: No description
+  zh-CN: 没有描述
+pullRequest.checks:
+  en: Checks
+  zh-CN: 检查
+pullRequest.noChecks:
+  en: No checks reported
+  zh-CN: 没有检查结果
+pullRequest.view:
+  en: View
+  zh-CN: 查看
+pullRequest.askAgent:
+  en: Ask agent to review
+  zh-CN: 让 Agent 审查
+pullRequest.readyForAgent:
+  en: Review request added to the composer
+  zh-CN: 审查请求已加入输入框
+pullRequest.noComposer:
+  en: Open a conversation before asking the agent
+  zh-CN: 请先打开一个对话再交给 Agent
+pullRequest.changedFiles:
+  en: Files changed
+  zh-CN: 变更文件
+pullRequest.commitList:
+  en: Commits
+  zh-CN: 提交
+dock.add:
+  en: Add panel
+  zh-CN: 添加面板
+dock.splitRight:
+  en: Split right
+  zh-CN: 向右拆分
+dock.splitDown:
+  en: Split down
+  zh-CN: 向下拆分
+dock.maximize:
+  en: Toggle maximize
+  zh-CN: 切换最大化
+dock.resize:
+  en: Resize panels
+  zh-CN: 调整面板大小
+dock.empty:
+  en: This pane is empty
+  zh-CN: 此窗格为空
+dock.reset:
+  en: Reset workspace layout
+  zh-CN: 重置工作区布局
+dock.layout:
+  en: Layout
+  zh-CN: 布局
+dock.layouts:
+  en: Saved layouts
+  zh-CN: 已保存布局
+dock.defaultLayout:
+  en: Default
+  zh-CN: 默认布局
+dock.saveLayout:
+  en: Save current layout as
+  zh-CN: 保存当前布局为
+dock.layoutName:
+  en: Layout name
+  zh-CN: 布局名称
+dock.save:
+  en: Save
+  zh-CN: 保存
+dock.deleteLayout:
+  en: Delete layout
+  zh-CN: 删除布局

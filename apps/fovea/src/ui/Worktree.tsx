@@ -94,7 +94,7 @@ export function Worktree(props: {
                 const unseen = () => store.unseenCount(conversation());
                 return (
                   <Press
-                    testID={`worktree-row-${conversation().id}`}
+                    row testID={`worktree-row-${conversation().id}`}
                     label={`${t("command.branch")} · ${conversation().title}`}
                     selected={active()}
                     onPress={() => {

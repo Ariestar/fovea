@@ -44,11 +44,11 @@ export function PreviewTab() {
           size="sm"
           class="flex-1 min-w-0 font-mono"
         />
-        <Press
+        <Press primary
           testID="preview-open"
           label={t("preview.open")}
           onPress={open}
-          class="h-[26px] px-[8px] rounded-(--radius-control) bg-ink"
+          class="h-[26px] px-[8px] rounded-(--radius-control)"
         >
           <Text class="text-(--size-caption) text-background font-medium">{t("preview.open")}</Text>
         </Press>

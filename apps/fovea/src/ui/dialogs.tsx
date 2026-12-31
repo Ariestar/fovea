@@ -107,14 +107,14 @@ export function ConnectDialog(props: {
         <Press onPress={() => close(false)} label={t("common.cancel")} class={dialogActionClass}>
           <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
         </Press>
-        <Press
+        <Press primary
           onPress={() => {
             void connect();
           }}
           disabled={busy()}
           testID="connect-submit"
           label={t("dialog.connect.connect")}
-          class="h-[30px] px-[14px] bg-ink"
+          class="h-[30px] px-[14px]"
         >
           <Text class="text-(--size-label) text-background font-medium">
             {busy() ? t("dialog.connect.connecting") : t("dialog.connect.connect")}
@@ -205,13 +205,13 @@ export function HomeDialog(props: {
             }}
             class={`${fieldClass} flex-1`}
           />
-          <Press
+          <Press primary
             testID="home-create-submit"
             onPress={() => {
               void create();
             }}
             label={t("dialog.home.new")}
-            class="h-[34px] px-[11px] bg-ink"
+            class="h-[34px] px-[11px]"
           >
             <Text class="text-(--size-label) text-background">{t("common.create")}</Text>
           </Press>
@@ -328,14 +328,14 @@ export function BranchDialog(props: {
         <Press onPress={() => props.onOpenChange(false)} label={t("common.cancel")} class={dialogActionClass}>
           <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
         </Press>
-        <Press
+        <Press primary
           onPress={() => {
             void create();
           }}
           disabled={!online() || !title().trim() || (mode() === "fork" && !current())}
           testID="branch-create"
           label={t("common.create")}
-          class="h-[30px] px-[13px] bg-ink"
+          class="h-[30px] px-[13px]"
         >
           <Text class="text-(--size-label) text-background font-medium">{t("common.create")}</Text>
         </Press>
@@ -426,7 +426,7 @@ export function ThinkDialog(props: {
         />
         <View class="flex-row items-center">
           <View class="flex-1" />
-          <Press onPress={() => add()} label={t("dialog.think.note")} class="h-[24px] px-[10px] bg-ink">
+          <Press primary onPress={() => add()} label={t("dialog.think.note")} class="h-[24px] px-[10px]">
             <Text class="text-(--size-label) text-background">{t("dialog.think.note")}</Text>
           </Press>
         </View>
@@ -504,12 +504,12 @@ export function StashDialog(props: {
         />
         <View class="flex-row items-center gap-[8px]">
           <View class="flex-1" />
-          <Press
+          <Press primary
             onPress={() => park()}
             disabled={!draft().trim()}
             testID="park-save"
             label={t("dialog.think.park")}
-            class="h-[24px] px-[10px] bg-ink"
+            class="h-[24px] px-[10px]"
           >
             <Text class="text-(--size-label) text-background">{t("dialog.think.park")}</Text>
           </Press>
@@ -602,11 +602,11 @@ export function ReturnNoteDialog(props: {
           >
             <Text class="text-(--size-caption) text-muted-foreground">{t("common.clear")}</Text>
           </Press>
-          <Press
+          <Press primary
             testID="return-note-save"
             onPress={() => save()}
             label={t("a11y.saveReturnNote")}
-            class={`${dialogActionClass} bg-ink`}
+            class={dialogActionClass}
           >
             <Text class="text-(--size-label) text-background font-medium">{t("common.save")}</Text>
           </Press>
@@ -676,12 +676,12 @@ export function ResetSessionDialog(props: {
           >
             <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
           </Press>
-          <Press
+          <Press primary
             testID="reset-session-confirm"
             onPress={() => void reset()}
             disabled={busy() || !target()?.agentId || running()}
             label={t("a11y.confirmReset")}
-            class={`${dialogActionClass} bg-ink`}
+            class={dialogActionClass}
           >
             <Text class="text-(--size-label) text-background font-medium">
               {busy() ? t("dialog.reset.confirming") : t("dialog.reset.confirm")}

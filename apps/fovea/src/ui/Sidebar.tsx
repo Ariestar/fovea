@@ -127,21 +127,21 @@ export function Sidebar(props: SidebarProps) {
 
   return (
     <View class="flex-1 min-h-0 flex-col px-[10px] py-[10px] gap-[10px]">
-      <Press
+      <Press row
         onPress={props.onOpenPalette}
         testID="sidebar-search"
         label={t("sidebar.commands")}
         class="h-[32px] px-[10px] gap-[8px] justify-start bg-card border border-rule-soft text-muted-foreground"
         style={dimStyle(store.spotlight(), "panel")}
       >
-        <Glyph mark="⌕" /><Text class="flex-1 text-(--size-label)">{t("sidebar.commands")}</Text>
+        <Glyph mark="⌕" /><Text class="flex-1 text-(--size-label) text-muted-foreground">{t("sidebar.commands")}</Text>
         <Text class="text-(--size-caption) font-mono text-subtle">{keymap.label("mod+k")}</Text>
       </Press>
 
       <View class="gap-[1px]" style={dimStyle(store.spotlight(), "panel")}>
         <If when={store.connection() === "online"}>
           <MorphSource id="sidebar:branch" class="flex-col">
-            <Press
+            <Press row
               onPress={() => openMorphPage("sidebar:branch", props.onOpenBranch)}
               testID="new-branch-top"
               label={t("a11y.newBranch")}
@@ -152,7 +152,7 @@ export function Sidebar(props: SidebarProps) {
           </MorphSource>
         </If>
         <MorphSource id="sidebar:think" class="flex-col">
-          <Press
+          <Press row
             onPress={() => openMorphPage("sidebar:think", props.onOpenThink)}
             testID="open-think"
             label={t("dialog.think.title")}
@@ -163,7 +163,7 @@ export function Sidebar(props: SidebarProps) {
           </Press>
         </MorphSource>
         <MorphSource id="sidebar:stash" class="flex-col">
-          <Press
+          <Press row
             onPress={() => openMorphPage("sidebar:stash", props.onOpenStash)}
             testID="top-stash"
             label={t("dialog.stash.title")}
@@ -176,7 +176,7 @@ export function Sidebar(props: SidebarProps) {
           </Press>
         </MorphSource>
         <MorphSource id="sidebar:directive" class="flex-col">
-          <Press
+          <Press row
             onPress={() => openMorphPage("sidebar:directive", props.onOpenDirective)}
             testID="new-directive"
             label={t("dialog.directive.title")}
@@ -214,7 +214,7 @@ export function Sidebar(props: SidebarProps) {
             </Text>
             <Each of={store.messageSearch()} key={(hit) => hit.messageId}>
               {(hit) => (
-                <Press
+                <Press row
                   testID={`search-hit-${hit().messageId}`}
                   label={t("sidebar.match", { title: hit().title })}
                   onPress={() => jump(hit().conversationId, hit().messageId)}
@@ -288,7 +288,7 @@ export function Sidebar(props: SidebarProps) {
       </Scroll>
 
       <If when={store.stash().length > 0}>
-        <View testID="parked-section" class="border-t border-rule-soft pt-[5px]" style={{ ...dimStyle(store.spotlight(), "secondary"), ...transitionStyle("border-color", "normal") }}>
+        <View testID="parked-section" class="border-t border-rule-soft pt-[5px]" style={{ ...dimStyle(store.spotlight(), "secondary"), ...transitionStyle("border-color, opacity", "normal") }}>
           <Accordion
             value={parkedOpen() ? ["parked"] : []}
             onChange={({ value }) => {
@@ -417,7 +417,7 @@ function BranchRow(props: {
               else props.onOpen();
             }}
             label={`${t("command.branch")} · ${conversation().title}`}
-            testID={`branch-open-${conversation().id}`}
+            row testID={`branch-open-${conversation().id}`}
             selected={active()}
             class="flex-1 min-w-0 h-[34px] px-[8px] justify-start gap-[7px]"
           >

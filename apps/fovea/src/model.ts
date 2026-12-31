@@ -9,6 +9,7 @@ export interface HomeInfo {
 }
 
 export interface AgentInfo {
+  adapter?: string;
   id: string;
   name: string;
   homeId?: string;
@@ -276,6 +277,7 @@ export function toAgent(value: unknown): AgentInfo | null {
     ...(permissionMode ? { permissionMode } : {}),
     ...(workspaceName && workspacePath ? { workspace: { name: workspaceName, path: workspacePath } } : {}),
     ...(projectId ? { projectId } : {}),
+    ...(typeof raw.adapter === "string" ? { adapter: raw.adapter } : {}),
     ...(raw.interactive === true ? { interactive: true } : {}),
     ...(executable ? { executable } : {}),
     ...(args ? { args } : {}),
@@ -1132,6 +1134,15 @@ export interface PrStatus {
   branch: string | null;
   number: number | null;
   title: string | null;
+  body: string | null;
+  baseRefName: string | null;
+  author: string | null;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  commits: number;
+  commitList: { oid: string; subject: string }[];
+  files: { path: string; additions: number; deletions: number; changeType: string }[];
   url: string | null;
   mergeState: string;
   mergeable: boolean | null;
@@ -1348,6 +1359,34 @@ export function toPrStatus(value: unknown): PrStatus | null {
     branch: typeof raw.branch === "string" ? raw.branch : null,
     number,
     title: typeof raw.title === "string" ? raw.title : null,
+    body: typeof raw.body === "string" ? raw.body : null,
+    baseRefName: typeof raw.baseRefName === "string" ? raw.baseRefName : null,
+    author: typeof raw.author === "string" ? raw.author : null,
+    additions: typeof raw.additions === "number" ? raw.additions : 0,
+    deletions: typeof raw.deletions === "number" ? raw.deletions : 0,
+    changedFiles: typeof raw.changedFiles === "number" ? raw.changedFiles : 0,
+    commits: typeof raw.commits === "number" ? raw.commits : 0,
+    commitList: Array.isArray(raw.commitList)
+      ? raw.commitList.flatMap((item) => {
+          const entry = asRecord(item);
+          return entry && typeof entry.oid === "string" && typeof entry.subject === "string"
+            ? [{ oid: entry.oid, subject: entry.subject }]
+            : [];
+        })
+      : [],
+    files: Array.isArray(raw.files)
+      ? raw.files.flatMap((item) => {
+          const entry = asRecord(item);
+          return entry && typeof entry.path === "string"
+            ? [{
+                path: entry.path,
+                additions: typeof entry.additions === "number" ? entry.additions : 0,
+                deletions: typeof entry.deletions === "number" ? entry.deletions : 0,
+                changeType: typeof entry.changeType === "string" ? entry.changeType : "",
+              }]
+            : [];
+        })
+      : [],
     url: typeof raw.url === "string" ? raw.url : null,
     mergeState: typeof raw.mergeState === "string" ? raw.mergeState : "unknown",
     mergeable: typeof raw.mergeable === "boolean" ? raw.mergeable : null,

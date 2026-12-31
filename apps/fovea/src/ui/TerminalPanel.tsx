@@ -1,28 +1,33 @@
-import { effect, signal } from "nsh";
-import { Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import { Terminal } from "nsh/base";
-import { ResizablePanel, ResizablePanelGroup } from "nsh-ui";
+import { Input, ResizablePanel, ResizablePanelGroup } from "nsh-ui";
 import type { TerminalRef } from "nsh/base";
 import type { FoveaStore, TerminalSession } from "../store";
-import { Badge, Glyph, Press } from "./atoms";
+import { Badge, Glyph, hint, IconButton, Press } from "./atoms";
 import { t } from "nsh/i18n";
 import { enterMotion } from "./motion";
 
 /** Binds the native Terminal emulator to one daemon PTY stream. */
-function TerminalPane(props: { store: FoveaStore; id: string; testID?: string }) {
+function TerminalPane(props: { store: FoveaStore; id: string; focusRequest?: number; testID?: string }) {
   const store = props.store;
   const ready = signal(0);
   let term: TerminalRef | null = null;
   let consumedStart = -1;
   let consumedEnd = 0;
-  let focused = false;
+  let renderedId: string | null = null;
+  let lastFocus: number | undefined;
 
   effect(() => {
     ready();
     const session = store.terminals()[props.id];
     if (!term || !session) return;
-    if (!focused) {
-      focused = true;
+    if (renderedId !== session.id) {
+      renderedId = session.id;
+      consumedStart = -1;
+      lastFocus = undefined;
+    }
+    if (lastFocus !== props.focusRequest) {
+      lastFocus = props.focusRequest;
       term.focus();
     }
     if (consumedStart !== session.outputStart || consumedEnd > session.outputStart + session.output.length) {
@@ -43,7 +48,7 @@ function TerminalPane(props: { store: FoveaStore; id: string; testID?: string })
         ref={(node) => {
           term = node;
           if (!node) {
-            focused = false;
+            renderedId = null;
             return;
           }
           ready.update((value) => value + 1);
@@ -82,6 +87,31 @@ export function TerminalTab(props: { store: FoveaStore }) {
     return list.find((session) => session.id !== current?.id) ?? null;
   };
   const showSplit = () => split() && secondary() !== null;
+  const focusRequest = signal(0);
+  const editing = signal<string | null>(null);
+  const draft = signal("");
+  const closing = signal<string | null>(null);
+  const title = (id: string) => store.terminals()[id]?.tabTitle ?? t("terminal.title");
+  const focusShell = () => focusRequest.update((n) => n + 1);
+  const rename = (id: string) => {
+    store.selectTerminal(id);
+    draft.set(title(id));
+    editing.set(id);
+  };
+  const finishRename = (id: string, value?: string) => {
+    if (editing() !== id) return;
+    editing.set(null);
+    if (value !== undefined) store.terminalRuntime.renameTerminal(id, value);
+  };
+  const requestClose = (session: TerminalSession) => {
+    if (session.status === "exited" || session.status === "error") store.closeTerminal(session.id);
+    else closing.set(session.id);
+  };
+  effect(() => {
+    const id = active()?.id;
+    if (closing() && closing() !== id) closing.set(null);
+    if (editing() && editing() !== id) editing.set(null);
+  });
   const openTerminal = () => {
     const home = store.homeId();
     const agent = store.agent();
@@ -104,63 +134,97 @@ export function TerminalTab(props: { store: FoveaStore }) {
     <View class="flex-1 min-h-0 flex-col" style={motion.style}>
       <If when={active()}>
         <View class="flex-row items-center gap-[6px] px-(--space-panel) py-[8px] border-b border-rule-soft">
-          <Glyph mark=">_" class="text-muted-foreground" />
-          <View class="flex-1" />
+          <Scroll horizontal class="flex-1 min-w-0 h-[30px]" contentClass="flex-row items-center gap-[4px]">
+            <Each of={sessions()} key={(session) => session.id}>
+              {(session, index) => (
+                <If when={editing() === session().id} else={
+                  <View
+                    class="shrink-0 rounded-(--radius-control) data-dragging:opacity-50 data-drag-over:bg-hover"
+                    dragValue={session().id}
+                    canDrop={(value) => sessions().some((item) => item.id === value && item.id !== session().id)}
+                    onDrop={({ value }) => {
+                      if (typeof value === "string") store.terminalRuntime.moveTerminal(value, session().id);
+                    }}
+                    captureKeys={["f2", "alt+left", "alt+right"]}
+                    onKeyDown={({ key, modifiers }) => {
+                      if (key === "F2") rename(session().id);
+                      if (!modifiers.alt || (key !== "ArrowLeft" && key !== "ArrowRight")) return;
+                      const target = sessions()[index() + (key === "ArrowLeft" ? -1 : 1)];
+                      if (target) store.terminalRuntime.moveTerminal(session().id, target.id);
+                    }}
+                  >
+                    <Press
+                      testID={`terminal-session-${index()}`}
+                      label={title(session().id)}
+                      tooltip={hint(t("terminalTabs.hint"))}
+                      selected={active()?.id === session().id}
+                      onPress={(event) => {
+                        if (event?.clickCount === 2) rename(session().id);
+                        else {
+                          store.selectTerminal(session().id);
+                          focusShell();
+                        }
+                      }}
+                      class={`shrink-0 h-[26px] px-[8px] gap-[4px] ${active()?.id === session().id ? "bg-surface-2" : ""}`}
+                    >
+                      <Glyph mark=">_" />
+                      <Text class="max-w-[144px] text-(--size-caption) text-ink" style={{ numberOfLines: 1 }}>
+                        {title(session().id)}
+                      </Text>
+                    </Press>
+                  </View>
+                }>
+                  <Input
+                    testID="terminal-rename-input" accessibilityLabel={t("terminalTabs.rename")}
+                    autoFocus selectTextOnFocus autoCorrect={false} autoCapitalize="none"
+                    value={draft()} onChange={({ value }) => draft.set(value)}
+                    onSubmit={({ value }) => { finishRename(session().id, value); focusShell(); }}
+                    onBlur={() => finishRename(session().id, draft())}
+                    onKeyPress={({ key }) => {
+                      if (key === "Escape") { finishRename(session().id); focusShell(); }
+                    }}
+                    class="w-[132px] h-[26px] px-[6px] text-(--size-caption) text-ink"
+                  />
+                </If>
+              )}
+            </Each>
+          </Scroll>
           {statusBadge(active() as TerminalSession)}
-          <Press
-            testID="terminal-split-toggle"
-            label={t("terminal.split")}
-            selected={showSplit()}
-            disabled={sessions().length < 2}
-            onPress={() => split.set(!split())}
-            class="h-[26px] px-[7px]"
-          >
-            <Text class="text-(--size-caption) text-muted-foreground">
-              {showSplit() ? t("terminal.unsplit") : t("terminal.split")}
+          <IconButton small testID="terminal-rename" mark="pencil" label={t("terminalTabs.rename")}
+            onPress={() => { const current = active(); if (current) rename(current.id); }} />
+          <IconButton small testID="terminal-split-toggle" mark="split"
+            label={showSplit() ? t("terminal.unsplit") : t("terminal.split")}
+            selected={showSplit()} disabled={sessions().length < 2} onPress={() => split.set(!split())} />
+          <IconButton small testID="terminal-new" mark="＋" label={t("terminal.new")} onPress={openTerminal} />
+          <IconButton small testID="terminal-close" mark="×" label={t("terminal.close")} onPress={() => {
+            const current = active();
+            if (current) requestClose(current);
+          }} />
+        </View>
+        <If when={closing() && closing() === active()?.id}>
+          <View class="flex-col gap-[6px] px-(--space-panel) py-[8px] bg-surface-2"
+            captureKeys={["escape"]} onKeyDown={({ key }) => {
+              if (key === "Escape") { closing.set(null); focusShell(); }
+            }}>
+            <Text accessibilityLiveRegion="assertive" class="text-(--size-label) text-ink">
+              {t("terminalTabs.warning", { name: title(closing() ?? "") })}
             </Text>
-          </Press>
-          <Press
-            testID="terminal-new"
-            label={t("terminal.new")}
-            onPress={openTerminal}
-            class="h-[26px] px-[7px]"
-          >
-            <Text class="text-(--size-caption) text-muted-foreground">{t("terminal.newShort")}</Text>
-          </Press>
-          <Press
-            testID="terminal-close"
-            label={t("terminal.close")}
-            onPress={() => {
-              const current = active();
-              if (current) store.closeTerminal(current.id);
-            }}
-            class="h-[26px] px-[7px]"
-          >
-            <Text class="text-(--size-caption) text-muted-foreground">{t("terminal.closeShort")}</Text>
-          </Press>
-        </View>
-      </If>
-
-      <If when={sessions().length > 1}>
-        <View class="flex-row flex-wrap items-center gap-[4px] px-(--space-panel) py-[6px] border-b border-rule-soft">
-          <Each of={sessions()} key={(session) => session.id}>
-            {(session, index) => (
-              <Press
-                testID={`terminal-session-${index()}`}
-                label={`Shell ${index() + 1}`}
-                selected={active()?.id === session().id}
-                onPress={() => store.selectTerminal(session().id)}
-                class={`h-[24px] px-[7px] rounded-(--radius-control) border ${
-                  active()?.id === session().id ? "border-rule bg-surface" : "border-transparent"
-                }`}
-              >
-                <Text class="text-(--size-caption) text-muted-foreground">
-                  Shell {index() + 1}
-                </Text>
+            <View class="flex-row items-center justify-end gap-[6px]">
+              <Press testID="terminal-close-cancel" label={t("common.cancel")} class="h-[28px] px-[8px]"
+                onPress={() => { closing.set(null); focusShell(); }}>
+                <Text class="text-(--size-caption) text-ink">{t("common.cancel")}</Text>
               </Press>
-            )}
-          </Each>
-        </View>
+              <Press testID="terminal-close-confirm" label={t("terminalTabs.stop")} class="h-[28px] px-[8px]"
+                onPress={() => {
+                  const id = closing();
+                  closing.set(null);
+                  if (id && id === active()?.id) store.closeTerminal(id);
+                }}>
+                <Text class="text-(--size-caption) text-danger font-medium">{t("terminalTabs.stop")}</Text>
+              </Press>
+            </View>
+          </View>
+        </If>
       </If>
 
       <If when={active()?.error}>
@@ -179,11 +243,11 @@ export function TerminalTab(props: { store: FoveaStore }) {
                   <Glyph mark=">_" class="text-ink" style={{ width: 18, height: 18 }} />
                 </View>
                 <Text class="text-(--size-body) font-medium text-ink">{t("terminal.openTitle")}</Text>
-                <Press
+                <Press primary
                   testID="terminal-open"
                   label={t("terminal.open")}
                   onPress={openTerminal}
-                  class="mt-[2px] h-[30px] px-[14px] rounded-(--radius-control) bg-ink"
+                  class="mt-[2px] h-[30px] px-[14px] rounded-(--radius-control)"
                 >
                   <Text class="text-(--size-caption) text-background font-medium">{t("terminal.open")}</Text>
                 </Press>
@@ -192,7 +256,7 @@ export function TerminalTab(props: { store: FoveaStore }) {
           </If>
         }
       >
-        <If when={showSplit()} else={<TerminalPane store={store} id={active()?.id ?? ""} />}>
+        <If when={showSplit()} else={<TerminalPane store={store} id={active()?.id ?? ""} focusRequest={focusRequest()} />}>
           <View testID="terminal-split" class="flex-1 min-h-0">
             <ResizablePanelGroup
               axis="vertical"
@@ -200,7 +264,7 @@ export function TerminalTab(props: { store: FoveaStore }) {
               handleAccessibilityLabel={t("terminal.split")}
             >
               <ResizablePanel minSize={60}>
-                <TerminalPane store={store} id={active()?.id ?? ""} />
+                <TerminalPane store={store} id={active()?.id ?? ""} focusRequest={focusRequest()} />
               </ResizablePanel>
               <ResizablePanel minSize={60}>
                 <TerminalPane store={store} id={secondary()?.id ?? ""} testID="terminal-view-secondary" />

@@ -2,6 +2,12 @@ import { Image, Text, View } from "nsh";
 import type { Bounds, ImageAsset, JSX, ViewStyle } from "nsh";
 import { Button, Tooltip } from "nsh-ui";
 import { transitionStyle } from "./motion";
+import browserIcon from "./icons/browser.svg";
+import splitIcon from "./icons/split.svg";
+import expandIcon from "./icons/expand.svg";
+import shrinkIcon from "./icons/shrink.svg";
+import diagnosticsIcon from "./icons/diagnostics.svg";
+import pullIcon from "./icons/pull.svg";
 import arrowLeftIcon from "./icons/arrow-left.svg";
 import arrowUpIcon from "./icons/arrow-up.svg";
 import asteriskIcon from "./icons/asterisk.svg";
@@ -40,6 +46,12 @@ import worktreeIcon from "./icons/worktree.svg";
 
 /** The prototype's marks, drawn as monochrome vector icons that follow the text color. */
 const marks: Record<string, ImageAsset> = {
+  "▣": browserIcon,
+  split: splitIcon,
+  expand: expandIcon,
+  shrink: shrinkIcon,
+  diagnostics: diagnosticsIcon,
+  pull: pullIcon,
   file: fileIcon,
   folder: folderIcon,
   bookmark: bookmarkIcon,
@@ -77,6 +89,7 @@ const marks: Record<string, ImageAsset> = {
   "✕": closeIcon,
   "↑": arrowUpIcon,
   "←": arrowLeftIcon,
+  forward: arrowLeftIcon,
 };
 
 /** A pressable button with the app's hover, pressed, focus and disabled look. */
@@ -92,9 +105,18 @@ export function Press(props: {
   class?: string;
   style?: ViewStyle;
   tooltip?: JSX.Element;
+  row?: boolean;
+  primary?: boolean;
   children?: JSX.Element;
 }) {
   const gap = /(?:^|\s)(gap-\[[^\]]+\])/.exec(props.class ?? "")?.[1] ?? "gap-[4px]";
+  const contentClass = () => [
+    "min-w-0",
+    props.row ? "w-full justify-start" : "justify-center",
+    props.class?.includes("flex-col") ? "flex-col" : "flex-row",
+    props.class?.includes("items-start") ? "items-start" : "items-center",
+    gap,
+  ].join(" ");
   return (
     <Button
       testID={props.testID}
@@ -105,14 +127,14 @@ export function Press(props: {
       hasPopup={props.expanded !== undefined && props.disclosure !== true}
       selected={props.selected}
       tooltip={props.tooltip}
-      variant="ghost"
+      variant={props.primary ? "default" : "ghost"}
       size="sm"
       onPress={props.onPress}
       onLayout={props.onLayout}
       style={props.style}
-      class={`flex-row items-center justify-center ${props.class ?? ""}`}
+      class={`flex-row items-center justify-center ${props.row ? "h-auto" : ""} ${props.class ?? ""}`}
     >
-      <View class={`flex-row items-center justify-center min-w-0 ${gap}`}>
+      <View class={contentClass()}>
         {props.children}
       </View>
     </Button>
@@ -166,7 +188,8 @@ export function Glyph(props: { mark: string; class?: string; style?: ViewStyle }
       accessible={false}
       accessibilityElementsHidden
       style={{
-        ...(props.mark === "▾" ? { transform: "rotate(90deg)" } : {}),
+        ...(props.mark === "forward" ? { transform: "rotate(180deg)" } : {}),
+          ...(props.mark === "▾" ? { transform: "rotate(90deg)" } : {}),
         ...transitionStyle("transform", "fast"),
         ...(props.style ?? {}),
       }}

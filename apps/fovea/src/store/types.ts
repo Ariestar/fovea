@@ -158,6 +158,9 @@ export interface AgentProbe {
 export interface AgentIntegrations {
   agentId: string;
   adapter: string | null;
+  commands?: AgentCommand[];
+  models?: AgentModelConfig["models"];
+  modes?: AgentModeOption[];
   mcpServers: string[];
   skills: string[];
   detail: string | null;

@@ -262,6 +262,10 @@ pub(crate) fn call(root: &Path, method: &str, params: Value) -> Result<Value> {
             ensure!(!message.is_empty(), "commit message must not be empty");
             git_commit(&root, message)
         }
+        "git.fetch" | "git.pull" | "git.stash.save" | "git.stash.apply" => {
+            ensure!(fields.is_empty(), "unexpected git sync params");
+            git_sync(&root, method)
+        }
         "git.push" => {
             ensure!(fields.is_empty(), "unexpected git.push params");
             git_push(&root)
@@ -800,6 +804,10 @@ fn run_git_with(
         "-c".into(),
         "core.quotepath=false".into(),
     ];
+    // Limit literal matching to path-taking calls. Git stash builds its own pathspecs.
+    if args.contains(&"--") {
+        full_args.push("--literal-pathspecs".into());
+    }
     full_args.extend(args.iter().map(OsString::from));
     exec::run(exec::ExecRequest {
         program: "git",
@@ -963,41 +971,63 @@ fn git_commit(root: &Path, message: &str) -> Result<Value> {
     git_status(root)
 }
 
-fn git_push(root: &Path) -> Result<Value> {
-    ensure!(git_repo(root)?, "workspace is not a git repository");
-    let output = run_git_with(root, &["push"], MAX_GIT_OUTPUT_BYTES, GIT_NETWORK_TIMEOUT)?;
-    if output.status.success() {
-        scan::invalidate(root);
-        return git_status(root);
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
-    let needs_upstream = stderr.contains("no upstream branch")
-        || stderr.contains("no configured push destination")
-        || stderr.contains("set-upstream");
-    if needs_upstream {
-        let branch_output = run_git(root, &["symbolic-ref", "--short", "-q", "HEAD"])?;
-        let branch = String::from_utf8_lossy(&branch_output.stdout)
-            .trim()
-            .to_owned();
-        if branch_output.status.success() && !branch.is_empty() {
-            validate_branch_name(root, &branch)?;
-            let origin = run_git(root, &["remote", "get-url", "origin"])?;
-            if origin.status.success() {
-                let pushed = run_git_with(
-                    root,
-                    &["push", "--set-upstream", "origin", &branch],
-                    MAX_GIT_OUTPUT_BYTES,
-                    GIT_NETWORK_TIMEOUT,
-                )?;
-                if !pushed.status.success() {
-                    bail!("{}", git_error(&pushed));
-                }
-                scan::invalidate(root);
-                return git_status(root);
-            }
+fn git_sync(root: &Path, method: &str) -> Result<Value> {
+    let status = git_status(root)?;
+    ensure!(status["isGit"] == true, "workspace is not a git repository");
+    let clean = status["files"]
+        .as_array()
+        .context("missing file status")?
+        .is_empty();
+    let args: &[&str] = match method {
+        "git.fetch" => &["fetch", "--no-recurse-submodules"],
+        "git.pull" => {
+            ensure!(clean, "commit or stash changes before pulling");
+            ensure!(status["hasUpstream"] == true, "branch has no upstream");
+            &[
+                "pull",
+                "--no-rebase",
+                "--ff-only",
+                "--no-autostash",
+                "--no-recurse-submodules",
+            ]
         }
-    }
-    bail!("{}", git_error(&output))
+        "git.stash.save" => {
+            ensure!(!clean, "no changes to stash");
+            &[
+                "stash",
+                "push",
+                "--include-untracked",
+                "-m",
+                "Fovea workspace",
+            ]
+        }
+        "git.stash.apply" => {
+            ensure!(clean, "commit or stash changes before restoring a stash");
+            &["stash", "apply", "--index", "stash@{0}"]
+        }
+        _ => bail!("unknown sync action"),
+    };
+    let output = run_git_with(root, args, MAX_GIT_OUTPUT_BYTES, GIT_NETWORK_TIMEOUT)?;
+    scan::invalidate(root);
+    ensure!(output.status.success(), "{}", git_error(&output));
+    git_status(root)
+}
+
+fn git_push(root: &Path) -> Result<Value> {
+    let status = git_status(root)?;
+    ensure!(status["isGit"] == true, "workspace is not a git repository");
+    let branch = status["branch"].as_str().context("no current branch")?;
+    ensure!(branch != "HEAD", "cannot push a detached HEAD");
+    validate_branch_name(root, branch)?;
+    let args: &[&str] = if status["hasUpstream"] == true {
+        &["push"]
+    } else {
+        &["push", "--set-upstream", "origin", branch]
+    };
+    let output = run_git_with(root, args, MAX_GIT_OUTPUT_BYTES, GIT_NETWORK_TIMEOUT)?;
+    ensure!(output.status.success(), "{}", git_error(&output));
+    scan::invalidate(root);
+    git_status(root)
 }
 
 fn validate_branch_name(root: &Path, branch: &str) -> Result<()> {
@@ -1136,7 +1166,7 @@ fn git_pr_status(root: &Path) -> Result<Value> {
                 "pr",
                 "view",
                 "--json",
-                "number,title,state,url,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,headRefName",
+                "number,title,body,state,url,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,headRefName,baseRefName,author,additions,deletions,changedFiles,commits,files,headRepository,headRepositoryOwner",
             ]
             .into_iter()
             .map(OsString::from)
@@ -1206,6 +1236,27 @@ fn git_pr_status(root: &Path) -> Result<Value> {
             "branch": object.get("headRefName").cloned().unwrap_or(Value::Null),
             "number": object.get("number").cloned().unwrap_or(Value::Null),
             "title": object.get("title").cloned().unwrap_or(Value::Null),
+            "body": object.get("body").cloned().unwrap_or(Value::Null),
+            "baseRefName": object.get("baseRefName").cloned().unwrap_or(Value::Null),
+            "author": object.get("author").and_then(|value| value.get("login")).cloned().unwrap_or(Value::Null),
+            "additions": object.get("additions").cloned().unwrap_or(Value::Null),
+            "deletions": object.get("deletions").cloned().unwrap_or(Value::Null),
+            "changedFiles": object.get("changedFiles").cloned().unwrap_or(Value::Null),
+            "commits": object.get("commits").and_then(Value::as_array).map_or(Value::Null, |items| json!(items.len())),
+            "commitList": object.get("commits").and_then(Value::as_array).map(|items| items.iter().take(20).map(|item| json!({
+                "oid": item.get("oid").and_then(Value::as_str).unwrap_or(""),
+                "subject": item.get("messageHeadline").and_then(Value::as_str).unwrap_or(""),
+            })).collect::<Vec<_>>()).unwrap_or_default(),
+            "files": object.get("files").and_then(Value::as_array).map(|items| items.iter().take(30).map(|item| json!({
+                "path": item.get("path").and_then(Value::as_str).unwrap_or(""),
+                "additions": item.get("additions").and_then(Value::as_u64).unwrap_or(0),
+                "deletions": item.get("deletions").and_then(Value::as_u64).unwrap_or(0),
+                "changeType": item.get("changeType").and_then(Value::as_str).unwrap_or(""),
+            })).collect::<Vec<_>>()).unwrap_or_default(),
+            "repository": match (object.get("headRepositoryOwner").and_then(|value| value.get("login")).and_then(Value::as_str), object.get("headRepository").and_then(|value| value.get("name")).and_then(Value::as_str)) {
+                (Some(owner), Some(name)) => json!(format!("{owner}/{name}")),
+                _ => Value::Null,
+            },
             "url": object.get("url").cloned().unwrap_or(Value::Null),
             "mergeState": object
                 .get("mergeStateStatus")
@@ -1273,25 +1324,6 @@ fn git_pr_status(root: &Path) -> Result<Value> {
     }))
 }
 
-fn parse_hunk_range(header: &str) -> Option<((u32, u32), (u32, u32))> {
-    let mut parts = header.split_whitespace();
-    if parts.next()? != "@@" {
-        return None;
-    }
-    let old = parts.next()?.trim_start_matches('-');
-    let new = parts.next()?.trim_start_matches('+');
-    let parse = |value: &str| -> Option<(u32, u32)> {
-        let mut split = value.split(',');
-        let start: u32 = split.next()?.parse().ok()?;
-        let count: u32 = match split.next() {
-            Some(text) => text.parse().ok()?,
-            None => 1,
-        };
-        Some((start, count))
-    };
-    Some((parse(old)?, parse(new)?))
-}
-
 fn git_apply_hunk(root: &Path, params: HunkParams) -> Result<Value> {
     ensure!(git_repo(root)?, "workspace is not a git repository");
     validate_relative(&params.path)?;
@@ -1311,67 +1343,86 @@ fn git_apply_hunk(root: &Path, params: HunkParams) -> Result<Value> {
         MAX_DIFF_BYTES,
         GIT_TIMEOUT,
     )?;
-    if output.timed_out || output.cancelled {
-        bail!("{}", git_error(&output));
-    }
+    ensure!(
+        !output.timed_out && !output.cancelled,
+        "{}",
+        git_error(&output)
+    );
     ensure!(output.status.success(), "{}", git_error(&output));
     ensure!(
         !output.stdout_truncated,
         "git diff output exceeded the capture limit"
     );
-    let diff = String::from_utf8_lossy(&output.stdout);
-    let mut header: Vec<&str> = Vec::new();
-    let mut hunks: Vec<Vec<&str>> = Vec::new();
-    let mut current: Option<Vec<&str>> = None;
-    for line in diff.lines() {
-        if line.starts_with("@@ ") {
-            if let Some(hunk) = current.take() {
-                hunks.push(hunk);
-            }
-            current = Some(vec![line]);
-        } else if let Some(hunk) = current.as_mut() {
-            hunk.push(line);
+    let diff =
+        std::str::from_utf8(&output.stdout).context("cannot select hunks in a non-UTF-8 patch")?;
+    let parsed = diffy::Patch::from_str(diff).context("Git produced an invalid patch")?;
+    let start = params.start;
+    let end = params.end;
+    let mut selected = Vec::new();
+    for hunk in parsed.hunks() {
+        let range = if params.side == "old" {
+            hunk.old_range()
         } else {
-            header.push(line);
-        }
-    }
-    if let Some(hunk) = current.take() {
-        hunks.push(hunk);
-    }
-    ensure!(!hunks.is_empty(), "no unstaged hunk for this file");
-    let mut selected: Vec<&[&str]> = Vec::new();
-    for hunk in &hunks {
-        let Some(((old_start, old_count), (new_start, new_count))) =
-            hunk.first().and_then(|line| parse_hunk_range(line))
-        else {
-            continue;
+            hunk.new_range()
         };
-        let (start_line, count) = if params.side == "old" {
-            (old_start, old_count)
-        } else {
-            (new_start, new_count)
-        };
-        if count == 0 {
+        if range.is_empty() {
             continue;
         }
-        let first = start_line.saturating_sub(1);
-        let last = first.saturating_add(count.saturating_sub(1));
-        if params.start <= last && params.end >= first {
-            selected.push(hunk.as_slice());
+        let first =
+            u32::try_from(range.start().saturating_sub(1)).context("line number too large")?;
+        let last = first
+            .checked_add(u32::try_from(range.len() - 1).context("hunk too large")?)
+            .context("line number overflow")?;
+        if start <= last && end >= first {
+            selected.push(hunk);
         }
     }
     ensure!(!selected.is_empty(), "selection is outside changed hunks");
-    let mut patch = header.join("\n");
-    patch.push('\n');
+    let header = diff
+        .split_inclusive('\n')
+        .take_while(|line| !line.starts_with("@@ "));
+    let mut patch_text = header.collect::<String>();
     for hunk in selected {
-        patch.push_str(&hunk.join("\n"));
-        patch.push('\n');
+        let context = hunk
+            .function_context()
+            .map(|value| format!(" {value}"))
+            .unwrap_or_default();
+        let old = hunk.old_range();
+        let new = hunk.new_range();
+        let (old_start, new_start) = if old.is_empty() || new.is_empty() {
+            (old.start(), new.start())
+        } else {
+            (old.start().max(1), new.start().max(1))
+        };
+        patch_text.push_str(&format!(
+            "@@ -{old_start},{} +{new_start},{} @@{context}\n",
+            old.len(),
+            new.len()
+        ));
+        for line in hunk.lines() {
+            let prefix = match line {
+                diffy::Line::Context(_) => ' ',
+                diffy::Line::Delete(_) => '-',
+                diffy::Line::Insert(_) => '+',
+            };
+            let text = match line {
+                diffy::Line::Context(text)
+                | diffy::Line::Delete(text)
+                | diffy::Line::Insert(text) => *text,
+            };
+            patch_text.push(prefix);
+            patch_text.push_str(text);
+            if !text.ends_with('\n') {
+                patch_text.push_str("\n\\ No newline at end of file\n");
+            }
+        }
     }
+    // Git still validates index, paths, modes and the target worktree/cache before touching anything.
     let patch_path = std::env::temp_dir().join(format!(
         "fovea-hunk-{}.patch",
         uuid::Uuid::new_v4().simple()
     ));
-    fs::write(&patch_path, patch.as_bytes())?;
+    fs::write(&patch_path, patch_text.as_bytes())?;
     let path_text = patch_path
         .to_str()
         .context("patch path is not UTF-8")?
@@ -1736,72 +1787,74 @@ fn git_status(root: &Path) -> Result<Value> {
         root,
         &[
             "status",
-            "--porcelain=v1",
+            "--porcelain=v2",
             "--branch",
+            "--ahead-behind",
             "--untracked-files=all",
+            "-z",
         ],
     )?;
-    if !output.status.success() {
-        bail!("{}", git_error(&output));
-    }
+    ensure!(output.status.success(), "{}", git_error(&output));
     ensure!(
         !output.truncated(),
         "git status output exceeded the capture limit"
     );
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut branch: Option<String> = None;
+    // Git v2 uses fixed metadata fields followed by the verbatim pathname, including spaces.
+    let text = std::str::from_utf8(&output.stdout).context("Git reported a non-UTF-8 path")?;
+    let mut records = text.split_terminator('\0');
+    let mut branch = None;
     let mut has_upstream = false;
-    let mut ahead = 0u64;
-    let mut behind = 0u64;
+    let (mut ahead, mut behind) = (0_u64, 0_u64);
     let mut files = Vec::new();
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("## ") {
-            if let Some((head, tail)) = rest.split_once("...") {
-                branch = Some(head.to_string());
+    while let Some(record) = records.next() {
+        if let Some(header) = record.strip_prefix("# ") {
+            if let Some(head) = header.strip_prefix("branch.head ") {
+                branch = Some(if head == "(detached)" { "HEAD" } else { head });
+            } else if header.starts_with("branch.upstream ") {
                 has_upstream = true;
-                if let Some(meta) = tail.find('[').and_then(|at| tail[at..].strip_suffix(']')) {
-                    for part in meta.split(',') {
-                        let mut words = part.split_whitespace();
-                        match (words.next(), words.next()) {
-                            (Some("ahead"), Some(value)) => ahead = value.parse().unwrap_or(0),
-                            (Some("behind"), Some(value)) => behind = value.parse().unwrap_or(0),
-                            _ => {}
-                        }
-                    }
-                }
-            } else if let Some(head) = rest.strip_prefix("No commits yet on ") {
-                branch = Some(head.to_string());
-            } else if rest == "HEAD (no branch)" {
-                branch = Some("HEAD".to_string());
-            } else {
-                branch = rest.split_whitespace().next().map(str::to_string);
+            } else if let Some(counts) = header.strip_prefix("branch.ab +") {
+                let (left, right) = counts
+                    .split_once(" -")
+                    .context("invalid Git branch counts")?;
+                ahead = left.parse()?;
+                behind = right.parse()?;
             }
             continue;
         }
-        if line.len() < 4 {
-            continue;
-        }
-        let status = line[..2].trim();
-        let x = line.as_bytes()[0] as char;
-        let y = line.as_bytes()[1] as char;
-        let staged = x != ' ' && x != '?';
-        let unstaged = y != ' ' || x == '?';
-        let path = line[3..].to_string();
-        // Renames appear as "old -> new"; show the new path.
-        let path = path
-            .rsplit_once(" -> ")
-            .map(|(_, new)| new)
-            .unwrap_or(&path)
-            .to_string();
-        if files.len() >= MAX_ENTRIES {
-            break;
-        }
-        files.push(json!({
-            "path": path,
-            "status": status,
-            "staged": staged,
-            "unstaged": unstaged,
-        }));
+        let (kind, rest) = record
+            .split_once(' ')
+            .context("invalid Git status record")?;
+        let (xy, path) = match kind {
+            "?" => ("??", rest),
+            "1" | "2" | "u" => {
+                let fields = match kind {
+                    "1" => 8,
+                    "2" => 9,
+                    _ => 10,
+                };
+                let mut parts = rest.splitn(fields, ' ');
+                let xy = parts.next().context("missing Git status")?;
+                let path = parts.nth(fields - 2).context("missing Git path")?;
+                if kind == "2" {
+                    records.next().context("missing original Git path")?;
+                }
+                (xy, path)
+            }
+            _ => bail!("unknown Git status record"),
+        };
+        ensure!(
+            xy.is_ascii() && xy.len() == 2 && !path.is_empty(),
+            "invalid Git file status"
+        );
+        let staged = kind != "?" && kind != "u" && !xy.starts_with('.');
+        let unstaged = !xy.ends_with('.') || kind == "u";
+        ensure!(
+            files.len() < MAX_ENTRIES,
+            "too many changes to display safely"
+        );
+        files.push(
+            json!({"path":path,"status":xy.trim_matches('.'),"staged":staged,"unstaged":unstaged}),
+        );
     }
     Ok(json!({
         "isGit": true,
@@ -2006,6 +2059,26 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn status_preserves_unicode_spaces_and_rename_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        git(root, &["config", "user.name", "Test"]);
+        git(root, &["config", "user.email", "test@example.com"]);
+        fs::write(root.join("old.txt"), "sample").unwrap();
+        git(root, &["add", "old.txt"]);
+        git(root, &["commit", "-qm", "initial"]);
+        git(root, &["mv", "old.txt", "新 文件.txt"]);
+        fs::write(root.join("  next.txt"), "second").unwrap();
+        let result = call(root, "git.status", json!({})).unwrap();
+        let files = result["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0]["path"], "新 文件.txt");
+        assert_eq!(files[0]["status"], "R");
+        assert_eq!(files[1]["path"], "  next.txt");
     }
 
     #[test]
@@ -2926,6 +2999,10 @@ mod tests {
             json!({"homeId":"h","agentId":"a","message":"second"}),
         )
         .unwrap();
+        assert_eq!(
+            call(dir.path(), "git.status", json!({})).unwrap()["ahead"],
+            1
+        );
         let pushed = call(dir.path(), "git.push", json!({"homeId":"h","agentId":"a"})).unwrap();
         assert_eq!(pushed["ahead"], 0);
         let log = git(
@@ -2933,6 +3010,20 @@ mod tests {
             &["log", "--format=%s", &format!("refs/heads/{branch}")],
         );
         assert!(log.contains("second"), "{log}");
+        call(dir.path(), "git.fetch", json!({})).unwrap();
+        call(dir.path(), "git.pull", json!({})).unwrap();
+        fs::write(dir.path().join("scratch.txt"), "draft").unwrap();
+        assert!(call(dir.path(), "git.pull", json!({})).is_err());
+        call(dir.path(), "git.stash.save", json!({})).unwrap();
+        assert!(!dir.path().join("scratch.txt").exists());
+        call(dir.path(), "git.stash.apply", json!({})).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("scratch.txt")).unwrap(),
+            "draft"
+        );
+        assert!(!git(dir.path(), &["stash", "list"]).is_empty());
+        assert!(call(dir.path(), "git.stash.apply", json!({})).is_err());
+        fs::remove_file(dir.path().join("scratch.txt")).unwrap();
         let rejected = call(
             dir.path(),
             "git.push",

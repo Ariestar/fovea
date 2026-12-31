@@ -13,6 +13,7 @@ import { MergeDialog } from "./Merge";
 import type { MergeSeed } from "./Merge";
 import { createPresence, dimStyle, layoutReflow, pageMorphKey, transitionStyle } from "./motion";
 import { RightPanel } from "./RightPanel";
+import { PullRequestPage } from "./workspace/PullRequestPage";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import { Worktree } from "./Worktree";
@@ -20,7 +21,6 @@ import { SettingsPage } from "./SettingsPage";
 import type { SettingsSection } from "./SettingsPage";
 import type { PaletteCommand } from "./CommandPalette";
 import type { FoveaStore } from "../store";
-import { rightWidth, sidebarWidth } from "../theme";
 import { t } from "nsh/i18n";
 
 export function Shell(props: { store: FoveaStore }) {
@@ -29,13 +29,25 @@ export function Shell(props: { store: FoveaStore }) {
   const sidebarHidden = signal(false);
   const mobileNav = signal(false);
   const rightOpen = signal(false);
+  const wideInspector = signal(false);
+  // Reserve a readable center column and both resize handles during review.
+  const reviewWidth = () => windowSize().width - (sidebarHidden() ? 1 : store.sidebarWidth() + 2) - 400;
+  const inspectorWidth = () => wideInspector() ? Math.max(store.rightWidth(), reviewWidth()) : store.rightWidth();
+  const toggleInspectorWidth = () => {
+    reflowCenter();
+    wideInspector.set(!wideInspector());
+  };
+  const closeInspector = () => {
+    wideInspector.set(false);
+    rightOpen.set(false);
+  };
   const connectOpen = signal(false);
   const homeOpen = signal(false);
   const thinkOpen = signal(false);
   const stashOpen = signal(false);
   const branchOpen = signal(false);
   const directiveOpen = signal(false);
-  const paletteOpen = signal(false);
+  const palette = signal<"commands" | "files" | null>(null);
   const shortcutsOpen = signal(false);
   const worktreeOpen = signal(false);
   const settingsOpen = signal(false);
@@ -48,6 +60,7 @@ export function Shell(props: { store: FoveaStore }) {
   const branchSeed = signal<BranchSeed | null>(null);
   const mergeSeed = signal<MergeSeed | null>(null);
   const online = () => store.connection() === "online";
+  const prDetailOpen = store.prDetailOpen;
   const dialogOpen = () =>
     directiveOpen() ||
     mergeSeed() !== null ||
@@ -58,20 +71,22 @@ export function Shell(props: { store: FoveaStore }) {
     stashOpen() ||
     worktreeOpen() ||
     returnNoteOpen() ||
-    resetSessionOpen();
+    resetSessionOpen() ||
+    prDetailOpen();
   const overlayOpen = () =>
     dialogOpen() ||
-    paletteOpen() ||
+    palette() !== null ||
     shortcutsOpen() ||
     settingsOpen() ||
     instructionId() !== null;
   const modalPage = (): string | null => {
-    if (paletteOpen()) return "palette";
+    if (palette() !== null) return "palette";
     if (shortcutsOpen()) return "shortcuts";
     if (mergeSeed() !== null) return "merge";
     if (worktreeOpen()) return "worktree";
     if (directiveOpen()) return "directive";
     if (resetSessionOpen()) return "reset";
+    if (prDetailOpen()) return "pr";
     if (returnNoteOpen()) return "return";
     if (stashOpen()) return "stash";
     if (thinkOpen()) return "think";
@@ -85,28 +100,49 @@ export function Shell(props: { store: FoveaStore }) {
   });
   const openSettings = (section: SettingsSection) => {
     instructionId.set(null);
-    paletteOpen.set(false);
+    palette.set(null);
     settingsSection.set(section);
     settingsOpen.set(true);
   };
   const toggleSpotlight = () => spotlight.set(!spotlight());
   const focusComposer = () => composerFocus.set(composerFocus() + 1);
+  type Area = "sidebar" | "conversation" | "composer" | "workspace";
+  let area: Area | null = null;
+  let navigation: ViewRef | null = null;
+  let inspector: ViewRef | null = null;
+  const cycleFocus = (direction: 1 | -1) => {
+    if (overlayOpen() || mobileNav() || (compact() && rightOpen())) return;
+    const visible: Area[] = ["conversation", "composer"];
+    if (!compact() && !sidebarHidden()) visible.unshift("sidebar");
+    if (!compact() && rightOpen()) visible.push("workspace");
+    const index = area ? visible.indexOf(area) : -1;
+    const next = visible[index < 0 ? (direction === 1 ? 0 : visible.length - 1) : (index + direction + visible.length) % visible.length];
+    switch (next) {
+      case "sidebar": navigation?.focus(); break;
+      case "conversation": center?.focus(); break;
+      case "composer": focusComposer(); break;
+      case "workspace": inspector?.focus(); break;
+    }
+    area = next;
+  };
+  keymap.bind("f6", () => cycleFocus(1));
+  keymap.bind("shift+f6", () => cycleFocus(-1));
   const toggleShortcuts = () => {
     if (shortcutsOpen()) {
       shortcutsOpen.set(false);
       return;
     }
     if (dialogOpen()) return;
-    paletteOpen.set(false);
+    palette.set(null);
     shortcutsOpen.set(true);
   };
   const togglePalette = () => {
-    if (paletteOpen()) {
-      paletteOpen.set(false);
+    if (palette() !== null) {
+      palette.set(null);
       return;
     }
     if (overlayOpen()) return;
-    paletteOpen.set(true);
+    palette.set("commands");
   };
 
   const openMerge = () => {
@@ -172,6 +208,18 @@ export function Shell(props: { store: FoveaStore }) {
     { when: "notEditing" },
   );
   keymap.bind("mod+k", togglePalette);
+  keymap.bind("mod+p", () => {
+    if (palette() === "files") palette.set(null);
+    else if (!overlayOpen() && !mobileNav() && online() && store.terminalScopeKey()) palette.set("files");
+  });
+  keymap.bind("ctrl+`", () => {
+    if (overlayOpen() || mobileNav() || !store.conversation()) return;
+    if (rightOpen() && store.rightTab() === "terminal") closeInspector();
+    else {
+      store.rightTab.set("terminal");
+      rightOpen.set(true);
+    }
+  });
   keymap.bind(
     "escape",
     () => {
@@ -212,9 +260,29 @@ export function Shell(props: { store: FoveaStore }) {
   };
 
   const toggleRight = () => {
-    rightOpen.set(!rightOpen());
+    if (rightOpen()) closeInspector();
+    else rightOpen.set(true);
   };
 
+  const fileCommands = (): PaletteCommand[] => {
+    if (!online()) return [];
+    const files = store.workbench.workspaceIndex()?.files ?? [];
+    return files.filter((file) => file.kind === "file").map(({ path }) => {
+      const slash = path.lastIndexOf("/");
+      return {
+        id: `file-${path}`,
+        label: path.slice(slash + 1),
+        hint: slash < 0 ? undefined : path.slice(0, slash),
+        icon: "file",
+        keywords: [t("command.openFile"), "file", "open", "quick", "文件", "打开", "快速", path],
+        run: () => {
+          store.rightTab.set("files");
+          rightOpen.set(true);
+          void store.workbench.revealWorkspaceFile(path);
+        },
+      };
+    });
+  };
   const commands = (): PaletteCommand[] => [
     {
       id: "new-branch",
@@ -367,26 +435,15 @@ export function Shell(props: { store: FoveaStore }) {
           },
         }))
       : []),
-    ...(online()
-      ? (store.workbench.workspaceIndex()?.files ?? [])
-          .filter((file) => file.kind === "file")
-          .map((file) => ({
-            id: `file-${file.path}`,
-            label: `${t("command.openFile")} · ${file.path}`,
-            icon: "file",
-            keywords: ["file", "open", "quick", "文件", "打开", "快速", file.path],
-            run: () => {
-              settingsOpen.set(false);
-              store.rightTab.set("files");
-              rightOpen.set(true);
-              void store.workbench.openWorkspaceFile(file.path);
-            },
-          }))
-      : []),
+    ...fileCommands(),
   ];
 
   effect(() => {
-    if (paletteOpen()) untracked(() => void store.workbench.loadWorkspaceIndex());
+    if (palette() !== null && online() && store.terminalScopeKey()) {
+      untracked(() => {
+        if (!store.workbench.workspaceIndex()) void store.workbench.loadWorkspaceIndex();
+      });
+    }
   });
 
   const openBranch = (seed: BranchSeed | null) => {
@@ -401,7 +458,7 @@ export function Shell(props: { store: FoveaStore }) {
       onOpenThink={() => { onNavigate?.(); thinkOpen.set(true); }}
       onOpenStash={() => { onNavigate?.(); stashOpen.set(true); }}
       onOpenDirective={() => { onNavigate?.(); directiveOpen.set(true); }}
-      onOpenPalette={() => { onNavigate?.(); paletteOpen.set(true); }}
+      onOpenPalette={() => { onNavigate?.(); palette.set("commands"); }}
       activeInstructionId={instructionId()}
       onOpenInstruction={(id) => { onNavigate?.(); instructionId.set(id); }}
       onFocusComposer={() => { if (instructionId() !== null) instructionId.set(null); focusComposer(); }}
@@ -434,7 +491,7 @@ export function Shell(props: { store: FoveaStore }) {
           spotlight={spotlight()}
           sidebarWidth={store.sidebarWidth()}
           onToggleSpotlight={toggleSpotlight}
-          onOpenPalette={() => paletteOpen.set(true)}
+          onOpenPalette={() => palette.set("commands")}
           onOpenWorktree={() => worktreeOpen.set(true)}
           onToggleSidebar={toggleSidebar}
           onToggleRight={toggleRight}
@@ -465,7 +522,7 @@ export function Shell(props: { store: FoveaStore }) {
                       }
                     }
                     index += 1;
-                    if (desktopRight.mounted()) {
+                    if (desktopRight.mounted() && !wideInspector()) {
                       const size = sizes[index];
                       if (size && Math.abs(size - store.rightWidth()) >= 1) {
                         store.setRightWidth(size);
@@ -482,7 +539,9 @@ export function Shell(props: { store: FoveaStore }) {
                     >
                       <View
                         testID="sidebar-panel"
-                        class="w-full h-full bg-sidebar overflow-hidden"
+                        ref={(node) => { navigation = node; }}
+                        focusable accessibilityLabel={t("focus.navigation")} onFocusIn={() => { area = "sidebar"; }}
+                        class="w-full h-full bg-sidebar overflow-hidden focus-visible:ring-2 focus-visible:ring-ring"
                         style={{
                           ...desktopSidebar.motion.style,
                           ...transitionStyle("background-color, border-color", "normal"),
@@ -496,7 +555,9 @@ export function Shell(props: { store: FoveaStore }) {
                   <ResizablePanel minSize={220}>
                     <View
                       ref={(node) => { center = node; }}
-                      class="flex-1 min-w-0 min-h-0 flex-col bg-background"
+                      testID="conversation-panel" focusable accessibilityLabel={t("focus.conversation")}
+                      onFocus={() => { area = "conversation"; }}
+                      class="flex-1 min-w-0 min-h-0 flex-col bg-background focus-visible:ring-2 focus-visible:ring-ring"
                       style={transitionStyle("background-color", "normal")}
                     >
                       <If
@@ -525,10 +586,12 @@ export function Shell(props: { store: FoveaStore }) {
                               onResetSession={() => resetSessionOpen.set(true)}
                               onOpenWorkspaceSettings={() => openSettings("workspace")}
                               compact={compact()}
+                              sidebarVisible={desktopSidebar.mounted()}
                               onOpenBranch={(seed) => openBranch(seed)}
                               onOpenPark={() => stashOpen.set(true)}
                               onMergeParent={openMerge}
                               focusRequest={composerFocus}
+                              onAreaFocus={(next) => { area = next; }}
                               onOpenInstruction={(id) => instructionId.set(id)}
                             />
                           </View>
@@ -545,14 +608,16 @@ export function Shell(props: { store: FoveaStore }) {
 
                   <If when={desktopRight.mounted()}>
                     <ResizablePanel
-                      preferredSize={store.rightWidth()}
+                      preferredSize={inspectorWidth()}
                       minSize={300}
-                      maxSize={560}
+                      maxSize={wideInspector() ? null : 560}
                       fixed
                     >
                       <View
                         testID="right-panel"
-                        class="w-full h-full overflow-hidden"
+                        ref={(node) => { inspector = node; }}
+                        focusable accessibilityLabel={t("workspace.title")} onFocusIn={() => { area = "workspace"; }}
+                        class="w-full h-full overflow-hidden focus-visible:ring-2 focus-visible:ring-ring"
                         style={{
                           ...desktopRight.motion.style,
                           ...transitionStyle("border-color", "normal"),
@@ -563,7 +628,14 @@ export function Shell(props: { store: FoveaStore }) {
                           class="w-full h-full"
                           style={dimStyle(spotlight(), "quiet")}
                         >
-                          <RightPanel store={store} open={rightOpen()} onClose={() => rightOpen.set(false)} />
+                          <RightPanel
+                            store={store}
+                            open={rightOpen()}
+                            onOpenInstruction={(id) => { instructionId.set(id); }}
+                            wide={wideInspector()}
+                            onToggleWide={reviewWidth() > store.rightWidth() + 48 || wideInspector() ? toggleInspectorWidth : undefined}
+                            onClose={closeInspector}
+                          />
                         </View>
                       </View>
                     </ResizablePanel>
@@ -603,7 +675,7 @@ export function Shell(props: { store: FoveaStore }) {
             class="flex-col bg-background"
             style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 90 }}
           >
-            <RightPanel store={store} open onClose={() => rightOpen.set(false)} />
+            <RightPanel store={store} open onClose={closeInspector} onOpenInstruction={(id) => instructionId.set(id)} />
           </View>
         </If>
       </View>
@@ -647,6 +719,7 @@ export function Shell(props: { store: FoveaStore }) {
           onSelect={(id) => void store.selectConversation(id)}
         />
       </If>
+      <PullRequestPage store={store} open={prDetailOpen()} onClose={() => prDetailOpen.set(false)} />
       <If when={mergeSeed()}>
         <MergeDialog
           store={store}
@@ -657,8 +730,15 @@ export function Shell(props: { store: FoveaStore }) {
       <If when={shortcutsOpen()}>
         <KeyboardShortcuts onClose={() => shortcutsOpen.set(false)} />
       </If>
-      <If when={paletteOpen()}>
-        <CommandPalette commands={commands} onClose={() => paletteOpen.set(false)} />
+      <If when={palette() !== null}>
+        <CommandPalette
+          filesOnly={palette() === "files"}
+          commands={() => palette() === "files" ? fileCommands() : commands()}
+          fileIndex={store.workbench.workspaceIndex()}
+          error={store.workbench.workspaceError()}
+          onMore={() => void store.workbench.loadWorkspaceIndex(true)}
+          onClose={() => palette.set(null)}
+        />
       </If>
     </View>
   );

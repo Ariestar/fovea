@@ -34,7 +34,7 @@ interface WorkspaceContext {
   agent(): { id: string } | null;
   target(agentId: string): Record<string, unknown>;
   key(): string | null;
-  tab(): "files" | "git" | "terminal" | "preview";
+  tab(): "overview" | "files" | "git" | "terminal" | "preview";
   /** Applies a server-returned conversation scope generation after a branch rename. */
   onScope?(generation: number, worktreeBranch: string): void;
 }
@@ -168,7 +168,7 @@ export class WorkspaceRuntime {
     const version = ++this.workspaceVersion;
     const current = () => client === this.context.client() && version === this.workspaceVersion && this.workspaceOwner === this.context.key();
     this.workspaceError.set(null);
-    if (tab === "files") {
+    if (tab === "files" || tab === "overview") {
       const paths = new Set(["", ...this.workspaceDirs.keys()]);
       const reloadIndex = this.workspaceIndex() !== null;
       this.workspaceIndex.set(null);
@@ -261,7 +261,7 @@ export class WorkspaceRuntime {
     }
   }
 
-  async openWorkspaceFile(path: string): Promise<boolean> {
+  async openWorkspaceFile(path: string, historyPosition?: number): Promise<boolean> {
     this.syncWorkspaceOwner();
     const client = this.context.client();
     const owner = this.ownerVersion;
@@ -278,7 +278,7 @@ export class WorkspaceRuntime {
       if (!file) throw new Error("file response invalid");
       this.stashWorkspaceDraft();
       this.workspaceFile.set(file);
-      this.workspaceDocument.open(this.workspaceOwner, file);
+      this.workspaceDocument.open(this.workspaceOwner, file, historyPosition);
       this.workspaceError.set(null);
       return true;
     } catch (error) {
@@ -295,7 +295,7 @@ export class WorkspaceRuntime {
     const index = tabs.indexOf(path);
     if (index < 0) return;
     const remaining = tabs.filter((tab) => tab !== path);
-    this.workspaceTabs.set(remaining);
+    this.workspaceDocument.closeTab(path);
     if (this.workspaceFile()?.path !== path) return;
     this.documentVersion++;
     const next = remaining[Math.min(index, remaining.length - 1)] ?? null;
@@ -474,27 +474,40 @@ export class WorkspaceRuntime {
 
   /** Stages one changed path; the daemon replies with the new Git status. */
   async stageGitFile(path: string): Promise<boolean> {
-    return this.changeIndex("git.stage", { path });
+    return this.gitMutation("git.stage", { path });
   }
 
   async unstageGitFile(path: string): Promise<boolean> {
-    return this.changeIndex("git.unstage", { path });
+    return this.gitMutation("git.unstage", { path });
   }
 
   async stageAllGit(): Promise<boolean> {
-    return this.changeIndex("git.stageAll", {});
+    return this.gitMutation("git.stageAll", {});
   }
 
   async unstageAllGit(): Promise<boolean> {
-    return this.changeIndex("git.unstageAll", {});
+    return this.gitMutation("git.unstageAll", {});
   }
 
   async commitGit(message: string): Promise<boolean> {
-    return this.changeIndex("git.commit", { message: message.trim() });
+    return this.gitMutation("git.commit", { message: message.trim() });
   }
 
-  private async changeIndex(
-    method: "git.stage" | "git.unstage" | "git.stageAll" | "git.unstageAll" | "git.commit",
+  async syncGit(action: "fetch" | "pull" | "stash.save" | "stash.apply"): Promise<boolean> {
+    if (action !== "fetch" && this.workspaceDirty()) return false;
+    const owner = this.ownerVersion;
+    const ok = await this.gitMutation(`git.${action}`, {});
+    if (owner !== this.ownerVersion) return false;
+    const failure = this.workspaceError();
+    await this.refreshWorkspace();
+    if (owner !== this.ownerVersion) return false;
+    if (!ok && failure) this.workspaceError.set(failure);
+    if (ok && action === "pull") await this.loadGitLog();
+    return ok;
+  }
+
+  private async gitMutation(
+    method: "git.stage" | "git.unstage" | "git.stageAll" | "git.unstageAll" | "git.commit" | "git.fetch" | "git.pull" | "git.stash.save" | "git.stash.apply",
     fields: { path?: string; message?: string },
   ): Promise<boolean> {
     const client = this.context.client();

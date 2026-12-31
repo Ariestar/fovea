@@ -153,6 +153,11 @@ export function Composer(props: ComposerProps) {
     inputRef?.focus();
   });
   const online = () => store.connection() === "online";
+  effect(() => {
+    const agent = store.agent();
+    if (!online() || agent?.adapter !== "opencode") return;
+    if (!store.agentIntegrations()[agent.id]) void store.loadAgentIntegrations(agent.id);
+  });
   const activeRuns = () => store.runsFor();
   const activeRun = () => activeRuns()[0] ?? null;
   const permissions = () =>
@@ -292,7 +297,7 @@ export function Composer(props: ComposerProps) {
           onSubmit={(event) => submitText(event.value)}
           submitBehavior="submit"
           placeholder={placeholder(store)}
-          class="w-full min-h-[48px] max-h-[180px] px-[6px] bg-card text-(--size-body) leading-[1.65] text-ink placeholder:text-subtle caret-ink"
+          class="w-full min-h-[40px] max-h-[180px] px-[6px] bg-card text-(--size-body) leading-[1.65] text-ink placeholder:text-subtle caret-ink"
         />
         <If when={slashPrefix() !== null && slashMatches().length > 0}>
           <Scroll class="max-h-[220px]" contentClass="flex-col gap-[1px] rounded-(--radius-inner) border border-rule-soft bg-surface p-[4px]">
@@ -336,7 +341,7 @@ export function Composer(props: ComposerProps) {
               }}
               placement="top"
               align="start"
-              class="w-[360px] p-[10px]"
+              class="w-[344px] max-w-full p-[8px]"
               trigger={
                 <Press
                   label={t("composer.chooseAgent")}
@@ -375,6 +380,7 @@ export function Composer(props: ComposerProps) {
                   </Press>
                 </View>
                 <Input
+                  autoFocus
                   testID="agent-search"
                   accessibilityLabel={t("composer.searchAgents")}
                   value={agentQuery()}
@@ -389,8 +395,9 @@ export function Composer(props: ComposerProps) {
                   <Each of={filteredAgents()} key={(agent) => agent.id}>
                     {(agent) => (
                       <Press
+                        row
                         testID={`agent-option-${agent().id}`}
-                        label={t("composer.chooseAgent")}
+                        label={agent().name}
                         onPress={() => {
                           store.selectAgent(agent().id);
                           closeAgentScope();
@@ -523,8 +530,9 @@ export function Composer(props: ComposerProps) {
                 onPress={sendFromButton}
                 disabled={!canSend()}
                 label={online() ? t("common.send") : t("composer.saveOffline")}
+                primary={canSend()}
                 testID="send"
-                class={`w-[32px] h-[32px] rounded-full ${canSend() ? "bg-ink" : "bg-surface-2"}`}
+                class="w-[32px] h-[32px] px-0 rounded-full"
               >
                 <Glyph
                   mark="↑"

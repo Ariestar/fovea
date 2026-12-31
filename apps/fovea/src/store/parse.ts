@@ -98,10 +98,25 @@ export function toAgentProbe(raw: unknown, agentId: string): AgentProbe {
 
 export function toAgentIntegrations(raw: unknown, agentId: string): AgentIntegrations {
   const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const names = (value: unknown) =>
-    Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  if (record.agentId !== agentId) throw new Error("Integration response agent mismatch");
+  const names = (value: unknown) => {
+    if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) throw new Error("Invalid integration names");
+    return value as string[];
+  };
+  const catalog = (field: string) => {
+    const items = record[field];
+    if (items === undefined) return [];
+    if (!Array.isArray(items)) throw new Error("Invalid agent catalog");
+    return items.map((item) => {
+      if (!item || typeof item.name !== "string") throw new Error("Invalid catalog item");
+      return item as Record<string, unknown> & { name: string };
+    });
+  };
   return {
-    agentId: typeof record.agentId === "string" && record.agentId.length > 0 ? record.agentId : agentId,
+    agentId,
+    commands: catalog("commands").map((item) => ({ name: item.name.replace(/^\//, ""), description: typeof item.description === "string" ? item.description : "" })),
+    models: catalog("models").flatMap(({ name, value }) => typeof value === "string" ? [{ name, value }] : []),
+    modes: catalog("modes").flatMap(({ name, id, description }) => typeof id === "string" ? [{ name, id, description: typeof description === "string" ? description : "" }] : []),
     adapter: typeof record.adapter === "string" && record.adapter.length > 0 ? record.adapter : null,
     mcpServers: names(record.mcpServers),
     skills: names(record.skills),

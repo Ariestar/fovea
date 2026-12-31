@@ -418,32 +418,25 @@ async fn agent_integrations(db: &Db, params: Value) -> Result<Value> {
     reject_unknown(&params, &["homeId", "agentId"])?;
     let home = required_string(&params, "homeId")?.to_owned();
     let agent_id = required_string(&params, "agentId")?.to_owned();
-    let result_id = agent_id.clone();
-    let (profile, root) = database(db, move |state| {
-        let profile = state.store.get_agent(&home, &agent_id)?;
-        let root = match &profile.project_id {
-            Some(project_id) => Some(PathBuf::from(
-                state.store.get_project(&home, project_id)?.path,
-            )),
-            None => None,
-        };
-        Ok((profile, root))
+    let profile = database(db, move |state| {
+        Ok(state.store.get_agent(&home, &agent_id)?)
     })
     .await?;
-    let (adapter, servers, skills) =
-        crate::agent_integrations::integrations_for_agent(&profile, root.as_deref())?;
-    let mut mcp_servers: Vec<&str> = servers
-        .iter()
-        .filter_map(|server| server.get("name").and_then(Value::as_str))
-        .collect();
-    mcp_servers.sort_unstable();
-    let skills: Vec<&str> = skills.iter().map(|(name, _, _)| name.as_str()).collect();
-    Ok(json!({
-        "agentId": result_id,
-        "adapter": adapter,
-        "mcpServers": mcp_servers,
-        "skills": skills,
-    }))
+    let path = std::path::Path::new(&profile.executable);
+    let adapter = fovead::adapters::preset_id_for(path);
+    let mut inventory = if adapter == Some("opencode") {
+        ensure!(
+            fovead::adapters::interactive_program(&profile.executable).as_deref() == Some(path),
+            "OpenCode catalog requires the installed PATH executable"
+        );
+        let home_dir = std::env::home_dir().context("user home unavailable")?;
+        crate::opencode::inspect(path, Some(&home_dir)).await?
+    } else {
+        spawn_blocking(move || crate::agent_integrations::inventory(adapter)).await??
+    };
+    inventory["agentId"] = json!(profile.id);
+    inventory["adapter"] = json!(adapter);
+    Ok(inventory)
 }
 
 async fn probe_agent(db: &Db, params: Value) -> Result<Value> {
@@ -674,7 +667,13 @@ pub(crate) async fn dispatch(
                     resolve_workspace_target(db, &mut params, mutation).await?;
                 if matches!(
                     method.as_str(),
-                    "git.switch" | "git.branch.rename" | "git.branch.delete" | "git.hunk"
+                    "git.switch"
+                        | "git.branch.rename"
+                        | "git.branch.delete"
+                        | "git.hunk"
+                        | "git.pull"
+                        | "git.stash.save"
+                        | "git.stash.apply"
                 ) && !sessions.active_runs(&home, None).is_empty()
                 {
                     if method == "git.switch" {
@@ -858,12 +857,7 @@ pub(crate) async fn dispatch(
                     let model = model
                         .or_else(|| scope.as_ref().and_then(|scope| scope.model.clone()))
                         .or_else(|| profile.model.clone());
-                    let skills = if store.list_messages(&home, &line.id)?.is_empty() {
-                        crate::agent_integrations::skills_for_agent(&profile, &root)?
-                    } else {
-                        Vec::new()
-                    };
-                    let agent_text = agent_prompt_text(store, &home, &line, &text, &skills)?;
+                    let agent_text = agent_prompt_text(store, &home, &line, &text)?;
                     let cwd = root.to_string_lossy().into_owned();
                     let session_id = store.agent_session(&home, &conversation, &agent_id, &cwd)?;
                     let runtime = target::runtime_agent(&profile, root)?;

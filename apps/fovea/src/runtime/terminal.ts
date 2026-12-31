@@ -6,6 +6,8 @@ import { MAX_TERMINAL_OUTPUT, TERMINAL_TRIM_CHARS, type TerminalSession } from "
 import type { ConnectionState } from "../connection";
 import { messageOf } from "../store/parse";
 
+type TabSession = TerminalSession & { tabTitle?: string };
+
 interface TerminalContext {
   client(): FoveaClient | null;
   homeId(): string | null;
@@ -17,7 +19,7 @@ interface TerminalContext {
 
 /** PTY sessions, input batching and reconnect attach, independent of current view focus. */
 export class TerminalRuntime {
-  readonly terminals = signal<Record<string, TerminalSession>>({});
+  readonly terminals = signal<Record<string, TabSession>>({});
   readonly activeTerminal = signal<string | null>(null);
   private readonly terminalQueues = new Map<string, { pending: string; busy: boolean }>();
 
@@ -89,10 +91,33 @@ export class TerminalRuntime {
     }
   }
 
-  sessionsFor(homeId: string, agentId: string, scopeKey: string): TerminalSession[] {
+  sessionsFor(homeId: string, agentId: string, scopeKey: string): TabSession[] {
     return Object.values(this.terminals()).filter((terminal) =>
       terminal.homeId === homeId && terminal.agentId === agentId && terminal.scopeKey === scopeKey,
     );
+  }
+
+  renameTerminal(id: string, title: string): void {
+    const tabTitle = title.trim();
+    if (tabTitle) this.updateTerminal(id, (session) => ({ ...session, tabTitle }));
+  }
+
+  moveTerminal(id: string, targetId: string): void {
+    const all = this.terminals();
+    const source = all[id];
+    if (!source || id === targetId) return;
+    const list = this.sessionsFor(source.homeId, source.agentId, source.scopeKey);
+    const target = list.findIndex((session) => session.id === targetId);
+    if (target < 0) return;
+    // Record insertion order drives sessionsFor. Keep other workspaces in their slots.
+    const ids = new Set(list.map((session) => session.id));
+    list.splice(list.indexOf(source), 1);
+    list.splice(target, 0, source);
+    let index = 0;
+    this.terminals.set(Object.fromEntries(Object.values(all).map((session) => {
+      const next = ids.has(session.id) ? list[index++] : session;
+      return [next.id, next];
+    })));
   }
 
   selectTerminal(id: string): void {
@@ -104,7 +129,11 @@ export class TerminalRuntime {
     const id = frameId("term");
     const target = this.context.target(agentId);
     const scopeKey = JSON.stringify(target);
-    const session: TerminalSession = {
+    const titles = new Set(this.sessionsFor(homeId, agentId, scopeKey).map((item) => item.tabTitle));
+    let number = 1;
+    while (titles.has(`Shell ${number}`)) number++;
+    const session: TerminalSession & { tabTitle: string } = {
+      tabTitle: `Shell ${number}`,
       id,
       homeId,
       agentId,
@@ -220,6 +249,9 @@ export class TerminalRuntime {
   closeTerminal(id: string): void {
     const terminal = this.terminals()[id];
     if (!terminal) return;
+    const list = this.sessionsFor(terminal.homeId, terminal.agentId, terminal.scopeKey);
+    const index = list.indexOf(terminal);
+    const neighbor = list[index + 1] ?? list[index - 1];
     this.terminalQueues.delete(id);
     batch(() => {
       this.terminals.update((all) => {
@@ -227,7 +259,7 @@ export class TerminalRuntime {
         delete next[id];
         return next;
       });
-      if (this.activeTerminal() === id) this.activeTerminal.set(null);
+      if (this.activeTerminal() === id) this.activeTerminal.set(neighbor?.id ?? null);
     });
     const client = this.context.client();
     if (!client) return;

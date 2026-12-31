@@ -48,7 +48,7 @@ export function AttentionQueue(props: {
       <If when={total() > 0}>
         <View testID="attention-queue" class="flex-col gap-[8px]">
           <If when={needs().length > 0 || permissions().length > 0}>
-            <View testID="attention-needs" class="flex-col gap-[2px] rounded-(--radius-inner) border border-rule-soft bg-warn-bg pt-[8px] pb-[4px] shadow-sm">
+            <View testID="attention-needs" class="flex-col gap-[2px] rounded-(--radius-inner) border border-rule-soft bg-warn-bg pt-[8px] pb-[4px]">
               <View class="flex-row items-center gap-[6px] px-[8px] pb-[2px]">
                 <Text class="flex-1 text-(--size-caption) font-semibold text-warn">
                   {t("attention.needs")}
@@ -66,7 +66,7 @@ export function AttentionQueue(props: {
                     }
                   >
                     {(prompt) => (
-                      <Press
+                      <Press row
                         testID={`attention-permission-${prompt().requestId}`}
                         label={prompt().title}
                         onPress={() => {
@@ -116,7 +116,7 @@ export function AttentionQueue(props: {
           </If>
 
           <If when={machine().length > 0}>
-            <View testID="attention-machine" class="flex-col gap-[2px] rounded-(--radius-inner) border border-rule-soft bg-card px-[6px] py-[8px] shadow-sm" style={dimStyle(store.spotlight(), "secondary")}>
+            <View testID="attention-machine" class="flex-col gap-[2px] pt-[4px] pb-[4px]" style={dimStyle(store.spotlight(), "secondary")}>
               <Text class="px-[8px] pb-[2px] text-(--size-caption) font-medium text-subtle">
                 {t("attention.machine")}
               </Text>
@@ -238,7 +238,7 @@ function AttentionItemRow(props: {
       sharedTransition={branchTransition.enter}
       style={transitionStyle("background-color", "fast")}
     >
-      <Press
+      <Press row
         testID={`attention-item-${props.item().id}`}
         label={props.item().title}
         expanded={props.active}

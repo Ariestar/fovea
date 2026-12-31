@@ -1,4 +1,4 @@
-import { Image, batch, Clipboard, effect, List, signal, Text, View, windowSize } from "nsh";
+import { Image, batch, computed, Clipboard, effect, List, signal, Text, View, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import type { Bounds, ContextMenuEvent, ListRef, MouseEvent, Point } from "nsh";
 import { Composer } from "./Composer";
@@ -17,12 +17,14 @@ export interface ConversationProps {
   store: FoveaStore;
   onOpenBranch: (seed: { messageId?: string } | null) => void;
   compact: boolean;
+  sidebarVisible: boolean;
   /** Opens the Park panel supplied by Shell. */
   onOpenPark: () => void;
   /** Opens the Merge into parent confirmation supplied by Shell. */
   onMergeParent: () => void;
   /** Incremented by Shell when a command asks to focus the composer. */
   focusRequest: () => number;
+  onAreaFocus: (area: "composer" | "conversation") => void;
   /** Opens the dialog for the conversation's "look here first" note. */
   onEditReturnNote: () => void;
   /** Opens the confirmation for starting a fresh Agent session. */
@@ -50,21 +52,21 @@ export function Conversation(props: ConversationProps) {
   const armedMessageId = signal<string | null>(null);
   const expandedTools = signal<Record<string, boolean>>({});
   const rows = conversationRows(store);
-  // Spotlight keeps the current exchange bright and dims older history.
-  const spotDim = (row: { key: string }) => {
-    if (!store.spotlight()) return false;
-    const all = rows();
-    let lastUser = -1;
-    for (let index = all.length - 1; index >= 0; index--) {
-      const item = all.at(index);
-      if (item.kind === "message" && item.message.role === "user") {
-        lastUser = index;
-        break;
-      }
+  // Share one reverse walk across visible cells, even on a long streaming thread.
+  const currentExchange = computed(() => {
+    if (!store.spotlight()) return null;
+    const source = rows();
+    const keys = new Set<string>();
+    for (let i = source.length - 1; i >= 0; i--) {
+      const item = source.at(i);
+      keys.add(item.key);
+      if (item.kind === "message" && item.message.role === "user") return keys;
     }
-    if (lastUser < 0) return false;
-    const index = all.findIndex((item) => item.key === row.key);
-    return index >= 0 && index < lastUser;
+    return null;
+  });
+  const spotDim = (row: { key: string }) => {
+    const keys = currentExchange();
+    return keys !== null && !keys.has(row.key) && row.key !== store.lastFocusedMessageId();
   };
   let readingAnchor: { rowKey: string; offset: number } | null = null;
   let listWidth: number | null = null;
@@ -288,7 +290,7 @@ export function Conversation(props: ConversationProps) {
     expandedTools.update((all) => ({ ...all, [callId]: !all[callId] }));
   };
   const primaryDecision = () => store.attention()?.needsHuman[0] ?? null;
-  const showDecision = () => primaryDecision() !== null && windowSize().height >= 480;
+  const showDecision = () => !props.sidebarVisible && primaryDecision() !== null && windowSize().height >= 480;
 
   return (
     <View
@@ -332,35 +334,25 @@ export function Conversation(props: ConversationProps) {
       </If>
 
       <If when={showDecision()}>
-        <View
-          testID="conversation-decision"
-          class="shrink-0 mx-[20px] mt-[12px] flex-col gap-[6px] rounded-(--radius-panel) border border-warn/30 bg-warn-bg px-[12px] py-[10px]"
-        >
-          <View class="flex-row items-center gap-[8px]">
+        <View testID="conversation-decision" class="shrink-0 px-[20px] pt-[12px] items-center">
+          <Press
+            row
+            testID="conversation-decision-open"
+            label={`${t("attention.openDecision")} · ${primaryDecision()?.title ?? ""}`}
+            onPress={() => {
+              const decision = primaryDecision();
+              if (decision) props.onOpenInstruction?.(decision.id);
+            }}
+            class="w-full min-h-[38px] px-[12px] py-[8px] gap-[8px] rounded-(--radius-control) bg-warn-bg"
+            style={{ maxWidth: chatWidthMax(store.chatWidth()) }}
+          >
             <Glyph mark="◇" class="text-warn" />
-            <Text class="flex-1 text-(--size-caption) font-semibold text-warn">
-              {t("attention.needsDecision")}
+            <Text class="flex-1 min-w-0 text-(--size-label) font-medium text-ink" style={{ numberOfLines: 2 }}>
+              {primaryDecision()?.title ?? ""}
             </Text>
-            <Press
-              testID="conversation-decision-open"
-              label={t("attention.openDecision")}
-              onPress={() => {
-                const decision = primaryDecision();
-                if (decision) props.onOpenInstruction?.(decision.id);
-              }}
-              class="h-[26px] px-[8px] rounded-(--radius-control) border border-rule-soft bg-card"
-            >
-              <Text class="text-(--size-caption) text-ink">{t("attention.openDecision")}</Text>
-            </Press>
-          </View>
-          <Text class="text-(--size-label) font-medium text-ink" style={{ numberOfLines: 2 }}>
-            {primaryDecision()?.title ?? ""}
-          </Text>
-          <If when={primaryDecision()?.detail}>
-            <Text class="text-(--size-caption) text-muted-foreground leading-[1.5]" style={{ numberOfLines: 2 }}>
-              {primaryDecision()?.detail ?? ""}
-            </Text>
-          </If>
+            <Text class="text-(--size-caption) text-warn">{t("attention.openDecision")}</Text>
+            <Glyph mark="›" class="text-warn" />
+          </Press>
         </View>
       </If>
 
@@ -369,6 +361,7 @@ export function Conversation(props: ConversationProps) {
         else={
           <List
             testID="transcript"
+            onFocusIn={() => props.onAreaFocus("conversation")}
             each={rows()}
             keyExtractor={(row) => row.key}
             class="flex-1"
@@ -435,11 +428,11 @@ export function Conversation(props: ConversationProps) {
                     {t("conversation.emptyTitle")}
                   </Text>
                   <If when={!store.agent() && props.onOpenWorkspaceSettings}>
-                    <Press
+                    <Press primary
                       testID="empty-configure-workspace"
                       label={t("conversation.configure")}
                       onPress={props.onOpenWorkspaceSettings}
-                      class="mt-[4px] h-[30px] px-[12px] rounded-(--radius-control) bg-ink"
+                      class="mt-[4px] h-[30px] px-[12px] rounded-(--radius-control)"
                     >
                       <Text class="text-(--size-caption) text-background font-medium">
                         {t("conversation.configure")}
@@ -458,7 +451,7 @@ export function Conversation(props: ConversationProps) {
         </View>
       </If>
 
-      <View class="shrink-0 items-center bg-background px-[16px] pt-[4px] pb-[calc(env(keyboard-inset-height)+12px)]">
+      <View onFocusIn={() => props.onAreaFocus("composer")} class="shrink-0 items-center bg-background px-[16px] pt-[4px] pb-[calc(env(keyboard-inset-height)+12px)]">
         <View class="w-full flex-col gap-[8px]" style={{ maxWidth: rows().length ? chatWidthMax(store.chatWidth()) : 680 }}>
           <Composer
             store={store}

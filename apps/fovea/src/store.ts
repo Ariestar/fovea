@@ -205,9 +205,11 @@ export class FoveaStore {
   readonly draftModel = signal<string | null>(null);
   readonly draftPermissionMode = signal<PermissionMode | null>(null);
   /** Active tab of the right panel (Context / Files / Git / Terminal). */
-  readonly rightTab = signal<"files" | "git" | "terminal" | "preview">("files");
+  readonly rightTab = signal<"overview" | "files" | "git" | "terminal" | "preview">("overview");
   /** Global attention spotlight; peripheral surfaces dim while active. */
   readonly spotlight = signal(false);
+  /** Full-page pull request detail opened from the workspace overview or Git tab. */
+  readonly prDetailOpen = signal(false);
   private readonly capabilities: CapabilityRuntime;
   /** Agent-reported model selectors learned from live ACP sessions. */
   get agentModelConfigs() {
@@ -248,6 +250,9 @@ export class FoveaStore {
   get workspaceTreeHeight() { return this.preferences.workspaceTreeHeight; }
   get gitDiffLayout() { return this.preferences.gitDiffLayout; }
   get gitIgnoreWhitespace() { return this.preferences.gitIgnoreWhitespace; }
+  get dockLayout() { return this.preferences.dockLayout; }
+  get dockLayouts() { return this.preferences.layouts; }
+  get activeDockLayoutId() { return this.preferences.activeLayoutId; }
   get drafts() { return this.preferences.drafts; }
   get stash() { return this.preferences.stash; }
   private readonly options: StoreOptions;
@@ -700,6 +705,11 @@ export class FoveaStore {
   setGitDiffLayout(layout: "unified" | "split"): void { this.preferences.setGitDiffLayout(layout); }
   setGitIgnoreWhitespace(enabled: boolean): void { this.preferences.setGitIgnoreWhitespace(enabled); }
   setWorkspaceTreeHeight(height: number): void { this.preferences.setWorkspaceTreeHeight(height); }
+  setDockLayout(next: import("./runtime/dock").DockNode): void { this.preferences.setDockLayout(next); }
+  switchDockLayout(id: string): boolean { return this.preferences.switchLayout(id); }
+  saveDockLayout(name: string): import("./runtime/dock").DockLayoutDocument | null { return this.preferences.saveLayout(name); }
+  deleteDockLayout(id: string): boolean { return this.preferences.deleteLayout(id); }
+  resetDockLayout(): void { this.preferences.resetLayout(); }
   setStyle(scheme: Scheme, value: string): void { this.preferences.setStyle(scheme, value); }
   setTheme(mode: ThemeMode): void { this.preferences.setTheme(mode); }
   addStash(text: string, source: string): void { this.preferences.addStash(text, source); }

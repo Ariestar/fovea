@@ -151,14 +151,14 @@ export function DirectiveDialog(props: { store: FoveaStore; onClose: () => void 
         <Press onPress={props.onClose} label={t("common.cancel")} class={dialogActionClass}>
           <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
         </Press>
-        <Press
+        <Press primary
           onPress={() => {
             void submit();
           }}
           disabled={!canSubmit()}
           testID="directive-submit"
           label={t("dialog.directive.create")}
-          class="h-[30px] px-[13px] bg-ink"
+          class="h-[30px] px-[13px]"
         >
           <Text class="text-(--size-label) text-background font-medium">
             {busy() ? t("dialog.directive.creating") : t("dialog.directive.create")}

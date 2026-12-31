@@ -66,6 +66,7 @@ fn agent_json(store: &Store, home: &str, agent: &AgentProfile) -> Result<Value> 
         "permissionMode": agent.permission_mode,
         "projectId": agent.project_id,
         "executable": agent.executable,
+        "adapter": crate::adapters::preset_id_for(std::path::Path::new(&agent.executable)),
         "interactive": interactive_program(&agent.executable).is_some(),
         "args": agent.args,
         "workspace": workspace,

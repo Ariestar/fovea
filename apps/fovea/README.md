@@ -61,7 +61,9 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - 对话执行范围：Composer 可切换项目、独立 Git Worktree、模型与 Ask / Full Access；范围持久化到对话，Workspace / Git / Terminal 与 Agent 进程按绑定的 worktree → project → Agent 默认项目解析工作目录，未隔离时回到项目目录。
 - ACP 会话与 Run 历史：命令面板可确认重置当前 Agent 会话 id（保留对话记录，下一条消息启动新会话）；按 `(conversation, agent, cwd)` 持久化 ACP session id，新进程启动时支持 `session/load` 恢复；Run 的正文、工具调用、Plan、状态与错误落库并在转写中恢复；窗口重新加载可发现活动 Run 并通过 `resume` 重挂载；daemon 重启会把未结束 Run 标记为中断。
 - 对话拓扑、Markdown 阅读、快速分叉、右键分叉菜单、证据查看与复制；焦点在消息上或全局 `Shift+F10` 均可打开消息操作菜单（含复制消息、分叉与 Park）。
-- 右栏 Workspace inspector：`Files` / `Git` / `Terminal`（默认 Files；原 Context/Evidence 标签已移除）：文件目录浏览、全工作区路径搜索与文本内容搜索、代码查看与编辑保存（`Editor`）、新建空文件、安全重命名与两步确认删除；Git 工作区状态、逐文件与全量 Diff（`DiffView`）、逐文件及全部暂存/取消暂存、commit、非强制 push、提交历史与 commit patch、本地分支切换（脏工作树或运行中 Agent 会拒绝）；数据来自当前对话绑定的 worktree / project（回退 Agent 默认项目）。路径限定在工作区内；文件读取与写入上限 512 KiB、Diff 512 KiB 截断；保存为原子替换并校验打开时的版本，文件被外部改动时拒绝覆盖；未跟踪文件也能查看新增内容 Diff。
+- 右栏 Workspace 是可持久化的递归 Dock：`Overview` / `Files` / `Git` / `Terminal` / `Preview` 面板可在任意水平或垂直方向递归拆分，标签支持拖拽跨窗格移动、同窗格排序、关闭、添加与最大化；非焦点窗格自动 dim；对话始终是不可关闭的锚点，伴随面板切换保留上一上下文，关闭可返回；布局是用户可保存/切换/删除的文档（默认布局 + 自定义布局），窄窗格拒绝横向硬拆，支持一键重置为单窗格；默认 Overview，先看 Agent 运行、待处理决策、变更和 PR 检查；文件编辑器只在需要时打开。文件目录浏览、全工作区路径搜索与文本内容搜索、代码查看与编辑保存（`Editor`）、新建空文件、安全重命名与两步确认删除；Git 工作区状态、逐文件与全量 Diff（`DiffView`）、逐文件及全部暂存/取消暂存、commit、非强制 push、提交历史与 commit patch、本地分支切换（脏工作树或运行中 Agent 会拒绝）；数据来自当前对话绑定的 worktree / project（回退 Agent 默认项目）。路径限定在工作区内；文件读取与写入上限 512 KiB、Diff 512 KiB 截断；保存为原子替换并校验打开时的版本，文件被外部改动时拒绝覆盖；未跟踪文件也能查看新增内容 Diff。
+- 桌面工作区可以上下分屏。宽度足够时，可临时加宽工作区，再恢复拖拽设定的宽度。文件树在没有文档时占满窗格，打开文件后可从路径栏收起或恢复。点击工作区分支名进入 Git，选中文件后先查看差异和批注，再提交。文件标签支持固定、拖动、前进与后退。编辑器和 Git 批注可一起追加到当前草稿。
+- 用 Control 加反引号切换终端面板。收起面板保留终端。双击或 `F2` 重命名，拖动或 `Alt+←/→` 排序。关闭运行中的终端需要确认。
 - `Terminal`：通过 `portable-pty` 在对话绑定的工作目录启动原生 Shell，输出由 `nsh/base` 的 `Terminal` 仿真渲染；输入在客户端按终端 FIFO 合批串行发送，尺寸同步；终端由 daemon 保留有界输出缓冲，断线重连后 `terminal.attach` 重放快照并继续推流，显式关闭或进程退出才结束。
 - 左侧搜索按标题过滤并搜索当前 Home 的消息内容；左侧按状态分成扁平的 `Working` / `Snoozed` / `Quiet` 三层：当前、运行中或有未读/错误的对话归 Working；其余归 Quiet；分支可 Snooze 到 Snoozed 并 Wake，状态随本机偏好持久化。
 - Attention 指令队列、条件指令创建/取消、注意力数据刷新；Needs you 同时列出当前真实权限请求，运行中可排队后续消息，完成后自动发送；系统通知默认关闭、显式授权且仅窗口不在前台时提醒。
@@ -69,9 +71,9 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - 基于 `nsh-ui` 的 `ResizablePanelGroup`/`ResizablePanel` 可拖拽并持久化侧栏、右栏与文件树高度；统一控件层使用官方 `nsh-ui` 的 `Button`、`Tooltip`、`Select`、`Switch`、`Checkbox`、`Input`、`Textarea`、`Tabs`、`Command`、`Popover`、`DropdownMenu`、`Accordion`、`Tree` 与 `ResizablePanelGroup`，`nsh/base` 只保留编辑器、Diff、终端、TextView 与 TitleBar 等专用原生组件；完整矢量图标集与扩展设计 token 同步到 nsh-ui；空会话与空终端使用统一空状态卡片。
 - 全屏设置页：Appearance（含对话宽度与按模式配色）、Conversation、Notifications、Keyboard shortcuts、Workspace & Agents（项目/Agent 配置、项目目录检查、可执行文件 `--version` 检查、PATH 上 ACP adapter 自动发现、会话声明的模型展示）、Connection & Home（含本机 daemon 自动启动状态与诊断）、Storage & data、About。
 - Park / Parked、Contemplate、原生系统菜单、命令面板（含按标题/ID 跳转分支、复制当前分支 Markdown 记录、重置 Agent 会话与留下"回来先看"交接备注，备注在分支对话上方显示并可清除）。
-- 全局快捷键：`Mod+K` 命令面板、`P` Park、`T` Contemplate、`F` Spotlight、`?` / `Ctrl+/` 快捷键说明、`Esc` 关闭（输入时不抢焦点）。
+- 全局快捷键：`F6` / `Shift+F6` 在可见工作区之间切换、`Mod+K` 命令面板、`Mod+P` 按路径快速打开工作区文件、`P` Park、`T` Contemplate、`F` Spotlight、`?` / `Ctrl+/` 快捷键说明、`Esc` 关闭（输入时不抢焦点）。
 - Worktree 总览：从顶栏或命令面板查看当前 Home 的分支来源、运行中会话、本机错误、Needs you / Parked 统计和已配置 Agent 权限。
-- Spotlight：聚焦当前对话，隐藏侧栏与右栏；可随时恢复，输入框内按 `F` 不触发。
+- Spotlight：聚焦当前对话，淡化侧栏次要操作、后台活动、工作区和较早的对话。需要处理的决策保持可见，输入框内按 `F` 不触发。
 - 断线自动重连：非预期断线按有界退避重连，重连后只对活动 run 发送 `resume { id, after }` 续传，不重发 prompt，并重新附着仍存活的终端；凭据只保留内存。
 
 ## 代码结构
@@ -92,17 +94,13 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - `src/persistence.ts` — NSH Storage 本机偏好（草稿、Parked、阅读位置、外观、会话选项与"回来先看"备注；不含 token，连接地址也不会持久化）。
 - `src/testing/` — 仅测试使用的 transport 与测试入口。
 
-## 系统级 MCP / Skills
+## Agent 接入与系统级资源
 
-daemon 按 Agent 适配器读取各自的原生配置，而不是只读项目 `.mcp.json`：
-
-- Claude Code：`~/.claude.json`（含 `projects.<cwd>.mcpServers`）、`CLAUDE_CONFIG_DIR` 账户配置、项目 `.mcp.json`；Skills 来自 `~/.agents/skills`、`~/.claude/skills`、项目 `.agents/skills` / `.claude/skills`。
-- Codex：`CODEX_HOME`（默认 `~/.codex`）的 `config.toml` `[mcp_servers.*]`，支持 stdio、`url`、`http_headers`、`env_http_headers`、`bearer_token_env_var`、`env_vars` 与 `enabled = false`；Skills 来自 `~/.agents/skills`、`~/.codex/skills`（含 `.system` 嵌套目录）与项目对应目录。
-- OpenCode：`XDG_CONFIG_HOME/opencode/opencode.json`（或 `~/.config/opencode`）的 `mcp`，支持 `local` / `remote`、`environment` / `headers`、`enabled` 与 JSONC；Skills 来自 `~/.agents/skills`、OpenCode 全局/项目 `skills`。
-- Gemini CLI / Qwen Code：`~/.gemini/settings.json`、`~/.qwen/settings.json` 及项目配置的 `mcpServers`（`command` / `url` / `httpUrl`）；Skills 来自对应全局/项目 `skills`。
-- Cursor / GitHub Copilot / Goose：`~/.cursor/mcp.json`、`~/.copilot/mcp-config.json`、`~/.config/goose/config.yaml` 的 MCP 扩展配置；Skills 来自对应全局/项目 `skills` 与共享 `~/.agents/skills`。
-
-MCP 配置会严格校验并转换为 ACP `mcpServers`，在 `session/new` / `session/load` 传入；项目级同名服务覆盖系统级配置。Skills 只列出元数据，并在每个会话首轮提示词注入一次。`agents.integrations` RPC 返回当前 Agent 实际发现的 MCP 与 Skills 数量，供设置页能力账本展示；未知适配器不猜测配置格式，账本标记为未验证。任何配置错误都会显式失败，不静默跳过，也不会在错误信息中回显 env/header 值。
+- Codex 使用本机 `codex app-server`，通过标准输入输出创建或恢复线程，处理增量回复、工具、模型、审批和中断。仅对该命令启用 App Server。旧的自定义 ACP 配置不会自动更改。
+- Claude Code 通过本机 `claude-agent-acp` 运行。适配器调用 Claude Agent SDK。Fovea 不安装第二份 SDK，命令范围以适配器的会话声明为准。
+- OpenCode 使用本机 v2 API 读取命令、模型、模式、MCP 和技能目录。执行会话使用 `opencode acp`。目录以用户主目录为范围。项目会话声明优先。
+- 其他 ACP 程序从 PATH 发现。维护者可用 `bun scripts/sync-acp-registry.ts` 更新本地命令清单，检查可执行文件名和参数的变化后再纳入版本控制。应用启动时不下载、不安装、不执行注册表中的发布包。
+- 设置中的资源清单仅用于查看。它展示用户配置中的服务名和技能目录名，不能证明服务已启动。客户端不接收配置中的请求头、令牌或命令行。项目配置、信任决策和技能加载交给各 Agent。Fovea 不会将项目 MCP 命令转为受信任的客户端配置，也不把技能清单拼入用户首条消息。
 
 ## 测试边界
 
@@ -114,7 +112,7 @@ MCP 配置会严格校验并转换为 ACP `mcpServers`，在 `session/new` / `se
 - 模型优先通过 ACP `session/set_config_option` 的模型选择项应用；非模型 select 配置项与 `modes` 同样只对 Agent 明确声明的选项生效，未声明时保持 Agent 默认并在界面说明。未声明 `loadSession` 的 Agent 在 daemon 重启、会话驱逐或“重置 Agent 会话”后会新建 ACP Session（Fovea 消息历史仍在，Agent 上下文不保证恢复）。
 - daemon 重启会结束进行中的 Agent 进程；已落库的 Run 会标记为 interrupted，支持 `session/load` 的 Agent 在下一次发送时恢复 ACP 会话。
 - 隐藏窗口依赖 NSH 系统托盘：Linux GNOME 需要 AppIndicator 扩展才能看到托盘图标；打包后的 Windows/Linux/macOS 应用通过 `singleInstance` + `Application.on("reopen")` 再次启动唤回隐藏窗口，`nsh run` 开发宿主不启用 `singleInstance`。显式退出会停止 app-owned daemon 并中断运行中的 Run，不支持跨应用重启重连；崩溃或强制结束进程不在显式退出保证内。
-- Git 集成通过系统 `git` 实现：支持 status、逐文件/全量 Diff、逐文件与批量暂存、commit、提交历史与 patch、分支列表与干净工作树切换、非强制 push（无 upstream 的新分支会推送到 `origin` 并设置跟踪）。PR/CI 回流、冲突合并编辑与历史改写尚未接入。
+- Git 集成通过系统 `git` 实现：支持获取远端、干净工作树上的快进拉取、贮藏（包含未跟踪文件）、应用最新贮藏（保留记录）、status、逐文件/全量 Diff、逐文件与批量暂存、commit、提交历史与 patch、分支列表与干净工作树切换、非强制 push（无 upstream 的新分支会推送到 `origin` 并设置跟踪）。支持查看当前分支的 PR 与检查状态。冲突合并编辑与历史改写尚未接入。
 - 工作区文件读取/写入上限 512 KiB、Diff 512 KiB 截断；内容搜索跳过依赖/构建目录、二进制与超过 256 KiB 的文件，结果上限 50 条并可截断。
 - Worktree 删除会先关闭占用它的对话 Agent 会话；Linux/macOS 上终端与项目目录行为尚未真机验证。
-- `fovea-connect` 的 SSH/Tailscale 能力仍是独立工具，客户端多环境连接管理还在重构中；浏览器预览与用量统计尚未接入。系统级 MCP/Skills 已按 Agent 原生配置发现（见下节），但真实外部 Agent 会话中的实际加载仍待单独集成验收。
+- `fovea-connect` 的 SSH/Tailscale 能力仍是独立工具，客户端多环境连接管理还在重构中；浏览器预览限本机服务，用量统计尚未接入。系统级 MCP/Skills 已按 Agent 原生配置发现（见下节），但真实外部 Agent 会话中的实际加载仍待单独集成验收。

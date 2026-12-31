@@ -284,10 +284,11 @@ export const storeOperations = {
 ,
   commandsForAgent(this: any, agentId?: string | null): AgentCommand[] {
     const key = this.currentCapabilityKey(agentId);
-    if (key) return this.capabilities.commandsFor(key);
     const home = this.homeId();
     const id = agentId ?? this.agent()?.id;
-    return home && id ? this.capabilities.latestCommandsForAgent(home, id) : [];
+    if (!home || !id) return [];
+    if (key && this.capabilities.commands()[key] !== undefined) return this.capabilities.commandsFor(key);
+    return this.agentIntegrations()[id]?.commands ?? (key ? [] : this.capabilities.latestCommandsForAgent(home, id));
   }
 
   /** Non-model select config options advertised by the active agent. */
@@ -1082,6 +1083,8 @@ export const storeOperations = {
     const projects = parseProjects(rawProjects);
     batch(() => {
       this.homeId.set(homeId);
+      this.agentIntegrations.set({});
+      this.agentProbes.set({});
       this.agents.set(agents);
       this.projects.set(projects);
       this.conversations.set(conversations);
@@ -1561,6 +1564,8 @@ export const storeOperations = {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home) return null;
+    const profile = this.agents().find((item: AgentInfo) => item.id === agentId);
+    if (!profile) return null;
     let result: AgentIntegrations;
     try {
       const raw = await client.rpc<unknown>("agents.integrations", { homeId: home, agentId });
@@ -1570,6 +1575,7 @@ export const storeOperations = {
       if (client !== this.client || home !== this.homeId()) return null;
       result = { agentId, adapter: null, mcpServers: [], skills: [], detail: messageOf(error) };
     }
+    if (!this.agents().includes(profile)) return null;
     this.agentIntegrations.update((all) => ({ ...all, [agentId]: result }));
     return result;
   }

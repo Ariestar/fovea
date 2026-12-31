@@ -9,6 +9,7 @@ mod automation;
 mod config;
 mod credentials;
 mod dispatch;
+mod opencode;
 mod prompt;
 mod queued_prompts;
 mod sessions;

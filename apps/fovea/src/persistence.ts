@@ -1,6 +1,7 @@
 import { selectedStyles, type ChatWidth, type StyleSelection } from "./theme";
 import { Storage } from "nsh";
 import type { ReadingPosition, StashItem } from "./model";
+import { defaultDockLayouts, normalizeDockLayouts, type DockLayoutDocument } from "./runtime/dock";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -72,6 +73,9 @@ export interface UiPrefs {
   workspaceTreeHeight: number;
   gitDiffLayout: "unified" | "split";
   gitIgnoreWhitespace: boolean;
+  /** User-editable companion workspace layouts. */
+  workspaceLayouts: DockLayoutDocument[];
+  activeWorkspaceLayoutId: string;
 }
 
 const KEY = "fovea.ui.v1";
@@ -105,6 +109,8 @@ export function defaultPrefs(): UiPrefs {
     workspaceTreeHeight: 240,
     gitDiffLayout: "unified",
     gitIgnoreWhitespace: false,
+    workspaceLayouts: defaultDockLayouts(),
+    activeWorkspaceLayoutId: "default",
   };
 }
 
@@ -331,6 +337,13 @@ export function parsePrefs(text: string | null | undefined): UiPrefs {
         : fallback.workspaceTreeHeight,
     gitDiffLayout: raw.gitDiffLayout === "split" ? "split" : "unified",
     gitIgnoreWhitespace: raw.gitIgnoreWhitespace === true,
+    workspaceLayouts: normalizeDockLayouts(raw.workspaceLayouts),
+    activeWorkspaceLayoutId: (() => {
+      const layouts = normalizeDockLayouts(raw.workspaceLayouts);
+      return layouts.some((layout) => layout.id === raw.activeWorkspaceLayoutId)
+        ? String(raw.activeWorkspaceLayoutId)
+        : layouts[0].id;
+    })(),
   };
 }
 
