@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { ReconnectClock } from "./connection";
-import { defaultPrefs, serializePrefs } from "./persistence";
+import { initialPrefs, serializePrefs } from "./persistence";
 import type { UiPrefs } from "./persistence";
 import type {
   AgentEvent,
@@ -223,6 +223,8 @@ class FakeBackend {
         reply(this.lines.map((line) => ({ ...line })));
         return;
       case "runs.list":
+        reply({ items: [], before: null, hasMore: false });
+        return;
       case "runs.active":
         reply([]);
         return;
@@ -238,11 +240,16 @@ class FakeBackend {
           agentId: typeof params.agentId === "string" ? params.agentId : null,
           model: typeof params.model === "string" ? params.model : null,
           permissionMode: typeof params.permissionMode === "string" ? params.permissionMode : null,
+          workspaceGeneration: 0,
         });
         return;
       case "messages.list": {
         const conversationId = String(params.conversationId ?? "");
-        reply((this.messages.get(conversationId) ?? []).map((message) => ({ ...message })));
+        reply({
+          items: (this.messages.get(conversationId) ?? []).map((message) => ({ ...message })),
+          before: null,
+          hasMore: false,
+        });
         return;
       }
       case "attention.list":
@@ -257,6 +264,9 @@ class FakeBackend {
       case "conversations.merges":
         reply({ merges: [] });
         return;
+      case "agents.discover":
+        reply([]);
+        return;
       default:
         fail(`unknown method ${request.method}`);
     }
@@ -267,7 +277,7 @@ function makeHarness(options: { baseDelayMs?: number; maxDelayMs?: number } = {}
   const backend = new FakeBackend();
   const clock = new ManualClock();
   const persisted: UiPrefs[] = [];
-  const prefs = defaultPrefs();
+  const prefs = initialPrefs();
   const store = new FoveaStore({
     connect: (config) => backend.createTransport(config),
     prefs,

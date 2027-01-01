@@ -3,7 +3,6 @@ import manifest from "../nsh.json";
 
 export const sidebarWidth = 236;
 export const rightWidth = 340;
-export const contentMax = 800;
 
 /** One dim vocabulary for peripheral surfaces under attention spotlight. */
 export const dimLevels = {
@@ -60,6 +59,8 @@ const palettes: Record<Scheme, Style[]> = {
         "muted-foreground": "#4D4638",
         subtle: "#5F5747",
         bubble: "#F0E9DA",
+        selection: "#EDE5D7",
+        "selection-border": "#D8CDBB",
         ring: "#8A5A1F",
       },
     },
@@ -85,6 +86,8 @@ const palettes: Record<Scheme, Style[]> = {
         "muted-foreground": "#B8C2CE",
         subtle: "#9AA6B4",
         bubble: "#1D2632",
+        selection: "#2A3340",
+        "selection-border": "#3C4A5C",
         ring: "#8FB4F2",
       },
     },
@@ -94,12 +97,17 @@ export const stylesFor = (["light", "dark"] as const)
   .map(scheme => ({scheme, items: palettes[scheme].map(({value, title}) => ({value, title}))}))
   .filter(({items}) => items.length > 1);
 
-function style(scheme: Scheme, id?: string) {
-  return palettes[scheme].find(item => item.value === id) ?? standard;
+function style(scheme: Scheme, id: string): Style {
+  const found = palettes[scheme].find(item => item.value === id);
+  if (!found) throw new Error(`Unknown ${scheme} appearance style: ${id}`);
+  return found;
 }
 
 export function selectedStyles(input?: Partial<StyleSelection>): StyleSelection {
-  return { light: style("light", input?.light).value, dark: style("dark", input?.dark).value };
+  return {
+    light: style("light", input?.light ?? standard.value).value,
+    dark: style("dark", input?.dark ?? standard.value).value,
+  };
 }
 
 export function nativeTheme(ids: StyleSelection): Theme | null {

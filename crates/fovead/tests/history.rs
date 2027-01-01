@@ -77,7 +77,8 @@ impl RpcClient {
         let (mut stream, _) = connect_async(url).await.expect("connect websocket");
         stream
             .send(WsMessage::text(
-                json!({"type": "auth", "token": TOKEN}).to_string(),
+                json!({"type": "auth", "token": TOKEN, "protocolVersion": 1, "capabilities": []})
+                    .to_string(),
             ))
             .await
             .expect("send auth");
@@ -87,7 +88,10 @@ impl RpcClient {
             max_frame_bytes: 0,
         };
         let ready = client.recv().await;
-        assert_eq!(ready, json!({"type": "ready"}));
+        assert_eq!(
+            ready,
+            json!({"type": "ready", "protocolVersion": 1, "capabilities": []})
+        );
         client
     }
 

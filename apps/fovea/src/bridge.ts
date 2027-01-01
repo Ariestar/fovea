@@ -18,6 +18,8 @@ import {
   type Request,
 } from "./protocol";
 import type { Transport } from "./transport";
+import { parseModelChoices, parsePermissionOptions, parsePlanEntries } from "./records";
+import { isRecord, isSafeCount, isValidSeq } from "./validation";
 
 /**
  * Transport to the Rust `fovead` process over NSH's native WebSocket.
@@ -138,8 +140,8 @@ import type { Transport } from "./transport";
  * so the UI can explain why nothing ran.
  *
  * The handshake sends `protocolVersion` and the client capabilities in the
- * `auth` frame and accepts both the legacy `{ type: "ready" }` reply and the
- * negotiated `{ type: "ready", protocolVersion, capabilities }` reply.
+ * `auth` frame and requires the negotiated
+ * `{ type: "ready", protocolVersion, capabilities }` reply.
  *
  * Tests: `bun test apps/fovea/src/bridge.test.ts` (the test file is Bun-only;
  * the app itself is type-checked by NSH).
@@ -230,14 +232,14 @@ class Bridge implements Transport {
   private outstanding = new Map<string, "prompt" | "resume" | "rpc">();
   /** Sequence bookkeeping per run id, including finished runs. */
   private runs = new Map<string, RunState>();
-  private protocolVersionValue = 0;
-  private capabilitiesValue: readonly string[] = [];
+  private protocolVersionValue: number | null = null;
+  private capabilitiesValue: readonly string[] | null = null;
 
-  get protocolVersion(): number {
+  get protocolVersion(): number | null {
     return this.protocolVersionValue;
   }
 
-  get capabilities(): readonly string[] {
+  get capabilities(): readonly string[] | null {
     return this.capabilitiesValue;
   }
 
@@ -1229,43 +1231,39 @@ function parseReadyFrame(
   | { ok: true; protocolVersion: number; capabilities: string[] }
   | { ok: false; reason: string } {
   const rawVersion = frame.protocolVersion;
-  let protocolVersion = 0;
-  if (rawVersion !== undefined) {
-    if (
-      typeof rawVersion !== "number" ||
-      !Number.isSafeInteger(rawVersion) ||
-      rawVersion < 1
-    ) {
-      return {
-        ok: false,
-        reason: "ready.protocolVersion must be a positive safe integer",
-      };
-    }
-    if (
-      !(SUPPORTED_PROTOCOL_VERSIONS as readonly number[]).includes(rawVersion)
-    ) {
-      return {
-        ok: false,
-        reason: `unsupported server protocol version ${rawVersion}; supported versions are ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`,
-      };
-    }
-    protocolVersion = rawVersion;
+  if (
+    typeof rawVersion !== "number" ||
+    !Number.isSafeInteger(rawVersion) ||
+    rawVersion < 1
+  ) {
+    return {
+      ok: false,
+      reason: "ready.protocolVersion must be a positive safe integer",
+    };
+  }
+  if (
+    !(SUPPORTED_PROTOCOL_VERSIONS as readonly number[]).includes(rawVersion)
+  ) {
+    return {
+      ok: false,
+      reason: `unsupported server protocol version ${rawVersion}; supported versions are ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`,
+    };
   }
   const rawCapabilities = frame.capabilities;
-  let capabilities: string[] = [];
-  if (rawCapabilities !== undefined) {
-    if (
-      !Array.isArray(rawCapabilities) ||
-      rawCapabilities.some((item) => typeof item !== "string")
-    ) {
-      return {
-        ok: false,
-        reason: "ready.capabilities must be an array of strings",
-      };
-    }
-    capabilities = rawCapabilities as string[];
+  if (
+    !Array.isArray(rawCapabilities) ||
+    rawCapabilities.some((item) => typeof item !== "string")
+  ) {
+    return {
+      ok: false,
+      reason: "ready.capabilities must be an array of strings",
+    };
   }
-  return { ok: true, protocolVersion, capabilities };
+  return {
+    ok: true,
+    protocolVersion: rawVersion,
+    capabilities: rawCapabilities as string[],
+  };
 }
 
 function validateAgentEvent(
@@ -1381,8 +1379,8 @@ function validateAgentEvent(
         return { ok: false, reason: "config.current must be a string or null" };
       }
       const models = parseModelChoices(frame.models);
-      if (typeof models === "string") {
-        return { ok: false, reason: models };
+      if (!models.ok) {
+        return { ok: false, reason: models.error };
       }
       const configs = parseAgentConfigOptions(frame.configs);
       if (typeof configs === "string") {
@@ -1403,7 +1401,7 @@ function validateAgentEvent(
           id,
           ...(seq.value !== undefined ? { seq: seq.value } : {}),
           current,
-          models,
+          models: models.value,
           configs,
           mode,
           modes,
@@ -1415,8 +1413,8 @@ function validateAgentEvent(
       const seq = optionalSeq(frame, "plan");
       if (!seq.ok) return seq;
       const entries = parsePlanEntries(frame.entries);
-      if (typeof entries === "string") {
-        return { ok: false, reason: entries };
+      if (!entries.ok) {
+        return { ok: false, reason: entries.error };
       }
       return {
         ok: true,
@@ -1424,7 +1422,7 @@ function validateAgentEvent(
           type: "plan",
           id,
           ...(seq.value !== undefined ? { seq: seq.value } : {}),
-          entries,
+          entries: entries.value,
         },
       };
     }
@@ -1444,8 +1442,8 @@ function validateAgentEvent(
         return { ok: false, reason: "permission.title must be a string" };
       }
       const options = parsePermissionOptions(frame.options);
-      if (typeof options === "string") {
-        return { ok: false, reason: options };
+      if (!options.ok) {
+        return { ok: false, reason: options.error };
       }
       const preview = parsePermissionPreview(frame);
       if (typeof preview === "string") {
@@ -1460,7 +1458,7 @@ function validateAgentEvent(
           requestId,
           title,
           ...preview,
-          options,
+          options: options.value,
         },
       };
     }
@@ -1721,86 +1719,14 @@ function parseAgentConfigOptions(
     if (current !== null && typeof current !== "string") {
       return "config.configs[].current must be a string or null";
     }
-    const values = parseModelChoices(record.values);
-    if (typeof values === "string") return values.replace("config.models", "config.configs[].values");
+    const values = parseModelChoices(record.values, "config.configs[].values");
+    if (!values.ok) return values.error;
     options.push({
       id: record.id,
       name: record.name.length > 0 ? record.name : record.id,
       current,
-      values,
+      values: values.value,
     });
-  }
-  return options;
-}
-
-function parseModelChoices(
-  value: unknown,
-): { value: string; name: string }[] | string {
-  if (!Array.isArray(value)) return "config.models must be an array";
-  const choices: { value: string; name: string }[] = [];
-  for (const item of value) {
-    if (item === null || typeof item !== "object" || Array.isArray(item)) {
-      return "config.models entries must be objects";
-    }
-    const record = item as Record<string, unknown>;
-    if (typeof record.value !== "string" || record.value.length === 0) {
-      return "config.models[].value must be a non-empty string";
-    }
-    if (typeof record.name !== "string") {
-      return "config.models[].name must be a string";
-    }
-    choices.push({
-      value: record.value,
-      name: record.name.length > 0 ? record.name : record.value,
-    });
-  }
-  return choices;
-}
-
-function parsePlanEntries(value: unknown): PlanEntry[] | string {
-  if (!Array.isArray(value)) return "plan.entries must be an array";
-  const entries: PlanEntry[] = [];
-  for (const item of value) {
-    if (!isRecord(item)) return "plan.entries must contain objects";
-    const content = item.content;
-    if (typeof content !== "string") {
-      return "plan entry content must be a string";
-    }
-    const priority = item.priority ?? undefined;
-    if (priority !== undefined && typeof priority !== "string") {
-      return "plan entry priority must be a string when present";
-    }
-    const status = item.status ?? undefined;
-    if (status !== undefined && typeof status !== "string") {
-      return "plan entry status must be a string when present";
-    }
-    entries.push({
-      content,
-      ...(priority !== undefined ? { priority } : {}),
-      ...(status !== undefined ? { status } : {}),
-    });
-  }
-  return entries;
-}
-
-function parsePermissionOptions(value: unknown): PermissionOption[] | string {
-  if (!Array.isArray(value)) return "permission.options must be an array";
-  const options: PermissionOption[] = [];
-  for (const item of value) {
-    if (!isRecord(item)) return "permission.options must contain objects";
-    const optionId = item.optionId;
-    if (typeof optionId !== "string" || optionId.length === 0) {
-      return "permission option optionId must be a non-empty string";
-    }
-    const name = item.name;
-    if (typeof name !== "string") {
-      return "permission option name must be a string";
-    }
-    const kind = item.kind;
-    if (typeof kind !== "string") {
-      return "permission option kind must be a string";
-    }
-    options.push({ optionId, name, kind });
   }
   return options;
 }
@@ -1830,20 +1756,6 @@ function firstUnexpectedKey(
     if (!allowed.includes(key)) return key;
   }
   return undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** A run sequence: fovead numbers events from 1, and JS must hold it exactly. */
-function isValidSeq(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
-}
-
-/** A resume cursor: fovead stores `after` as u64; JS can address the safe range. */
-function isSafeCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function isLoopbackHost(host: string): boolean {

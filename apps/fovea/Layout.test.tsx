@@ -51,3 +51,21 @@ test("Three panes keep the model readable and send actions on the trailing edge"
   visibleFrame(app, "project-chip");
   expect(app.accessibility("id:toggle-right")?.selected).toBe(true);
 });
+
+
+test("Narrow workbench keeps the Agent list visible and creation cancellable", async () => {
+  const app = await open(ENTRY, { width: 380, height: 740, platform: "windows", reducedMotion: true });
+  await app.waitFor("id:home-chip");
+  await app.press("id:toggle-sidebar");
+  await app.press("id:open-settings");
+  await app.press("id:settings-section");
+  await app.press("id:settings-section-option-workspace");
+  await app.press("id:workbench-tab-agents");
+  visibleFrame(app, "agent-new-toggle");
+  visibleFrame(app, "agent-row-agent_claude");
+  await app.press("id:agent-new-toggle");
+  await app.waitFor("id:agent-name-input");
+  await app.press("id:agent-cancel-edit");
+  await app.waitFor("id:agent-name-input", { state: "gone" });
+  visibleFrame(app, "agent-row-agent_claude");
+});

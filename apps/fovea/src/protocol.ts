@@ -9,8 +9,8 @@
  * carry the same `id`.
  *
  * ```text
- * client → fovead: { type: "auth", token, protocolVersion?, capabilities? }
- * fovead → client: { type: "ready", protocolVersion?, capabilities? }
+ * client → fovead: { type: "auth", token, protocolVersion, capabilities }
+ * fovead → client: { type: "ready", protocolVersion, capabilities }
  * client → fovead: { type: "prompt", id, homeId, conversationId, agentId, text,
  *                    permissionMode?, model?, config?, mode?, workspaceGeneration? }
  * client → fovead: { type: "cancel", id }
@@ -26,9 +26,8 @@
  * fovead → client: { type: "result", id, value }
  * ```
  *
- * A legacy handshake (`{ type: "auth", token }` / `{ type: "ready" }`) is
- * accepted so older peers keep working. When a client sends a protocol
- * version, the server replies with the negotiated version and capabilities.
+ * Both peers require the versioned handshake: a frame without a supported
+ * `protocolVersion` and its `capabilities` array is rejected.
  *
  * Run events are numbered per run from 1. `resume` asks fovead to replay every
  * retained event with `seq > after` and then continue with live events; it does
@@ -166,19 +165,6 @@ export const REQUEST_FIELDS = {
   permissionDecision: PERMISSION_DECISION_FIELDS,
   rpc: RPC_FIELDS,
 } as const;
-
-export interface AuthFrame {
-  type: "auth";
-  token: string;
-  protocolVersion?: number;
-  capabilities?: string[];
-}
-
-export interface ReadyFrame {
-  type: "ready";
-  protocolVersion?: number;
-  capabilities?: string[];
-}
 
 export interface AgentCommandInfo {
   name: string;

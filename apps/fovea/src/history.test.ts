@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { defaultPrefs } from "./persistence";
+import { initialPrefs } from "./persistence";
 import type { AgentEvent, OutboundRequest, TransportLike } from "./protocol";
 import { FoveaStore } from "./store";
 import { mergeLatestById, parseHistoryPage, prependOlder } from "./history";
@@ -253,29 +253,22 @@ async function flush(): Promise<void> {
 async function connect(transport: PagedTransport): Promise<FoveaStore> {
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64))).toBe(true);
   return store;
 }
 
-test("history page helpers accept legacy arrays and preserve loaded prefixes", () => {
-  expect(parseHistoryPage([{ id: "m1" }])).toEqual({
-    items: [{ id: "m1" }],
-    before: null,
-    hasMore: false,
-  });
+test("history page helpers preserve loaded prefixes", () => {
   expect(parseHistoryPage({ items: [{ id: "m2" }], before: "v1:1", hasMore: true })).toEqual({
     items: [{ id: "m2" }],
     before: "v1:1",
     hasMore: true,
   });
-  expect(parseHistoryPage({ items: [], before: null, hasMore: true })).toEqual({
-    items: [],
-    before: null,
-    hasMore: false,
-  });
+  expect(() => parseHistoryPage({ items: [], before: null, hasMore: true })).toThrow(
+    "Invalid history page: hasMore requires before",
+  );
   expect(
     prependOlder([{ id: "a" }, { id: "b" }], [{ id: "b" }, { id: "c" }]).map((item) => item.id),
   ).toEqual(["a", "b", "c"]);

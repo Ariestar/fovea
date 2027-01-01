@@ -93,6 +93,7 @@
   "theme": {
     "cssVars": {
       "theme": {
+        "accordion-trigger-hover-underline": "0",
         "radius": "10px",
         "scrim": "#000000",
         "font-sans": "system-ui, -apple-system, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
@@ -101,6 +102,7 @@
         "size-caption": "12px",
         "size-label": "13px",
         "size-body": "14px",
+        "size-reading": "15px",
         "size-subtitle": "15px",
         "size-title": "16px",
         "size-heading": "24px",
@@ -143,7 +145,7 @@
         "sidebar-accent": "#E2E6E8",
         "sidebar-accent-foreground": "var(--foreground)",
         "sidebar-border": "var(--border)",
-        "canvas": "#FAFAFA",
+        "canvas": "#F8F9F9",
         "surface": "var(--muted)",
         "surface-2": "#E9EBEC",
         "hover": "#E9EBED",
@@ -161,7 +163,9 @@
         "terminal-ink": "#ECECE8",
         "terminal-dim": "#9D9D96",
         "subtle": "#5E656A",
-        "input-background": "var(--card)"
+        "input-background": "var(--card)",
+        "selection": "#DFE4E7",
+        "selection-border": "#CDD2D6"
       },
       "dark": {
         "background": "#191A1C",
@@ -187,7 +191,7 @@
         "sidebar-accent": "#303337",
         "sidebar-accent-foreground": "var(--foreground)",
         "sidebar-border": "var(--border)",
-        "canvas": "#1D1F21",
+        "canvas": "#1B1D20",
         "surface": "var(--muted)",
         "surface-2": "#32353A",
         "hover": "#2C2E32",
@@ -205,7 +209,9 @@
         "terminal-ink": "#ECECE8",
         "terminal-dim": "#9D9D96",
         "subtle": "#A6ACB3",
-        "input-background": "var(--card)"
+        "input-background": "var(--card)",
+        "selection": "#34383E",
+        "selection-border": "#41454B"
       }
     }
   },

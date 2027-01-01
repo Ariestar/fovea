@@ -1,49 +1,24 @@
 //! Controlled execution of external workspace CLIs (`git`, `cafe`).
 //!
 //! Every command runs with stdin closed, captures stdout/stderr concurrently
-//! with a hard per-stream byte budget, enforces a deadline, and can be
-//! cooperatively cancelled. The child is killed and reaped on timeout or
-//! cancellation so a wedged command cannot hold the daemon request forever.
+//! with a hard per-stream byte budget and enforces a deadline. The child is
+//! killed and reaped on timeout so a wedged command cannot hold the daemon
+//! request forever.
 
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const PIPE_DRAIN_GRACE: Duration = Duration::from_secs(2);
 const READ_CHUNK_BYTES: usize = 8 * 1024;
 const INITIAL_BUFFER_BYTES: usize = 64 * 1024;
-
-/// A shared cancellation flag that can be set from another thread.
-#[derive(Clone, Default)]
-pub(crate) struct CancelToken {
-    cancelled: Arc<AtomicBool>,
-}
-
-// Cooperative cancellation is part of the controlled runner contract. The
-// workspace RPC layer currently relies on deadlines, while callers and tests
-// can pass a token to stop an in-flight command.
-#[allow(dead_code)]
-impl CancelToken {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-    }
-
-    pub(crate) fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-}
 
 /// One controlled process invocation.
 pub(crate) struct ExecRequest<'a> {
@@ -55,7 +30,6 @@ pub(crate) struct ExecRequest<'a> {
     /// budget are drained and discarded, never buffered.
     pub output_limit: usize,
     pub timeout: Duration,
-    pub cancel: Option<&'a CancelToken>,
     pub label: &'a str,
 }
 
@@ -67,12 +41,11 @@ pub(crate) struct CommandOutput {
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
     pub timed_out: bool,
-    pub cancelled: bool,
 }
 
 impl CommandOutput {
     pub(crate) fn success(&self) -> bool {
-        !self.cancelled && !self.timed_out && self.status.success()
+        !self.timed_out && self.status.success()
     }
 
     pub(crate) fn exit_code(&self) -> Option<i32> {
@@ -86,9 +59,6 @@ impl CommandOutput {
     /// Human-readable failure including termination reason, exit code and
     /// captured diagnostics.
     pub(crate) fn failure_message(&self, label: &str) -> String {
-        if self.cancelled {
-            return format!("{label} was cancelled");
-        }
         if self.timed_out {
             return format!("{label} timed out");
         }
@@ -118,11 +88,8 @@ impl CommandOutput {
     }
 }
 
-/// Runs one command under the output budget, deadline and cancellation rules.
+/// Runs one command under the output budget and deadline.
 pub(crate) fn run(request: ExecRequest<'_>) -> Result<CommandOutput> {
-    if request.cancel.is_some_and(CancelToken::is_cancelled) {
-        bail!("{} was cancelled before starting", request.label);
-    }
     let mut command = Command::new(request.program);
     command.args(&request.args);
     if let Some(cwd) = request.cwd {
@@ -159,15 +126,7 @@ pub(crate) fn run(request: ExecRequest<'_>) -> Result<CommandOutput> {
 
     let deadline = Instant::now() + request.timeout;
     let mut timed_out = false;
-    let mut cancelled = false;
     let status = loop {
-        if request.cancel.is_some_and(CancelToken::is_cancelled) {
-            cancelled = true;
-            terminate(&mut child);
-            break child
-                .wait()
-                .with_context(|| format!("waiting for {}", request.label))?;
-        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
@@ -196,7 +155,6 @@ pub(crate) fn run(request: ExecRequest<'_>) -> Result<CommandOutput> {
         stdout_truncated,
         stderr_truncated,
         timed_out,
-        cancelled,
     })
 }
 
@@ -304,7 +262,6 @@ mod tests {
         args: Vec<OsString>,
         output_limit: usize,
         timeout: Duration,
-        cancel: Option<&'a CancelToken>,
     ) -> ExecRequest<'a> {
         ExecRequest {
             program: "git",
@@ -313,7 +270,6 @@ mod tests {
             env: &[("GIT_TERMINAL_PROMPT", "0")],
             output_limit,
             timeout,
-            cancel,
             label: "git",
         }
     }
@@ -328,7 +284,6 @@ mod tests {
             env: &[],
             output_limit: 4096,
             timeout: Duration::from_secs(10),
-            cancel: None,
             label: "git",
         })
         .unwrap();
@@ -342,7 +297,6 @@ mod tests {
             vec!["rev-parse".into(), "--verify".into(), "HEAD".into()],
             4096,
             Duration::from_secs(10),
-            None,
         ))
         .unwrap();
         assert!(!failed.success());
@@ -359,7 +313,6 @@ mod tests {
             vec!["init".into(), "-q".into(), ".".into()],
             4096,
             Duration::from_secs(10),
-            None,
         ))
         .unwrap();
         assert!(output.success(), "{}", output.failure_message("git"));
@@ -387,7 +340,6 @@ mod tests {
             env: &[("GIT_TERMINAL_PROMPT", "0")],
             output_limit: 1024,
             timeout: Duration::from_secs(10),
-            cancel: None,
             label: "git",
         })
         .unwrap();
@@ -422,7 +374,6 @@ mod tests {
             env: &[],
             output_limit: 1024,
             timeout: Duration::from_millis(150),
-            cancel: None,
             label: "slow",
         })
         .unwrap();
@@ -430,45 +381,5 @@ mod tests {
         assert!(!output.success());
         assert!(output.failure_message("slow").contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn cancellation_stops_a_running_child() {
-        let (program, args) = blocking_command();
-        let token = CancelToken::new();
-        let cancel = token.clone();
-        let canceller = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(100));
-            cancel.cancel();
-        });
-        let started = Instant::now();
-        let output = run(ExecRequest {
-            program,
-            args,
-            cwd: None,
-            env: &[],
-            output_limit: 1024,
-            timeout: Duration::from_secs(10),
-            cancel: Some(&token),
-            label: "slow",
-        })
-        .unwrap();
-        canceller.join().unwrap();
-        assert!(output.cancelled);
-        assert!(!output.success());
-        assert!(output.failure_message("slow").contains("cancelled"));
-        assert!(started.elapsed() < Duration::from_secs(5));
-
-        let cancelled_first = run(ExecRequest {
-            program,
-            args: blocking_command().1,
-            cwd: None,
-            env: &[],
-            output_limit: 1024,
-            timeout: Duration::from_secs(10),
-            cancel: Some(&token),
-            label: "slow",
-        });
-        assert!(cancelled_first.is_err());
     }
 }

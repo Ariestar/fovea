@@ -1171,7 +1171,7 @@ async fn structured_events_are_sequenced_replayed_and_permission_decisions_route
     let agent = test_agent();
 
     let mut rx = sessions
-        .prompt_with_permission(
+        .prompt_with_session(
             "h".into(),
             "c".into(),
             "a".into(),
@@ -1179,6 +1179,10 @@ async fn structured_events_are_sequenced_replayed_and_permission_decisions_route
             "r1".into(),
             "structured".into(),
             PermissionMode::FullAccess,
+            None,
+            None,
+            Vec::new(),
+            None,
         )
         .await
         .unwrap();

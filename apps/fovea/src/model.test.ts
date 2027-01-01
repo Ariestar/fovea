@@ -13,7 +13,10 @@ import {
   toAgent,
   toAttention,
   toConversation,
+  toGitStatus,
   toInstruction,
+  toPlanEntries,
+  toPrStatus,
   toMerge,
   toMergeList,
   upsertPermissionPrompt,
@@ -71,7 +74,13 @@ test("builds branch depth and keeps every line", () => {
 
 test("a dangling parent becomes a root instead of vanishing", () => {
   const conversations = [
-    toConversation({ id: "x", title: "孤儿", parent_line_id: "gone" }) as Conversation,
+    toConversation({
+      id: "x",
+      title: "孤儿",
+      parent_line_id: "gone",
+      selected_message_ids: [],
+      created_at: "2026-01-01T00:00:00Z",
+    }) as Conversation,
   ];
   const tree = conversationTree(conversations);
   expect(tree.length).toBe(1);
@@ -157,7 +166,7 @@ test("maps Agent model and permission mode from agents.list", () => {
     model: "claude-sonnet-5-6",
     permissionMode: "ask",
   });
-  expect(toAgent({ id: "a2", name: "Reviewer", permission_mode: "full_access" })).toEqual({
+  expect(toAgent({ id: "a2", name: "Reviewer", permissionMode: "full_access" })).toEqual({
     id: "a2",
     name: "Reviewer",
     permissionMode: "full_access",
@@ -261,7 +270,7 @@ test("attention parsing keeps the backend groups, counts, criteria and rejects b
     settled: [instructionWire("i3", "completed", null, { availableActions: [], acceptanceState: "passed" })],
     counts: { needsHuman: 1, machine: 1, settled: 1 },
   };
-  const snapshot = toAttention(wire, "h1");
+  const snapshot = toAttention(wire);
   expect(snapshot).not.toBe(null);
   expect(snapshot?.counts).toEqual({ needsHuman: 1, machine: 1, settled: 1 });
   expect(snapshot?.needsHuman[0].neededCapability).toBe("doc.update");
@@ -289,7 +298,6 @@ test("fresh backend instructions regroup a snapshot and preserve human priority"
       settled: [],
       counts: { needsHuman: 1, machine: 1, settled: 0 },
     },
-    "h1",
   );
   expect(base).not.toBe(null);
   if (!base) return;
@@ -339,4 +347,33 @@ test("merge values map from the conversations.merge(s) wire shape", () => {
   expect(toMergeList({ merges: [merge] })).toEqual([merge]);
   expect(toMergeList({ merges: [{ id: "broken" }] })).toBe(null);
   expect(toMergeList([])).toBe(null);
+});
+
+
+test("Git status requires both staging flags and preserves partial staging", () => {
+  const status = { isGit: true, branch: "main", hasUpstream: true, ahead: 0, behind: 0 };
+  const file = { path: "src/main.ts", status: "MM", staged: true };
+  expect(toGitStatus(status)).toBe(null);
+  expect(toGitStatus({ ...status, files: [file] })).toBe(null);
+  const partial = { ...file, unstaged: true };
+  expect(toGitStatus({ ...status, files: [partial] })?.files).toEqual([partial]);
+});
+
+
+test("Strict decoders reject missing status fields and malformed persisted entries", () => {
+  const status = { isGit: true, branch: "main", hasUpstream: true, ahead: 0, behind: 0, files: [] };
+  expect(toGitStatus({ isGit: true, branch: "main", files: [] })).toBe(null);
+  expect(toGitStatus({ ...status, ahead: 1.5 })).toBe(null);
+  expect(toPlanEntries([{ content: "ok" }, { status: "running" }])).toBe(null);
+  const pr = {
+    available: true, provider: "github", repository: "o/r", branch: "b", number: 1,
+    title: "t", body: null, baseRefName: "main", author: "a", url: null,
+    mergeState: "clean", mergeable: true, reviewDecision: null, reasons: [], headOid: "h",
+    commitList: [], files: [],
+    checks: { pending: 0, failing: 0, successful: 0, skipped: 0, total: 0, contexts: [] },
+  };
+  expect(toPrStatus(pr)).not.toBe(null);
+  expect(toPrStatus({ ...pr, additions: 4 })?.additions).toBe(4);
+  expect(toPrStatus({ ...pr, files: [{ path: "a" }] })).toBe(null);
+  expect(toPrStatus({ available: false, provider: "github", detail: "missing" })?.available).toBe(false);
 });

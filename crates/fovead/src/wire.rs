@@ -136,22 +136,14 @@ impl Request {
 enum Handshake {
     Auth {
         token: String,
-        #[serde(default)]
-        protocol_version: Option<u32>,
-        #[serde(default)]
-        capabilities: Option<Vec<String>>,
+        protocol_version: u32,
+        capabilities: Vec<String>,
     },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum AuthHello {
-    Legacy,
-    Versioned { capabilities: Vec<String> },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 enum AuthResult {
-    Accepted(AuthHello),
+    Accepted { capabilities: Vec<String> },
     UnsupportedVersion(u32),
     Rejected,
 }
@@ -171,33 +163,28 @@ fn authorize(frame: &str, token: &str) -> AuthResult {
     if !bool::from(supplied.as_bytes().ct_eq(token.as_bytes())) {
         return AuthResult::Rejected;
     }
-    let Some(version) = protocol_version else {
-        return AuthResult::Accepted(AuthHello::Legacy);
-    };
-    if !SUPPORTED_PROTOCOL_VERSIONS.contains(&version) {
-        return AuthResult::UnsupportedVersion(version);
+    if !SUPPORTED_PROTOCOL_VERSIONS.contains(&protocol_version) {
+        return AuthResult::UnsupportedVersion(protocol_version);
     }
-    let requested = capabilities.unwrap_or_default();
     let mut negotiated = Vec::new();
     for capability in SERVER_CAPABILITIES {
-        if requested.iter().any(|item| item.as_str() == *capability) {
+        if capabilities.iter().any(|item| item.as_str() == *capability) {
             negotiated.push((*capability).to_owned());
         }
     }
-    AuthResult::Accepted(AuthHello::Versioned {
+    AuthResult::Accepted {
         capabilities: negotiated,
-    })
+    }
 }
 
 #[cfg(test)]
 fn authorized(frame: &str, token: &str) -> bool {
-    matches!(authorize(frame, token), AuthResult::Accepted(_))
+    matches!(authorize(frame, token), AuthResult::Accepted { .. })
 }
 
 fn ready_frame(result: AuthResult) -> Option<Value> {
     match result {
-        AuthResult::Accepted(AuthHello::Legacy) => Some(json!({"type":"ready"})),
-        AuthResult::Accepted(AuthHello::Versioned { capabilities }) => Some(json!({
+        AuthResult::Accepted { capabilities } => Some(json!({
             "type": "ready",
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": capabilities,
@@ -235,7 +222,13 @@ mod tests {
     #[test]
     fn only_explicit_auth_opens_a_connection() {
         let token = "a".repeat(64);
-        let frame = json!({"type":"auth", "token":token}).to_string();
+        let frame = json!({
+            "type":"auth",
+            "token":token,
+            "protocolVersion":PROTOCOL_VERSION,
+            "capabilities":[]
+        })
+        .to_string();
         assert!(authorized(&frame, &token));
         assert!(!authorized(&frame, &"b".repeat(64)));
         assert!(!authorized(&frame, ""));
@@ -369,14 +362,20 @@ mod tests {
     }
 
     #[test]
-    fn legacy_and_versioned_handshakes_negotiate_ready() {
+    fn versioned_handshake_requires_version_and_capabilities() {
         let token = "a".repeat(64);
-        let legacy = json!({"type":"auth", "token":token}).to_string();
-        assert_eq!(
-            ready_frame(authorize(&legacy, &token)),
-            Some(json!({"type":"ready"}))
-        );
-        assert!(authorized(&legacy, &token));
+        let unversioned = json!({"type":"auth", "token":token}).to_string();
+        assert!(!authorized(&unversioned, &token));
+        assert!(ready_frame(authorize(&unversioned, &token)).is_none());
+
+        let unlisted = json!({
+            "type":"auth",
+            "token":token,
+            "protocolVersion":PROTOCOL_VERSION
+        })
+        .to_string();
+        assert!(!authorized(&unlisted, &token));
+        assert!(ready_frame(authorize(&unlisted, &token)).is_none());
 
         let versioned = json!({
             "type":"auth",
@@ -398,7 +397,8 @@ mod tests {
         let future = json!({
             "type":"auth",
             "token":token,
-            "protocolVersion":PROTOCOL_VERSION + 1
+            "protocolVersion":PROTOCOL_VERSION + 1,
+            "capabilities":[]
         })
         .to_string();
         assert_eq!(

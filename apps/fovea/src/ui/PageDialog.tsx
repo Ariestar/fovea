@@ -29,7 +29,7 @@ function PageSurface(props: PageDialogProps) {
   return (
     <View class="flex-1 min-h-0 flex-col">
       <TitleBar class="shrink-0 bg-background border-b border-rule-soft">
-        <View class="w-full h-[48px] flex-row items-center gap-[8px] px-[12px]">
+        <View class="w-full h-12 flex-row items-center gap-2 px-3">
           <IconButton mark="←"
             testID={props.backTestID}
             onPress={() => props.onOpenChange?.({ open: false })}
@@ -39,7 +39,7 @@ function PageSurface(props: PageDialogProps) {
           <Text
             role="header"
             accessibilityLevel={1}
-            class="flex-1 min-w-0 text-(--size-subtitle) font-semibold tracking-[-0.01em] text-ink"
+            class="flex-1 min-w-0 text-(--size-title) font-semibold tracking-[-0.01em] text-ink"
             style={{ numberOfLines: 1 }}
           >
             {props.title}
@@ -49,7 +49,7 @@ function PageSurface(props: PageDialogProps) {
       </TitleBar>
       <Scroll class="flex-1 min-h-0" contentClass="items-center">
         <View
-          class={`w-full self-center flex-col gap-[18px] px-[24px] pt-[28px] pb-[56px] ${props.class ?? ""}`}
+          class={`w-full self-center flex-col gap-5 px-6 pt-7 pb-14 ${props.class ?? ""}`}
         >
           {props.children}
         </View>

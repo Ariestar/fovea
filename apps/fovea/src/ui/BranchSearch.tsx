@@ -20,7 +20,7 @@ export function BranchSearch(props: {
   });
   return (
     <View
-      class="flex-row items-center gap-[7px] h-[32px] px-[8px] rounded-(--radius-control) border border-rule-soft bg-card focus-within:border-ring"
+      class="flex-row items-center gap-2 h-[32px] px-2 rounded-(--radius-control) border border-rule-soft bg-card focus-within:border-ring"
       style={transitionStyle("background-color", "fast")}
     >
       <Glyph mark="⌕" />

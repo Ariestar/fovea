@@ -9,6 +9,7 @@ import {
   findPanelLeaf,
   leaves,
   movePanel,
+  movePanelToSplit,
   normalizeDockTree,
   normalizeDockLayouts,
   reorderPanel,
@@ -63,8 +64,21 @@ test("dock normalizes invalid persisted state and stores split sizes", () => {
 test("layout documents accept user layouts and reject malformed persisted entries", () => {
   const defaults = defaultDockLayouts();
   expect(defaults).toHaveLength(1);
-  expect(normalizeDockLayouts(null)).toEqual(defaults);
+  expect(normalizeDockLayouts(null)).toEqual([]);
   const document = { id: "pr-review", name: "PR review", tree: splitLeaf(defaultDockTree(), "dock-main", "vertical") };
   expect(normalizeDockLayouts([document])).toEqual([document]);
-  expect(normalizeDockLayouts([{ ...document, tree: { kind: "leaf", id: "bad", panels: ["overview", "overview"], active: "overview" } }])).toEqual(defaults);
+  expect(normalizeDockLayouts([{ ...document, tree: { kind: "leaf", id: "bad", panels: ["overview", "overview"], active: "overview" } }])).toEqual([]);
+});
+
+test("drag split moves a tab into a new sibling pane", () => {
+  const start = defaultDockTree();
+  const split = movePanelToSplit(start, "git", "dock-main", "dock-main", "vertical", false);
+  expect(split.kind).toBe("split");
+  const nextLeaves = leaves(split);
+  expect(nextLeaves.map((leaf) => leaf.panels)).toEqual([
+    ["overview", "files", "terminal", "preview"],
+    ["git"],
+  ]);
+  expect(nextLeaves[1].active).toBe("git");
+  expect(movePanelToSplit(nextLeaves[1], "git", nextLeaves[1].id, nextLeaves[1].id, "vertical", false)).toBe(nextLeaves[1]);
 });

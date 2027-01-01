@@ -131,25 +131,6 @@ export class CapabilityRuntime {
     }));
   }
 
-  /** Draft fallback: most recently written declaration for this Home/Agent. */
-  latestConfigForAgent(homeId: string, agentId: string): AgentModelConfig | null {
-    const configs = this.configs();
-    const keys = Object.keys(configs).filter((key) =>
-      capabilityKeyTargetsAgent(key, homeId, agentId),
-    );
-    const key = keys[keys.length - 1];
-    return key ? configs[key] ?? null : null;
-  }
-
-  latestCommandsForAgent(homeId: string, agentId: string): AgentCommand[] {
-    const commands = this.commands();
-    const keys = Object.keys(commands).filter((key) =>
-      capabilityKeyTargetsAgent(key, homeId, agentId),
-    );
-    const key = keys[keys.length - 1];
-    return key ? commands[key] ?? [] : [];
-  }
-
   deleteAgent(homeId: string, agentId: string): void {
     this.deleteWhere((key) => capabilityKeyTargetsAgent(key, homeId, agentId));
   }

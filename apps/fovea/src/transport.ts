@@ -45,8 +45,8 @@ export interface Transport {
   /** Notifies once when this transport closes or terminates. */
   subscribeClose(listener: () => void): () => void;
   close(): void;
-  /** Negotiated protocol version; 0 means the legacy plain-ready handshake. */
-  readonly protocolVersion?: number;
-  /** Negotiated server capabilities. */
-  readonly capabilities?: readonly string[];
+  /** Negotiated protocol version; null until the ready frame is accepted. */
+  readonly protocolVersion: number | null;
+  /** Negotiated server capabilities; null until the ready frame is accepted. */
+  readonly capabilities: readonly string[] | null;
 }

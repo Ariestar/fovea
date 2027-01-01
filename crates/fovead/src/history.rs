@@ -117,7 +117,9 @@ pub fn encode_cursor(offset: usize) -> String {
 
 /// Decodes a cursor previously produced by [`encode_cursor`].
 pub fn decode_cursor(cursor: &str) -> Result<usize> {
-    let raw = cursor.strip_prefix(CURSOR_PREFIX).unwrap_or(cursor);
+    let raw = cursor
+        .strip_prefix(CURSOR_PREFIX)
+        .ok_or_else(|| anyhow::anyhow!("invalid history cursor"))?;
     if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
         bail!("invalid history cursor");
     }
@@ -190,6 +192,7 @@ mod tests {
         assert!(page_request(&json!({"limit": 0})).is_err());
         assert!(page_request(&json!({"limit": "3"})).is_err());
         assert!(page_request(&json!({"before": "nope"})).is_err());
+        assert!(page_request(&json!({"before": "12"})).is_err());
         assert!(page_request(&json!({"before": 3})).is_err());
     }
 

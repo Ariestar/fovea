@@ -1,13 +1,15 @@
-import { effect, keymap, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, untracked, keymap, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { AttentionQueue } from "./Attention";
 import { BranchSearch } from "./BranchSearch";
 import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger, Input } from "nsh-ui";
 
-import { IconButton, Dot, Glyph, Hairline, Press } from "./atoms";
+import { IconButton, Glyph, Press } from "./atoms";
 import { MorphSource, openMorphPage } from "./Morph";
 import { animateLayout, animateList, sharedBoundsProps, dimStyle, enterMotion, transitionStyle } from "./motion";
 import { restoreParkedThought } from "./stash";
+import { Label } from "./system";
+import { conversationTree } from "../model";
 import type { Conversation, StashItem } from "../model";
 import type { FoveaStore } from "../store";
 
@@ -27,19 +29,13 @@ export interface SidebarProps {
   onNavigate?: () => void;
 }
 
-type LayerId = "working" | "snoozed" | "quiet";
-interface Layer {
-  id: LayerId;
-  label: string;
-  conversations: Conversation[];
-}
-
 export function Sidebar(props: SidebarProps) {
   const store = props.store;
   const query = signal("");
   const appliedQuery = signal("");
   let composing = false;
   const parkedOpen = signal(true);
+  const collapsed = signal<ReadonlySet<string>>(new Set());
   const normalize = (value: string) => value.trim().toLowerCase();
   const searching = () => appliedQuery().trim().length > 0;
 
@@ -57,23 +53,48 @@ export function Sidebar(props: SidebarProps) {
     else store.clearMessageSearch();
   });
 
-  const hasUnread = (conversation: Conversation) =>
-    store.unseenCount(conversation) > 0 ||
-    store
-      .notesFor(conversation.id)
-      .some((note) => note.kind === "error" || note.kind === "disconnected");
+  const tree = computed(() => {
+    const nodes = conversationTree(store.conversations());
+    const parents = new Map<string, string>();
+    const descendants = new Map<string, number>();
+    const lastChild = new Map<string, string>();
+    for (const { conversation: { id, parentId }, depth } of nodes) {
+      if (depth && parentId) {
+        parents.set(id, parentId);
+        lastChild.set(parentId, id);
+      }
+    }
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const id = nodes[i].conversation.id;
+      const parent = parents.get(id);
+      if (parent) descendants.set(parent, (descendants.get(parent) ?? 0) + 1 + (descendants.get(id) ?? 0));
+    }
+    const guides: number[] = [];
+    const branches = nodes.map((node) => {
+      const { id, parentId } = node.conversation;
+      const depth = Math.min(node.depth, 5);
+      while (guides.length && guides[guides.length - 1] >= depth) guides.pop();
+      const last = parentId !== null && lastChild.get(parentId) === id;
+      const lines = guides.slice();
+      if (depth && !last) guides.push(depth);
+      return { ...node, lines, last };
+    });
+    return { nodes: branches, parents, descendants };
+  });
 
-  const isWorking = (conversation: Conversation): boolean =>
-    store.conversationId() === conversation.id ||
-    Boolean(store.runFor(conversation.id)) ||
-    hasUnread(conversation);
-
-  const visible = (): Conversation[] => {
-    const needle = normalize(appliedQuery());
-    return store
-      .conversations()
-      .filter((conversation) => !needle || conversation.title.toLowerCase().includes(needle));
+  const reveal = (id: string) => {
+    const { parents } = tree();
+    const next = new Set(untracked(collapsed));
+    let changed = false;
+    for (let parent = parents.get(id); parent; parent = parents.get(parent)) {
+      if (next.delete(parent)) changed = true;
+    }
+    if (changed) collapsed.set(next);
   };
+  effect(() => {
+    const id = store.conversationId();
+    if (id) untracked(() => reveal(id));
+  });
 
   /** Native next-commit layout retargeting; only user-driven search commits call this. */
   const animateSearchResults = () => animateList("fast", "drop", "fade");
@@ -96,22 +117,24 @@ export function Sidebar(props: SidebarProps) {
     if (wasComposing && !active) applyQuery(query());
   };
 
-  const layers = (): Layer[] => {
-    const groups: Record<LayerId, Conversation[]> = {
-      working: [],
-      snoozed: [],
-      quiet: [],
-    };
-    for (const conversation of visible()) {
-      if (store.isSnoozed(conversation.id)) groups.snoozed.push(conversation);
-      else if (isWorking(conversation)) groups.working.push(conversation);
-      else groups.quiet.push(conversation);
+  const rows = computed(() => {
+    const needle = normalize(appliedQuery());
+    const { nodes, descendants } = tree();
+    if (needle) return nodes.filter(({ conversation }) => normalize(conversation.title).includes(needle));
+    const visible = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      visible.push(node);
+      if (collapsed().has(node.conversation.id)) i += descendants.get(node.conversation.id) ?? 0;
     }
-    return [
-      { id: "working", label: t("sidebar.working"), conversations: groups.working },
-      { id: "snoozed", label: t("sidebar.snoozed"), conversations: groups.snoozed },
-      { id: "quiet", label: t("sidebar.quiet"), conversations: groups.quiet },
-    ];
+    return visible;
+  });
+  const toggleBranch = (id: string) => {
+    const next = new Set(collapsed());
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    animateLayout();
+    collapsed.set(next);
   };
 
   const jump = (conversationId: string, messageId?: string) => {
@@ -120,76 +143,75 @@ export function Sidebar(props: SidebarProps) {
       query.set("");
       appliedQuery.set("");
     }
+    reveal(conversationId);
     if (messageId) void store.focusMessageInConversation(conversationId, messageId);
     else void store.selectConversation(conversationId);
     props.onNavigate?.();
   };
 
   return (
-    <View class="flex-1 min-h-0 flex-col px-[10px] py-[10px] gap-[10px]">
+    <View class="flex-1 min-h-0 flex-col px-3 py-3 gap-3">
       <Press row
         onPress={props.onOpenPalette}
         testID="sidebar-search"
         label={t("sidebar.commands")}
-        class="h-[32px] px-[10px] gap-[8px] justify-start bg-card border border-rule-soft text-muted-foreground"
+        class="h-8 px-2 gap-2 justify-start text-muted-foreground"
         style={dimStyle(store.spotlight(), "panel")}
       >
-        <Glyph mark="⌕" /><Text class="flex-1 text-(--size-label) text-muted-foreground">{t("sidebar.commands")}</Text>
+        <Glyph mark="⌕" class="text-subtle" />
+        <Text class="flex-1 text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>{t("sidebar.commands")}</Text>
         <Text class="text-(--size-caption) font-mono text-subtle">{keymap.label("mod+k")}</Text>
       </Press>
 
-      <View class="gap-[1px]" style={dimStyle(store.spotlight(), "panel")}>
+      <View class="flex-col gap-2" style={dimStyle(store.spotlight(), "panel")}>
         <If when={store.connection() === "online"}>
-          <MorphSource id="sidebar:branch" class="flex-col">
-            <Press row
-              onPress={() => openMorphPage("sidebar:branch", props.onOpenBranch)}
-              testID="new-branch-top"
-              label={t("a11y.newBranch")}
-              class="h-[34px] px-[10px] gap-[9px] justify-start"
-            >
-              <Glyph mark="＋" class="text-ink" /><Text class="text-(--size-label) font-medium text-ink flex-1">{t("a11y.newBranch")}</Text>
-            </Press>
-          </MorphSource>
+          <Press
+            variant="secondary"
+            size="md"
+            row
+            onPress={props.onOpenBranch}
+            testID="new-branch-top"
+            label={t("a11y.newBranch")}
+            class="w-full h-9 px-3 gap-2 border border-rule-soft"
+          >
+            <Glyph mark="＋" class="text-ink" />
+            <Text class="text-(--size-label) font-medium text-ink flex-1">{t("a11y.newBranch")}</Text>
+          </Press>
         </If>
-        <MorphSource id="sidebar:think" class="flex-col">
+        <View class="flex-col gap-0.5">
           <Press row
-            onPress={() => openMorphPage("sidebar:think", props.onOpenThink)}
+            onPress={props.onOpenThink}
             testID="open-think"
             label={t("dialog.think.title")}
-            class="h-[32px] px-[10px] gap-[9px] justify-start"
+            class="w-full h-8 px-2 gap-2 justify-start rounded-(--radius-control)"
           >
-            <Glyph mark="✳" /><Text class="text-(--size-label) text-muted-foreground flex-1">{t("dialog.think.title")}</Text>
-            <Text class="text-(--size-caption) font-mono text-subtle">T</Text>
+            <Glyph mark="✳" /><Text class="text-(--size-caption) text-muted-foreground flex-1" style={{ numberOfLines: 1 }}>{t("dialog.think.title")}</Text>
           </Press>
-        </MorphSource>
-        <MorphSource id="sidebar:stash" class="flex-col">
-          <Press row
-            onPress={() => openMorphPage("sidebar:stash", props.onOpenStash)}
-            testID="top-stash"
-            label={t("dialog.stash.title")}
-            class="h-[32px] px-[10px] gap-[9px] justify-start"
-          >
-            <Glyph mark="bookmark" /><Text class="text-(--size-label) text-muted-foreground flex-1">{t("dialog.stash.title")}</Text>
-            <Text class="text-(--size-caption) font-mono text-subtle">
-              {store.stash().length > 0 ? `${store.stash().length} · P` : "P"}
-            </Text>
-          </Press>
-        </MorphSource>
-        <MorphSource id="sidebar:directive" class="flex-col">
-          <Press row
-            onPress={() => openMorphPage("sidebar:directive", props.onOpenDirective)}
-            testID="new-directive"
-            label={t("dialog.directive.title")}
-            class="h-[32px] px-[10px] gap-[9px] justify-start"
-          >
-            <Glyph mark="◇" /><Text class="text-(--size-label) text-muted-foreground flex-1">{t("dialog.directive.title")}</Text>
-          </Press>
-        </MorphSource>
+          <MorphSource id="sidebar:stash" class="flex-row">
+            <Press row
+              onPress={() => openMorphPage("sidebar:stash", props.onOpenStash)}
+              testID="top-stash"
+              label={t("dialog.stash.title")}
+              class="w-full h-8 px-2 gap-2 justify-start rounded-(--radius-control)"
+            >
+              <Glyph mark="bookmark" /><Text class="text-(--size-caption) text-muted-foreground flex-1" style={{ numberOfLines: 1 }}>{t("dialog.stash.title")}</Text>
+              <If when={store.stash().length > 0}><Text class="text-(--size-caption) tabular-nums text-subtle">{String(store.stash().length)}</Text></If>
+            </Press>
+          </MorphSource>
+          <MorphSource id="sidebar:directive" class="flex-row">
+            <Press row
+              onPress={() => openMorphPage("sidebar:directive", props.onOpenDirective)}
+              testID="new-directive"
+              label={t("dialog.directive.title")}
+              class="w-full h-8 px-2 gap-2 justify-start rounded-(--radius-control)"
+            >
+              <Glyph mark="◇" /><Text class="text-(--size-caption) text-muted-foreground flex-1" style={{ numberOfLines: 1 }}>{t("dialog.directive.title")}</Text>
+            </Press>
+          </MorphSource>
+        </View>
       </View>
 
-      <Hairline class="opacity-60" />
-
-      <Scroll class="flex-1 min-h-0" contentClass="gap-[10px] pb-[4px]">
+      <Scroll fadingEdgeLength={12} class="flex-1 min-h-0" contentClass="flex-col gap-3 pb-1">
         <AttentionQueue
           store={store}
           activeInstructionId={props.activeInstructionId}
@@ -197,7 +219,7 @@ export function Sidebar(props: SidebarProps) {
           onFocusPermission={() => { props.onNavigate?.(); props.onFocusComposer(); }}
         />
 
-        <View class="flex-col gap-[10px]" style={dimStyle(store.spotlight(), "panel")}>
+        <View class="flex-col gap-2.5" style={dimStyle(store.spotlight(), "panel")}>
         <If when={store.conversations().length > 1}>
           <BranchSearch
             query={query}
@@ -206,8 +228,8 @@ export function Sidebar(props: SidebarProps) {
           />
         </If>
         <If when={searching() && (store.messageSearch().length > 0 || store.messageSearching())}>
-          <View testID="search-content-matches" class="flex-col gap-[1px] pb-[8px]">
-            <Text class="px-[8px] pt-[2px] pb-[3px] text-(--size-caption) font-medium text-subtle">
+          <View testID="search-content-matches" class="flex-col gap-px pb-2">
+            <Text class="px-2 pt-0.5 pb-1 text-(--size-caption) font-medium text-subtle">
               {store.messageSearching()
                 ? t("sidebar.searchMatches")
                 : t("sidebar.searchCount", { count: store.messageSearch().length })}
@@ -218,10 +240,10 @@ export function Sidebar(props: SidebarProps) {
                   testID={`search-hit-${hit().messageId}`}
                   label={t("sidebar.match", { title: hit().title })}
                   onPress={() => jump(hit().conversationId, hit().messageId)}
-                  class="flex-col items-start gap-[2px] px-[10px] py-[6px] rounded-(--radius-control) hover:bg-hover/60"
+                  class="flex-col items-start gap-1 px-2.5 py-2 rounded-(--radius-control) hover:bg-hover/60"
                   style={transitionStyle("background-color", "fast")}
                 >
-                  <View class="flex-row items-center gap-[6px] w-full">
+                  <View class="flex-row items-center gap-1.5 w-full">
                     <Glyph mark="◇" />
                     <Text
                       class="flex-1 min-w-0 text-(--size-label) text-ink"
@@ -234,7 +256,7 @@ export function Sidebar(props: SidebarProps) {
                     </Text>
                   </View>
                   <Text
-                    class="pl-[20px] text-(--size-caption) text-muted-foreground leading-[1.5]"
+                    class="pl-5 text-(--size-caption) text-muted-foreground leading-[1.5]"
                     style={{ numberOfLines: 2 }}
                   >
                     {hit().snippet}
@@ -245,7 +267,7 @@ export function Sidebar(props: SidebarProps) {
           </View>
         </If>
         <If
-          when={visible().length > 0}
+          when={rows().length > 0}
           else={
             <If
               when={
@@ -254,32 +276,30 @@ export function Sidebar(props: SidebarProps) {
                 !store.messageSearching()
               }
             >
-              <Text class="px-[8px] py-[6px] text-(--size-caption) text-subtle">{t("sidebar.noMatches")}</Text>
+              <Text class="px-2 py-1.5 text-(--size-caption) text-subtle">{t("sidebar.noMatches")}</Text>
             </If>
           }
         >
-          <View class="flex-col gap-[10px] pb-[2px]">
-            <Each of={layers().filter((layer) => layer.conversations.length > 0)} key={(layer) => layer.id}>
-              {(layer) => (
-                <View testID={`layer-${layer().id}`} class="flex-col gap-[1px]">
-                  <View class="flex-row items-center justify-between px-[8px] pt-[4px] pb-[3px]">
-                    <Text class="text-(--size-caption) font-medium text-subtle">
-                      {layer().label}
-                    </Text>
-                    <Text class="text-(--size-caption) text-subtle">
-                      {String(layer().conversations.length)}
-                    </Text>
-                  </View>
-                  <Each of={layer().conversations} key={(conversation) => conversation.id}>
-                    {(conversation) => (
-                      <BranchRow
-                        store={store}
-                        conversation={conversation}
-                        onOpen={() => jump(conversation().id)}
-                      />
-                    )}
-                  </Each>
-                </View>
+          <View testID="branch-tree" class="flex-col pb-1">
+            <View class="flex-row items-center justify-between px-2 pt-1 pb-1">
+              <Label>{t("worktree.branches")}</Label>
+              <Text class="text-(--size-caption) tabular-nums text-subtle">{String(rows().length)}</Text>
+            </View>
+            <Each of={rows()} key={(node) => node.conversation.id}>
+              {(node) => (
+                <BranchRow
+                  store={store}
+                  conversation={() => node().conversation}
+                  depth={() => searching() ? 0 : node().depth}
+                  lastChild={() => node().last}
+                  guides={() => node().lines}
+                  searchResult={searching}
+                  parentTitle={() => node().parentTitle}
+                  descendants={() => searching() ? 0 : tree().descendants.get(node().conversation.id) ?? 0}
+                  collapsed={() => collapsed().has(node().conversation.id)}
+                  onToggle={() => toggleBranch(node().conversation.id)}
+                  onOpen={() => jump(node().conversation.id)}
+                />
               )}
             </Each>
           </View>
@@ -288,7 +308,7 @@ export function Sidebar(props: SidebarProps) {
       </Scroll>
 
       <If when={store.stash().length > 0}>
-        <View testID="parked-section" class="border-t border-rule-soft pt-[5px]" style={{ ...dimStyle(store.spotlight(), "secondary"), ...transitionStyle("border-color, opacity", "normal") }}>
+        <View testID="parked-section" class="border-t border-rule-soft pt-2" style={{ ...dimStyle(store.spotlight(), "secondary"), ...transitionStyle("border-color, opacity", "normal") }}>
           <Accordion
             value={parkedOpen() ? ["parked"] : []}
             onChange={({ value }) => {
@@ -300,19 +320,19 @@ export function Sidebar(props: SidebarProps) {
               <AccordionTrigger
                 testID="parked-toggle"
                 accessibilityLabel={t("worktree.parked")}
-                class="h-[31px] px-[6px] gap-[7px] justify-start"
+                class="h-8 px-2 gap-2 justify-start rounded-(--radius-control)"
                 iconClass="hidden"
               >
-                <View class="flex-1 min-w-0 flex-row items-center gap-[7px]">
+                <View class="flex-1 min-w-0 flex-row items-center gap-2">
                   <Glyph mark="bookmark" />
                   <Text class="text-(--size-caption) text-muted-foreground flex-1">{t("worktree.parked")}</Text>
-                  <Text class="text-(--size-caption) font-mono text-subtle">{store.stash().length}</Text>
+                  <Text class="text-(--size-caption) tabular-nums text-subtle">{store.stash().length}</Text>
                   <Glyph mark="›" style={{ transform: parkedOpen() ? "rotate(90deg)" : "rotate(0deg)" }} />
                 </View>
               </AccordionTrigger>
               <AccordionPanel class="p-0">
-                <Scroll class="max-h-[168px]" contentClass="px-[2px] pb-[3px]">
-                  <View testID="parked-list" class="flex-col gap-[1px]">
+                <Scroll class="max-h-[168px]" contentClass="px-0.5 pb-1">
+                  <View testID="parked-list" class="flex-col gap-px">
                     <Each of={store.stash()} key={(item) => item.id}>
                       {(item) => (
                         <ParkedRow
@@ -336,14 +356,14 @@ export function Sidebar(props: SidebarProps) {
         </View>
       </If>
 
-      <View class="border-t border-rule-soft pt-[8px] flex-row items-center gap-[2px]" style={dimStyle(store.spotlight(), "panel")}>
+      <View class="border-t border-rule-soft pt-2 flex-row items-center gap-1" style={dimStyle(store.spotlight(), "panel")}>
         <View
           {...sharedBoundsProps("settings-page")}
           class="flex-1 min-w-0"
         >
           <Press testID="open-settings" onPress={props.onOpenSettings} label={t("sidebar.settings")}
-            class="h-[34px] px-[10px] gap-[8px] justify-start">
-            <Glyph mark="⚙" />
+            class="h-9 px-2.5 gap-2 justify-start rounded-(--radius-control)">
+            <Glyph mark="⚙" class="text-subtle" />
             <Text class="text-(--size-label) text-muted-foreground">{t("sidebar.settings")}</Text>
           </Press>
         </View>
@@ -364,6 +384,14 @@ export function Sidebar(props: SidebarProps) {
 function BranchRow(props: {
   store: FoveaStore;
   conversation: () => Conversation;
+  depth: () => number;
+  parentTitle: () => string | null;
+  descendants: () => number;
+  lastChild: () => boolean;
+  guides: () => number[];
+  searchResult: () => boolean;
+  collapsed: () => boolean;
+  onToggle: () => void;
   onOpen: () => void;
 }) {
   const conversation = props.conversation;
@@ -376,7 +404,6 @@ function BranchRow(props: {
     props.store
       .notesFor(conversation().id)
       .some((note) => note.kind === "error" || note.kind === "disconnected");
-  const tone = () => (hasError() ? "error" : hasRun() ? "run" : active() ? "ok" : "idle");
   const editing = signal(false);
   const draft = signal("");
   const beginEdit = () => {
@@ -403,11 +430,33 @@ function BranchRow(props: {
   return (
     <View
       testID={`branch-row-${conversation().id}`}
-      class={`flex-row items-center min-h-[34px] rounded-(--radius-control) ${
-        active() ? "bg-sidebar-accent" : "hover:bg-hover/40"
+      class={`flex-row items-center min-h-9 rounded-(--radius-control) ${
+        active() ? "bg-sidebar-accent" : "hover:bg-hover/60"
       }`}
-      style={transitionStyle("background-color", "fast")}
+      style={{ paddingLeft: Math.min(props.depth(), 5) * 12, ...transitionStyle("background-color", "fast") }}
     >
+      <If when={props.depth() > 0}>
+        <Each of={props.guides()} key={(level) => level}>
+          {(level) => <View class="absolute top-0 bottom-0 border-l border-rule"
+            style={{ left: level() * 12 - 1, pointerEvents: "none" }} />}
+        </Each>
+        <View class="absolute top-0 bottom-0 w-2" style={{ left: Math.min(props.depth(), 5) * 12 - 1, pointerEvents: "none" }}>
+          <View class="flex-1 border-l border-b border-rule" />
+          <View class={props.lastChild() ? "flex-1" : "flex-1 border-l border-rule"} />
+        </View>
+      </If>
+      <If when={props.descendants() > 0} else={<View class="w-6 shrink-0" />}>
+
+        <Press
+          testID={`branch-toggle-${conversation().id}`}
+          label={props.collapsed() ? t("sidebar.expandBranch") : t("sidebar.collapseBranch")}
+          expanded={!props.collapsed()} disclosure
+          onPress={props.onToggle}
+          class="w-6 h-9 shrink-0 rounded-none"
+        >
+          <Glyph mark="›" style={{ transform: props.collapsed() ? "rotate(0deg)" : "rotate(90deg)" }} />
+        </Press>
+      </If>
       <If
         when={editing()}
         else={
@@ -416,12 +465,14 @@ function BranchRow(props: {
               if (event?.clickCount === 2) beginEdit();
               else props.onOpen();
             }}
-            label={`${t("command.branch")} · ${conversation().title}`}
+            label={`${props.parentTitle() ? t("worktree.from", { title: props.parentTitle() ?? "" }) + " · " : ""}${conversation().title}`}
             row testID={`branch-open-${conversation().id}`}
             selected={active()}
-            class="flex-1 min-w-0 h-[34px] px-[8px] justify-start gap-[7px]"
+            class="flex-1 min-w-0 h-9 px-2 justify-start gap-2 selected:bg-transparent"
           >
-            <Dot tone={tone()} class={unfocused() ? "opacity-60" : ""} />
+            <If when={hasError() || hasRun()} else={<Glyph mark={props.depth() ? "⑂" : "message"} />}>
+              <Glyph mark={hasError() ? "diagnostics" : "◷"} class={hasError() ? "text-danger" : "text-warn"} />
+            </If>
             <Text
               class={`flex-1 min-w-0 text-(--size-label) ${
                 active()
@@ -432,10 +483,13 @@ function BranchRow(props: {
               }`}
               style={{ numberOfLines: 1 }}
             >
-              {conversation().title}
+              {props.searchResult() && props.parentTitle() ? `${props.parentTitle()} / ` : ""}{conversation().title}
             </Text>
+            <If when={props.collapsed() && props.descendants() > 0}>
+              <Text testID={`branch-hidden-${conversation().id}`} class="text-(--size-caption) text-subtle tabular-nums">{String(props.descendants())}</Text>
+            </If>
             <If when={unseen() > 0 && !active()}>
-              <Text class="text-(--size-caption) font-mono text-subtle">{String(unseen())}</Text>
+              <Text class="text-(--size-caption) tabular-nums text-subtle">{String(unseen())}</Text>
             </If>
           </Press>
         }
@@ -459,14 +513,14 @@ function BranchRow(props: {
           autoCorrect={false}
           variant="unstyled"
           size="sm"
-          class="flex-1 min-w-0 h-[34px] px-[8px] text-(--size-label) text-ink"
+          class="flex-1 min-w-0 h-9 px-2 text-(--size-label) text-ink"
         />
       </If>
       <Press
         testID={`branch-snooze-${conversation().id}`}
         label={`${snoozed() ? t("sidebar.wake") : t("sidebar.snoozed")} · ${conversation().title}`}
         onPress={() => props.store.setSnoozed(conversation().id, !snoozed())}
-        class={`h-[28px] shrink-0 ${snoozed() ? "px-[7px] mr-[2px] rounded-(--radius-control) bg-surface" : `w-[28px] mr-[2px] ${active() ? "opacity-70 hover:opacity-100" : "opacity-0 hover:opacity-100"}`}`}
+        class={`h-7 shrink-0 rounded-(--radius-control) ${snoozed() ? "px-1.5 mr-1 bg-surface" : `w-7 mr-1 ${active() ? "opacity-70 hover:opacity-100" : "opacity-0 hover:opacity-100 focus-visible:opacity-100"}`}`}
       >
         <If
           when={snoozed()}
@@ -487,14 +541,14 @@ function ParkedRow(props: {
   const motion = enterMotion("fade", "instant");
   return (
     <View
-      class="flex-row items-start gap-[4px] rounded-(--radius-control) hover:bg-hover"
+      class="flex-row items-start gap-1 rounded-(--radius-control) hover:bg-hover"
       style={{ ...motion.style, ...transitionStyle("background-color", "fast") }}
     >
       <Press
         onPress={props.onUse}
         testID="parked-use"
         label={t("a11y.putBack")}
-        class="flex-1 min-w-0 px-[6px] py-[5px] justify-start"
+        class="flex-1 min-w-0 px-2 py-1.5 justify-start"
       >
         <Text
           class="text-(--size-caption) leading-[1.4] text-muted-foreground"
@@ -507,9 +561,9 @@ function ParkedRow(props: {
         onPress={props.onRemove}
         testID="parked-remove"
         label={t("common.delete")}
-        class="w-[20px] h-[20px] shrink-0 mt-[3px]"
+        class="w-5 h-5 shrink-0 mt-1"
       >
-        <Glyph mark="×" class="w-[10px] h-[10px]" />
+        <Glyph mark="×" class="w-3 h-3" />
       </Press>
     </View>
   );

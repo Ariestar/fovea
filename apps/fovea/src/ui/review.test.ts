@@ -71,49 +71,46 @@ test("formatted review notes mark stale revisions explicitly", () => {
           fileLevel: false,
           start: 5,
           end: 5,
-          text: "Legacy note",
+          text: "Unversioned note",
           revision: null,
         },
       ],
       "fnv1a32-current",
     ),
   ).toBe(
-    "[Code review notes]\nsrc/app.ts (file) [stale]: Outdated note\nsrc/app.ts (lines 4-5): Current note\nsrc/app.ts (line 6): Legacy note",
+    "[Code review notes]\nsrc/app.ts (file) [stale]: Outdated note\nsrc/app.ts (lines 4-5): Current note\nsrc/app.ts (line 6): Unversioned note",
   );
 });
 
-test("stored review notes without a revision load with an unknown revision", () => {
-  const legacy = {
-    id: "review-4",
+test("stored review notes require a complete revisioned record", () => {
+  const current = {
+    id: "review-5",
     scope: "home:conversation",
     path: "src/app.ts",
     side: "new",
     fileLevel: false,
     start: 2,
     end: 2,
-    text: "Legacy note",
-  };
-  const current = {
-    ...legacy,
-    id: "review-5",
     text: "Current note",
     revision: "fnv1a32-12345678",
   };
+  const missingRevision = {
+    ...current,
+    id: "review-4",
+    text: "Missing revision",
+    revision: undefined,
+  };
   const malformedRevision = {
-    ...legacy,
+    ...current,
     id: "review-6",
     text: "Malformed revision",
     revision: 42,
   };
   expect(
     parseStoredReviewNotes(
-      JSON.stringify([legacy, current, malformedRevision, { id: "broken" }]),
+      JSON.stringify([missingRevision, current, malformedRevision, { id: "broken" }]),
     ),
-  ).toEqual([
-    { ...legacy, revision: null },
-    current,
-    { ...malformedRevision, revision: null },
-  ]);
+  ).toEqual([current]);
 });
 
 test("stale detection only flags known mismatched revisions", () => {

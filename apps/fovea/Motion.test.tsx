@@ -130,35 +130,14 @@ test("Parked list expands, returns a thought to the composer and removes it", as
   await app.waitUntil(() => !joined(app).includes("要删除的想法"));
 });
 
-test("Contemplate uses localized labels and its notes can be parked", async () => {
+test("Contemplate opens a blank conversation that can be used normally", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await app.waitFor("id:open-think");
   expect(app.texts("id:open-think").join("")).toContain("沉思");
-  expect(app.texts("id:top-stash").join("")).toContain("暂存想法");
-
-  await app.press("id:top-stash");
-  await app.waitFor("id:park-input");
-  expect(joined(app)).toContain("暂存想法");
-  expect(joined(app)).toContain("暂无暂存的想法");
-  await app.keyboard.press("escape");
-  await app.waitFor("id:park-input", { state: "gone" });
-
   await app.press("id:open-think");
-  await app.waitFor("id:think-input");
-  expect(joined(app)).toContain("沉思");
-  await app.type("id:think-input", "写下来的一句话");
-  await app.press("text:记下");
-  await app.waitFor("id:think-park");
-  await app.press("id:think-park");
-  await app.keyboard.press("escape");
-  await app.waitFor("id:think-input", { state: "gone" });
-  await app.waitUntil(() => {
-    const text = joined(app);
-    return text.includes("写下来的一句话") && text.includes("暂存");
-  });
-
-  await app.press("id:top-stash");
-  await app.waitFor("id:park-input");
-  expect(joined(app)).toContain("暂存想法");
-  expect(joined(app)).toContain("暂存");
+  await app.waitFor("id:blank-line");
+  await app.waitFor("id:composer");
+  expect(app.shows("id:think-input")).toBe(false);
+  await app.type("id:composer", "自由对话");
+  expect(app.value("id:composer")).toBe("自由对话");
 });

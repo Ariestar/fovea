@@ -6,13 +6,7 @@ use fovea_store::{
 use serde_json::{Value, json};
 
 use crate::history;
-
-fn field<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
-    params[key]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .with_context(|| format!("missing {key}"))
-}
+use crate::params::{optional_string, required_string as field};
 
 fn merge_json(merge: &MergeRecord) -> Value {
     json!({
@@ -23,14 +17,6 @@ fn merge_json(merge: &MergeRecord) -> Value {
         "messageIds": merge.message_ids,
         "createdAt": merge.created_at,
     })
-}
-
-fn optional_string(params: &Value, key: &str) -> Result<Option<String>> {
-    match params.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.clone())),
-        Some(_) => bail!("{key} must be a string or null"),
-    }
 }
 
 fn string_array(params: &Value, key: &str) -> Result<Vec<String>> {

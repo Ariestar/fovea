@@ -1,5 +1,6 @@
 import { toMessage, toPersistedRun } from "./model";
 import type { ChatMessage, PersistedRun } from "./model";
+import { asCount, asNonEmptyString, asRecord } from "./validation";
 
 /** Cursor state for one conversation's message or run history. */
 export interface HistoryCursorState {
@@ -9,7 +10,7 @@ export interface HistoryCursorState {
   loading: boolean;
 }
 
-/** Normalized `messages.list` / `runs.list` response. Legacy daemons return an array. */
+/** Normalized `messages.list` / `runs.list` response. */
 export interface RawHistoryPage {
   items: unknown[];
   before: string | null;
@@ -47,48 +48,37 @@ export interface ParsedRunItem {
   contentRef: RunContentRef | null;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function asString(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
-}
-
-function asCount(value: unknown): number | null {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
-
 export function parseHistoryPage(raw: unknown): RawHistoryPage {
-  if (Array.isArray(raw)) {
-    return { items: raw, before: null, hasMore: false };
-  }
   const record = asRecord(raw);
   if (!record || !Array.isArray(record.items)) {
-    return { items: [], before: null, hasMore: false };
+    throw new Error("Invalid history page: items must be an array");
   }
-  const before = asString(record.before);
+  if (record.before !== null && typeof record.before !== "string") {
+    throw new Error("Invalid history page: before must be a string or null");
+  }
+  if (typeof record.hasMore !== "boolean") {
+    throw new Error("Invalid history page: hasMore must be a boolean");
+  }
+  if (record.hasMore && record.before === null) {
+    throw new Error("Invalid history page: hasMore requires before");
+  }
   return {
     items: record.items,
-    before,
-    hasMore: record.hasMore === true && before !== null,
+    before: record.before,
+    hasMore: record.hasMore,
   };
 }
 
-function parseMessageContentRef(
-  value: unknown,
-  fallbackId: string,
-): MessageContentRef | null {
+function parseMessageContentRef(value: unknown): MessageContentRef | null {
   const record = asRecord(value);
   if (!record || record.kind !== "message") return null;
+  const messageId = asNonEmptyString(record.messageId);
   const totalChars = asCount(record.totalChars);
   const chunkChars = asCount(record.chunkChars);
-  if (totalChars === null || chunkChars === null || chunkChars === 0) return null;
+  if (!messageId || totalChars === null || chunkChars === null || chunkChars === 0) return null;
   return {
     kind: "message",
-    messageId: asString(record.messageId) ?? fallbackId,
+    messageId,
     totalChars,
     chunkChars,
   };
@@ -97,19 +87,20 @@ function parseMessageContentRef(
 export function parseMessageItem(value: unknown): ParsedMessageItem | null {
   const message = toMessage(value);
   if (!message) return null;
-  const contentRef = parseMessageContentRef(asRecord(asRecord(value)?.contentRef), message.id);
+  const contentRef = parseMessageContentRef(asRecord(asRecord(value)?.contentRef));
   return { message, contentRef };
 }
 
-function parseRunContentRef(value: unknown, fallbackId: string): RunContentRef | null {
+function parseRunContentRef(value: unknown): RunContentRef | null {
   const record = asRecord(value);
   if (!record || record.kind !== "run") return null;
+  const runId = asNonEmptyString(record.runId);
   const totalChars = asCount(record.totalChars);
   const chunkChars = asCount(record.chunkChars);
-  if (totalChars === null || chunkChars === null || chunkChars === 0) return null;
+  if (!runId || totalChars === null || chunkChars === null || chunkChars === 0) return null;
   return {
     kind: "run",
-    runId: asString(record.runId) ?? fallbackId,
+    runId,
     totalChars,
     chunkChars,
   };
@@ -118,7 +109,7 @@ function parseRunContentRef(value: unknown, fallbackId: string): RunContentRef |
 export function parseRunItem(value: unknown): ParsedRunItem | null {
   const run = toPersistedRun(value);
   if (!run) return null;
-  const contentRef = parseRunContentRef(asRecord(asRecord(value)?.contentRef), run.id);
+  const contentRef = parseRunContentRef(asRecord(asRecord(value)?.contentRef));
   return { run, contentRef };
 }
 

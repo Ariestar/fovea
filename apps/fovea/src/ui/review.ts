@@ -58,7 +58,7 @@ export function isReviewNoteStale(
   return note.revision != null && currentRevision != null && note.revision !== currentRevision;
 }
 
-/** Parse persisted review notes, treating legacy notes without a revision as unknown. */
+/** Parse persisted review notes; records missing a revision or any field are dropped. */
 export function parseStoredReviewNotes(raw: string): ReviewNote[] {
   const parsed: unknown = JSON.parse(raw);
   if (!Array.isArray(parsed)) return [];
@@ -73,7 +73,8 @@ export function parseStoredReviewNotes(raw: string): ReviewNote[] {
       (record.side !== "old" && record.side !== "new") ||
       typeof record.start !== "number" ||
       typeof record.end !== "number" ||
-      typeof record.text !== "string"
+      typeof record.text !== "string" ||
+      typeof record.revision !== "string"
     ) {
       continue;
     }
@@ -87,7 +88,7 @@ export function parseStoredReviewNotes(raw: string): ReviewNote[] {
       start: record.start,
       end: record.end,
       text: record.text,
-      revision: typeof record.revision === "string" ? record.revision : null,
+      revision: record.revision,
     });
   }
   return loaded;

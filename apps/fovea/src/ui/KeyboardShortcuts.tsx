@@ -43,12 +43,12 @@ export function ShortcutList() {
         {(row) => (
           <View
             testID={`shortcut-${row().id}`}
-            class="min-h-[48px] flex-row items-center gap-[12px] border-b border-rule-soft py-[10px]"
+            class="min-h-12 flex-row items-center gap-4 border-b border-rule-soft px-4 py-2.5 last:border-b-0"
           >
-            <View class="w-[120px] shrink-0 flex-row items-center gap-[4px]">
+            <View class="w-32 shrink-0 flex-row items-center gap-1">
               <Each of={row().keys} key="index">
                 {(key) => (
-                  <View class="h-[22px] min-w-[22px] px-[6px] rounded-(--radius-control) border border-rule bg-card items-center justify-center">
+                  <View class="h-6 min-w-6 items-center justify-center rounded-(--radius-control) border border-rule bg-surface px-1.5">
                     <Text class="text-(--size-caption) font-mono text-muted-foreground">
                       {key()}
                     </Text>

@@ -106,7 +106,7 @@ CLI and refuses the request otherwise.
 The trusted scheduler implements three explicit capabilities: `git.inspect`
 (read-only local Git); `command.verify` (operator-configured absolute tool and
 bounded arguments run without a shell by the shared process runner); and
-`forge.inspect` (fixed read-only GitCafe `pr view` / `check list` or explicit `forgeProvider: github` `gh pr view` / `gh pr checks` queries for PR merge and checks conditions). Each capability follows real observation or
+`forge.inspect` (fixed read-only GitCafe `pr view` / `check list` or `forgeProvider: github` / an `origin` pointing at GitHub for `gh pr view` / `gh pr checks` queries for PR merge and checks conditions). Each capability follows real observation or
 execution, explicit configuration grant, claim, content-addressed versioned
 artifact, independent re-observation/re-execution verifier, bounded retry
 recovery and Attention projection. A client cannot grant permissions, choose a

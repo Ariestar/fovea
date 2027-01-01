@@ -6,6 +6,7 @@ import { SettingChoice } from "./controls";
 import type { Choice } from "./controls";
 import { chatWidthOptions, modes, stylesFor } from "../theme";
 import type { ChatWidth } from "../theme";
+import { SectionGroup } from "./system";
 
 function LanguageSetting(props: { store: FoveaStore }) {
   const items = (): Choice[] => [
@@ -48,37 +49,41 @@ export function Appearance(props: { store: FoveaStore }) {
       title: t(`appearance.style.${item.value}` as "appearance.style.default"),
     }));
   return (
-    <View testID="settings-panel" class="flex-col">
-      <LanguageSetting store={store} />
-      <SettingChoice
-        testID="appearance-mode"
-        label={t("appearance.mode")}
-        value={store.theme()}
-        items={modeItems()}
-        onChange={(value) => {
-          if (value === "system" || value === "light" || value === "dark") {
-            store.setTheme(value);
-          }
-        }}
-      />
-      <Each of={stylesFor} key={(entry) => entry.scheme}>
-        {(entry) => (
-          <SettingChoice
-            testID={`appearance-${entry().scheme}-style`}
-            label={entry().scheme === "light" ? t("appearance.style.light") : t("appearance.style.dark")}
-            value={store.styles()[entry().scheme]}
-            items={styleItems(entry().items)}
-            onChange={(value) => store.setStyle(entry().scheme, value)}
-          />
-        )}
-      </Each>
-      <SettingChoice
-        testID="chat-width"
-        label={t("appearance.chatWidth")}
-        value={store.chatWidth()}
-        items={widthItems()}
-        onChange={(value) => store.setChatWidth(value as ChatWidth)}
-      />
+    <View testID="settings-panel" class="flex-col gap-6">
+      <SectionGroup title={t("settings.appearance.interface")}>
+        <LanguageSetting store={store} />
+        <SettingChoice
+          testID="appearance-mode"
+          label={t("appearance.mode")}
+          value={store.theme()}
+          items={modeItems()}
+          onChange={(value) => {
+            if (value === "system" || value === "light" || value === "dark") {
+              store.setTheme(value);
+            }
+          }}
+        />
+        <Each of={stylesFor} key={(entry) => entry.scheme}>
+          {(entry) => (
+            <SettingChoice
+              testID={`appearance-${entry().scheme}-style`}
+              label={entry().scheme === "light" ? t("appearance.style.light") : t("appearance.style.dark")}
+              value={store.styles()[entry().scheme]}
+              items={styleItems(entry().items)}
+              onChange={(value) => store.setStyle(entry().scheme, value)}
+            />
+          )}
+        </Each>
+      </SectionGroup>
+      <SectionGroup title={t("settings.appearance.reading")}>
+        <SettingChoice
+          testID="chat-width"
+          label={t("appearance.chatWidth")}
+          value={store.chatWidth()}
+          items={widthItems()}
+          onChange={(value) => store.setChatWidth(value as ChatWidth)}
+        />
+      </SectionGroup>
     </View>
   );
 }

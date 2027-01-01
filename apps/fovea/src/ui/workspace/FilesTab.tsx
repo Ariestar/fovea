@@ -10,7 +10,7 @@ import { openWorkspaceMenu } from "../ContextMenu";
 import { enterMotion, transitionStyle } from "../motion";
 import type { FoveaStore } from "../../store";
 import type { WorkspaceEntry } from "../../model";
-import { Input, ResizablePanel, ResizablePanelGroup, Tree } from "nsh-ui";
+import { Input, ResizablePanel, ResizablePanelGroup, Tabs, TabsList, TabsTrigger, TabsClose, Tree } from "nsh-ui";
 import type { TreeItem, TreeRef } from "nsh-ui";
 
 function fileName(path: string): string {
@@ -361,7 +361,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
   };
   const motion = enterMotion("rise", "fast");
   const treeRowClass =
-    "min-h-[28px] px-[6px] rounded-(--radius-control) group selected:bg-sidebar-accent aria-expanded:text-ink focus:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring";
+    "min-h-[28px] px-1.5 rounded-(--radius-control) group selected:bg-sidebar-accent aria-expanded:text-ink focus:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring";
   const treeRef: { current: TreeRef | null } = { current: null };
   effect(() => {
     const path = file()?.path;
@@ -382,47 +382,41 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
         maxSize={hasDocument() ? 460 : null}
         onResize={({ size }) => store.setWorkspaceTreeHeight(size)}
       >
-        <View class="h-full min-h-0 flex-col gap-[8px] px-(--space-panel) pt-(--space-panel) pb-[6px]">
-          <View class="flex-row items-center gap-[6px]">
+        <View class="h-full min-h-0 flex-col gap-2 px-(--space-panel) pt-(--space-panel) pb-1.5">
+          <View class="flex-row items-center gap-1.5">
             <Glyph mark="folder" />
             <Text class="flex-1 min-w-0 text-(--size-label) font-semibold text-ink" style={{ numberOfLines: 1 }}>
-              {workspace()?.name ?? t("workspace.tabFiles")}
+              {workspace()?.name ?? ""}
             </Text>
             <Text testID="workspace-path" class="min-w-0 max-w-[42%] text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
               {locationPath()}
             </Text>
-            <Press
+            <IconButton
+              small
               testID="workspace-new-file"
+              mark="＋"
               label={t("workspace.newFile")}
-              tooltip={hint(t("workspace.newFile"))}
               expanded={showNew()}
               disclosure
               onPress={() => showNew.set(!showNew())}
-              class="h-[26px] px-[7px]"
-            >
-              <Glyph mark="＋" />
-            </Press>
-            <Press
+            />
+            <IconButton
+              small
               testID="workspace-diagnostics-refresh"
+              mark="diagnostics"
               label={t("workspace.diagnostics")}
-              tooltip={hint(t("workspace.diagnostics"))}
               onPress={() => void store.workbench.loadWorkspaceDiagnostics()}
-              class="h-[26px] px-[7px]"
-            >
-              <Glyph mark="diagnostics" />
-            </Press>
-            <Press
+            />
+            <IconButton
+              small
               testID="workspace-refresh"
+              mark="refresh"
               label={t("workspace.refreshFiles")}
-              tooltip={hint(t("workspace.refreshFiles"))}
               onPress={() => void store.workbench.refreshWorkspace()}
-              class="h-[26px] px-[7px]"
-            >
-              <Glyph mark="refresh" />
-            </Press>
+            />
           </View>
           <If when={store.workbench.workspaceDiagnostics().length > 0}>
-            <View testID="workspace-diagnostics" class="flex-col gap-[2px] rounded-(--radius-control) border border-rule-soft bg-surface px-[8px] py-[6px]">
+            <View testID="workspace-diagnostics" class="flex-col gap-0.5 rounded-(--radius-control) border border-rule-soft bg-surface px-2 py-1.5">
               <Text class="text-(--size-caption) font-medium text-subtle">
                 {t("workspace.diagnostics")} · {store.workbench.workspaceDiagnostics().length}
               </Text>
@@ -440,7 +434,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
             </View>
           </If>
           <If when={showNew()}>
-            <View class="flex-col gap-[6px] rounded-(--radius-inner) border border-rule-soft bg-surface p-[8px]">
+            <View class="flex-col gap-1.5 rounded-(--radius-inner) border border-rule-soft bg-surface p-2">
               <Input
                 testID="workspace-new-file-input"
                 accessibilityLabel={t("workspace.newFile")}
@@ -451,23 +445,24 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                 autoCorrect={false}
                 class="w-full"
               />
-              <View class="flex-row items-center gap-[6px]">
-                <Press primary
+              <View class="flex-row items-center gap-1.5">
+                <Press variant="primary"
+                  size="xs"
                   testID="workspace-new-file-create"
                   label={t("workspace.createFile")}
                   disabled={!newName().trim() || creating()}
                   onPress={() => void createFile()}
-                  class="h-[28px] px-[10px]"
                 >
-                  <Text class="text-(--size-caption) text-background font-medium">
+                  <Text class="text-(--size-caption) font-medium">
                     {creating() ? t("workspace.creating") : t("common.create")}
                   </Text>
                 </Press>
                 <Press
                   testID="workspace-new-file-cancel"
                   label={t("workspace.cancelCreate")}
+                  variant="ghost"
+                  size="xs"
                   onPress={() => { showNew.set(false); newName.set(""); }}
-                  class="h-[28px] px-[8px]"
                 >
                   <Text class="text-(--size-caption) text-muted-foreground">{t("common.cancel")}</Text>
                 </Press>
@@ -480,7 +475,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
             </Text>
           </If>
           <View
-            class="flex-row items-center gap-[6px] h-[32px] px-[8px] rounded-(--radius-control) border border-rule bg-card focus-within:border-ring"
+            class="h-8 flex-row items-center gap-2 rounded-(--radius-control) border border-rule bg-card px-2 focus-within:border-ring"
             style={transitionStyle("border-color", "fast")}
           >
             <Glyph mark="⌕" />
@@ -501,17 +496,16 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
               class="flex-1 min-w-0 self-stretch bg-transparent text-(--size-label) text-ink placeholder:text-subtle caret-ink"
             />
             <If when={searching()}>
-              <Press
+              <IconButton
+                small
                 testID="workspace-file-search-clear"
+                mark="×"
                 label={t("workspace.clearSearch")}
                 onPress={() => {
                   searchQuery.set("");
                   store.workbench.clearWorkspaceSearch();
                 }}
-                class="w-[22px] h-[22px] shrink-0"
-              >
-                <Glyph mark="×" />
-              </Press>
+              />
             </If>
           </View>
           <If
@@ -520,7 +514,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
               <If
                 when={listing()}
                 else={
-                  <Text class="px-[4px] py-[8px] text-(--size-caption) text-subtle">
+                  <Text class="px-1 py-2 text-(--size-caption) text-subtle">
                     {store.agent() ? t("workspace.readingFiles") : t("composer.noAgent")}
                   </Text>
                 }
@@ -532,7 +526,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                   items={treeItems()}
                   expanded={expanded()}
                   selected={file()?.path ?? null}
-                  listClass="p-[2px]"
+                  listClass="p-0.5"
                   itemClass={treeRowClass}
                   onExpandedChange={({ expanded: next }) => changeExpanded(next)}
                   onSelectedChange={({ selected }) => openEntry(selected)}
@@ -541,7 +535,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                     <View
                       testID={`workspace-entry-${entry.id}`}
                       onContextMenu={(event) => openEntryMenu(entry.id, event)}
-                      class="flex-row items-center gap-[6px] w-full flex-1 min-w-0"
+                      class="flex-row items-center gap-1.5 w-full flex-1 min-w-0"
                     >
                       <Glyph
                         mark={entry.folder ? "folder" : "file"}
@@ -553,18 +547,15 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                       >
                         {entry.label}
                       </Text>
-                      <If when={entry.folder && store.workbench.gitStatus()?.files.some((change) => change.path.startsWith(`${entry.id}/`))}>
-                        <View class="w-[5px] h-[5px] shrink-0 rounded-full bg-warn" />
-                      </If>
                       <If when={!entry.folder && store.workbench.gitStatus()?.files.find((change) => change.path === entry.id)}>
                         <Text class="shrink-0 text-(--size-caption) font-mono text-warn">
-                          {(store.workbench.gitStatus()?.files.find((change) => change.path === entry.id)?.status ?? "").trim() || "M"}
+                          {(store.workbench.gitStatus()?.files.find((change) => change.path === entry.id)?.status ?? "").trim()}
                         </Text>
                       </If>
                     </View>
                   )}
                   empty={
-                    <Text class="px-[8px] py-[10px] text-(--size-caption) text-subtle">
+                    <Text class="px-2 py-2.5 text-(--size-caption) text-subtle">
                       {t("workspace.emptyDir")}
                     </Text>
                   }
@@ -572,10 +563,10 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
               </If>
             }
           >
-            <Scroll class="flex-1 min-h-0" contentClass="pb-[4px]">
+            <Scroll class="flex-1 min-h-0" contentClass="pb-1">
               <View
                 testID="workspace-search-results"
-                class="flex-col gap-[1px] rounded-(--radius-control) border border-rule-soft bg-card p-[4px]"
+                class="flex-col gap-px rounded-(--radius-control) border border-rule-soft bg-card p-1"
               >
                 <If
                   when={
@@ -584,7 +575,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                     !store.workbench.workspaceSearching()
                   }
                 >
-                  <Text class="px-[8px] py-[10px] text-(--size-caption) text-subtle">
+                  <Text class="px-2 py-2.5 text-(--size-caption) text-subtle">
                     {t("workspace.noFileMatches")}
                   </Text>
                 </If>
@@ -594,7 +585,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                       testID={`workspace-search-result-${entry().path}`}
                       label={t("workspace.openSearchResult", { path: entry().path })}
                       onPress={() => void openSearchResult(entry().path)}
-                      class="min-h-[34px] px-[7px] justify-start gap-[8px] rounded-(--radius-control) hover:bg-hover/50"
+                      class="min-h-[34px] px-2 justify-start gap-2 rounded-(--radius-control) hover:bg-hover/50"
                       style={transitionStyle("background-color", "fast")}
                     >
                       <Glyph mark="file" />
@@ -613,7 +604,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                   )}
                 </Each>
                 <If when={searchTruncated()}>
-                  <Text class="px-[8px] py-[6px] text-(--size-caption) text-subtle">
+                  <Text class="px-2 py-1.5 text-(--size-caption) text-subtle">
                     50
                   </Text>
                 </If>
@@ -621,8 +612,10 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                   <Press
                     testID="workspace-search-more"
                     label={t("workspace.moreFiles")}
+                    variant="ghost"
+                    size="xs"
                     onPress={() => void store.workbench.loadWorkspaceIndex(true)}
-                    class="h-[32px] px-[8px] mt-[4px]"
+                    class="mt-1 self-start"
                   >
                     <Text class="text-(--size-caption) text-muted-foreground">{t("workspace.moreFiles")}</Text>
                   </Press>
@@ -630,7 +623,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                 <If when={store.workbench.workspaceSearching()}>
                   <Text
                     testID="workspace-content-searching"
-                    class="px-[8px] py-[8px] text-(--size-caption) text-subtle"
+                    class="px-2 py-2 text-(--size-caption) text-subtle"
                   >
                     {t("workspace.searchingContent")}
                   </Text>
@@ -638,23 +631,24 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                 <If when={store.workbench.workspaceSearch()}>
                   <View
                     testID="workspace-content-results"
-                    class="flex-col gap-[1px] border-t border-rule-soft pt-[6px]"
+                    class="flex-col gap-px border-t border-rule-soft pt-1.5"
                   >
-                    <View class="flex-row items-center gap-[6px] px-[6px] py-[4px]">
+                    <View class="flex-row items-center gap-1.5 px-1.5 py-1">
                       <Text class="flex-1 text-(--size-caption) font-medium text-subtle">
                         {t("workspace.contentMatches", { count: store.workbench.workspaceSearch()?.results.length ?? 0 })}
                       </Text>
                       <Press
                         testID="workspace-content-clear"
                         label={t("workspace.clearContentSearch")}
+                        variant="ghost"
+                        size="xs"
                         onPress={() => store.workbench.clearWorkspaceSearch()}
-                        class="h-[28px] px-[8px]"
                       >
                         <Text class="text-(--size-caption) text-muted-foreground">{t("common.clear")}</Text>
                       </Press>
                     </View>
                     <If when={(store.workbench.workspaceSearch()?.results.length ?? 0) === 0}>
-                      <Text class="px-[6px] py-[8px] text-(--size-caption) text-subtle">
+                      <Text class="px-1.5 py-2 text-(--size-caption) text-subtle">
                         {t("workspace.noContentMatches")}
                       </Text>
                     </If>
@@ -667,7 +661,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                           testID={`workspace-content-result-${result().path}-${result().line}`}
                           label={t("workspace.openContentMatch", { path: result().path, line: result().line })}
                           onPress={() => void openSearchResult(result().path, Math.max(0, result().line - 1))}
-                          class="flex-col items-start gap-[2px] px-[7px] py-[6px] rounded-(--radius-control) hover:bg-hover/50"
+                          class="flex-col items-start gap-0.5 px-2 py-1.5 rounded-(--radius-control) hover:bg-hover/50"
                           style={transitionStyle("background-color", "fast")}
                         >
                           <Text
@@ -686,7 +680,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                       )}
                     </Each>
                     <If when={store.workbench.workspaceSearch()?.truncated}>
-                      <Text class="px-[8px] py-[6px] text-(--size-caption) text-subtle">
+                      <Text class="px-2 py-1.5 text-(--size-caption) text-subtle">
                         {t("workspace.truncated")}
                       </Text>
                     </If>
@@ -700,71 +694,55 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
       </If>
       <If when={hasDocument()}>
       <ResizablePanel minSize={144}>
-        <View class="h-full min-h-0 flex-col px-(--space-panel) pt-[8px] pb-(--space-panel)">
+        <View class="h-full min-h-0 flex-col px-(--space-panel) pt-2 pb-(--space-panel)">
           <If when={!file() || store.workbench.workspaceTabs().length > 1}>
-            <Scroll horizontal testID="workspace-tabs" class="h-[36px] shrink-0" contentClass="flex-row items-start gap-[4px]">
-              <Each of={store.workbench.workspaceTabs()} key={(path) => path}>
-                {(path, index) => (
-                  <View
-                    dragValue={path()}
-                    canDrop={(value) => typeof value === "string" && documents.tabs().includes(value) && documents.pinned().has(value) === documents.pinned().has(path())}
-                    onDrop={({ value }) => { if (typeof value === "string") documents.moveTab(value, path()); }}
-                    captureKeys={["alt+left", "alt+right"]}
-                    onKeyDown={({ key, modifiers }) => {
-                      if (!modifiers.alt || (key !== "ArrowLeft" && key !== "ArrowRight")) return;
-                      const target = documents.tabs()[index() + (key === "ArrowLeft" ? -1 : 1)];
-                      if (target) documents.moveTab(path(), target);
-                    }}
-                    class={`shrink-0 max-w-[160px] flex-row items-center rounded-(--radius-control) border ${
-                      path() === file()?.path
-                        ? "border-rule bg-card"
-                        : "border-transparent"
-                    }`}
-                  >
-                    <Press
-                      testID={`workspace-tab-${path()}`}
-                      selected={path() === file()?.path}
-                      label={t("workspace.viewFile", { name: path() })}
-                      tooltip={hint(path())}
-                      onPress={() => {
-                        if (path() === file()?.path || guardDirty()) return;
-                        void store.workbench.openWorkspaceFile(path());
+            <Tabs value={file()?.path} class="shrink-0" onChange={({ value }) => {
+              if (value !== file()?.path && !guardDirty()) void store.workbench.openWorkspaceFile(value);
+            }}>
+              <TabsList variant="line" size="sm" overflow="scroll" testID="workspace-tabs" class="w-full" accessibilityLabel={t("workspace.tabFiles")}>
+                <Each of={store.workbench.workspaceTabs()} key={(path) => path}>
+                  {(path, index) => (
+                    <View
+                      dragValue={path()}
+                      canDrop={(value) => typeof value === "string" && documents.tabs().includes(value) && documents.pinned().has(value) === documents.pinned().has(path())}
+                      onDrop={({ value }) => { if (typeof value === "string") documents.moveTab(value, path()); }}
+                      captureKeys={["alt+left", "alt+right"]}
+                      onKeyDown={({ key, modifiers }) => {
+                        if (!modifiers.alt || (key !== "ArrowLeft" && key !== "ArrowRight")) return;
+                        const target = documents.tabs()[index() + (key === "ArrowLeft" ? -1 : 1)];
+                        if (target) documents.moveTab(path(), target);
                       }}
-                      class="h-[28px] shrink min-w-0 px-[7px] gap-[5px] justify-start"
+                      class="shrink-0 data-dragging:opacity-50 data-drag-over:bg-selection"
                     >
-                      <Text
-                        class={`min-w-0 truncate text-(--size-caption) ${
-                          path() === file()?.path ? "text-ink" : "text-muted-foreground"
-                        }`}
-                        style={{ numberOfLines: 1 }}
-                      >
-                        {fileName(path())}
-                      </Text>
-                    </Press>
-                    <If when={documents.pinned().has(path())}><Glyph mark="bookmark" /></If>
-                    <If when={path() === file()?.path && dirty()}>
-                      <View class="w-[5px] h-[5px] shrink-0 rounded-full bg-warn" />
-                    </If>
-                    <Press
-                      testID={`workspace-tab-close-${path()}`}
-                      label={t("workspace.closeTab")}
-                      onPress={() => {
-                        if (path() === file()?.path && guardDirty()) return;
-                        void store.workbench.closeWorkspaceTab(path());
-                      }}
-                      class="w-[22px] h-[22px] shrink-0"
-                    >
-                      <Glyph mark="×" />
-                    </Press>
-                  </View>
-                )}
-              </Each>
-            </Scroll>
+                      <TabsTrigger value={path()} testID={`workspace-tab-${path()}`} class="max-w-[180px]"
+                        accessibilityLabel={t("workspace.viewFile", { name: path() })} tooltip={hint(path())}
+                        onClose={() => {
+                          if (path() === file()?.path && guardDirty()) return;
+                          void store.workbench.closeWorkspaceTab(path());
+                        }}>
+                        <If when={documents.pinned().has(path())}>
+                          <Glyph mark="bookmark" class="text-subtle" />
+                        </If>
+                        <Text
+                          class={`min-w-0 truncate text-(--size-label) ${
+                            path() === file()?.path ? "font-medium text-ink" : "text-muted-foreground"
+                          }`}
+                          style={{ numberOfLines: 1 }}
+                        >
+                          {fileName(path())}
+                        </Text>
+                        <TabsClose testID={`workspace-tab-close-${path()}`} accessibilityLabel={`${t("workspace.closeTab")} ${fileName(path())}`} />
+                      </TabsTrigger>
+                    </View>
+                  )}
+                </Each>
+              </TabsList>
+            </Tabs>
           </If>
           <If when={file()}>
             <View class="flex-1 min-h-0 flex-col rounded-(--radius-control) border border-rule-soft bg-card overflow-hidden">
               <If when={store.workbench.workspaceConflict()}>
-                <View testID="workspace-conflict" class="shrink-0 flex-col gap-[6px] px-[8px] py-[7px] border-b border-warn/40 bg-warn/10">
+                <View testID="workspace-conflict" class="shrink-0 flex-col gap-1.5 px-2 py-2 border-b border-warn/40 bg-warn/10">
                   <Text class="text-(--size-caption) text-ink">{t("workspace.conflictTitle")}</Text>
                   <View class="h-[140px] rounded-(--radius-control) border border-rule-soft bg-card overflow-hidden">
                     <DiffView
@@ -775,28 +753,29 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                       lineHeight={17}
                     />
                   </View>
-                  <View class="flex-row items-center gap-[6px]">
+                  <View class="flex-row items-center gap-1.5">
                     <Press
                       testID="workspace-conflict-disk"
                       label={t("workspace.conflictUseDisk")}
+                      variant="outline"
+                      size="xs"
                       onPress={() => store.workbench.resolveWorkspaceConflictUseDisk()}
-                      class="h-[26px] px-[8px] rounded-(--radius-control) border border-rule-soft bg-card"
                     >
                       <Text class="text-(--size-caption) text-ink">{t("workspace.conflictUseDisk")}</Text>
                     </Press>
-                    <Press primary
+                    <Press variant="primary"
+                      size="xs"
                       testID="workspace-conflict-local"
                       label={t("workspace.conflictKeepLocal")}
                       onPress={() => void store.workbench.resolveWorkspaceConflictKeepLocal()}
-                      class="h-[26px] px-[8px] rounded-(--radius-control)"
                     >
-                      <Text class="text-(--size-caption) text-background font-medium">{t("workspace.conflictKeepLocal")}</Text>
+                      <Text class="text-(--size-caption) font-medium">{t("workspace.conflictKeepLocal")}</Text>
                     </Press>
                   </View>
                 </View>
               </If>
-              <View class="shrink-0 border-b border-rule-soft px-[8px] py-[5px] gap-[4px]">
-                <View class="flex-row items-center gap-[6px]">
+              <View class="shrink-0 border-b border-rule-soft px-2 py-1 gap-1">
+                <View class="flex-row items-center gap-1.5">
                   <If when={documents.history().length > 1}>
                     <IconButton small testID="file-back" mark="←" label={t("common.back")} disabled={!historyPath(-1)} onPress={() => navigate(-1)} />
                     <IconButton small testID="file-forward" mark="forward" label={t("files.forward")} disabled={!historyPath(1)} onPress={() => navigate(1)} />
@@ -828,24 +807,26 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                       }} />
                   </If>
                 </View>
-                <View class="flex-row items-center gap-[2px] flex-wrap">
+                <View class="flex-row items-center gap-0.5 flex-wrap">
                   <If when={deleteArmed()}>
                     <Press
                       testID="workspace-delete"
                       label={t("workspace.confirmDeleteFile")}
                       disabled={saving()}
+                      variant="danger"
+                      size="xs"
                       onPress={() => void askDelete()}
-                      class="h-[28px] px-[8px]"
                     >
-                      <Text class="text-(--size-caption) text-danger">
+                      <Text class="text-(--size-caption) font-medium">
                         {t("workspace.confirmDelete")}
                       </Text>
                     </Press>
                     <Press
                       testID="workspace-delete-cancel"
                       label={t("workspace.cancelDelete")}
+                      variant="ghost"
+                      size="xs"
                       onPress={() => deleteArmed.set(false)}
-                      class="h-[28px] px-[8px]"
                     >
                       <Text class="text-(--size-caption) text-muted-foreground">{t("common.cancel")}</Text>
                     </Press>
@@ -874,8 +855,9 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                     <Press
                       testID="workspace-preview-toggle"
                       label={preview() ? t("workspace.showSource") : t("workspace.showPreview")}
+                      variant="ghost"
+                      size="xs"
                       onPress={() => preview.set(!preview())}
-                      class="h-[28px] px-[8px]"
                     >
                       <Text class="text-(--size-caption) text-muted-foreground">
                         {preview() ? t("workspace.showSource") : t("workspace.showPreview")}
@@ -889,30 +871,33 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                         <Press
                           testID="workspace-edit"
                           label={t("workspace.editFile")}
+                          variant="secondary"
+                          size="xs"
                           onPress={beginEdit}
-                          class="h-[28px] px-[8px] bg-surface"
                         >
-                          <Text class="text-(--size-caption) text-muted-foreground">{t("common.edit")}</Text>
+                          <Text class="text-(--size-caption) text-ink">{t("common.edit")}</Text>
                         </Press>
                       }
                     >
                       <Press
                         testID="workspace-cancel"
                         label={t("workspace.cancelEdit")}
+                        variant="ghost"
+                        size="xs"
                         disabled={saving()}
                         onPress={cancelEdit}
-                        class="h-[28px] px-[8px]"
                       >
                         <Text class="text-(--size-caption) text-muted-foreground">{t("common.cancel")}</Text>
                       </Press>
                       <Press
                         testID="workspace-save"
                         label={t("workspace.saveFile")}
+                        variant="primary"
+                        size="xs"
                         disabled={saving()}
                         onPress={() => void save()}
-                        class="h-[28px] px-[8px]"
                       >
-                        <Text class="text-(--size-caption) text-ink">
+                        <Text class="text-(--size-caption) font-medium">
                           {saving() ? t("workspace.saving") : t("common.save")}
                         </Text>
                       </Press>
@@ -921,7 +906,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                 </View>
               </View>
               <If when={renaming()}>
-                <View class="shrink-0 flex-row items-center gap-[6px] px-[8px] py-[6px] border-b border-rule-soft bg-surface">
+                <View class="shrink-0 flex-row items-center gap-1.5 px-2 py-1.5 border-b border-rule-soft bg-surface">
                   <Input
                     testID="workspace-rename-input"
                     accessibilityLabel={t("workspace.renameFile")}
@@ -936,24 +921,26 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                   <Press
                     testID="workspace-rename-save"
                     label={t("common.save")}
+                    variant="primary"
+                    size="xs"
                     disabled={!renameTo().trim() || saving()}
                     onPress={() => void commitRename()}
-                    class="h-[26px] px-[7px]"
                   >
-                    <Text class="text-(--size-caption) text-ink">{t("common.save")}</Text>
+                    <Text class="text-(--size-caption) font-medium">{t("common.save")}</Text>
                   </Press>
                   <Press
                     testID="workspace-rename-cancel"
                     label={t("workspace.cancelRename")}
+                    variant="ghost"
+                    size="xs"
                     onPress={() => renaming.set(false)}
-                    class="h-[26px] px-[7px]"
                   >
                     <Text class="text-(--size-caption) text-muted-foreground">{t("common.cancel")}</Text>
                   </Press>
                 </View>
               </If>
               <If when={findOpen() && !preview()}>
-                <View testID="workspace-find-bar" class="shrink-0 flex-row items-center gap-[6px] px-[8px] py-[5px] border-b border-rule-soft bg-surface">
+                <View testID="workspace-find-bar" class="shrink-0 flex-row flex-wrap items-center gap-1.5 px-2 py-1 border-b border-rule-soft bg-surface">
                   <Input
                     testID="workspace-find-input"
                     accessibilityLabel={t("workspace.find")}
@@ -964,7 +951,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                     autoCapitalize="none"
                     autoCorrect={false}
                     size="sm"
-                    class="flex-1 min-w-0"
+                    class="flex-1 min-w-[96px]"
                   />
                   <Text class="shrink-0 text-(--size-caption) font-mono text-subtle">
                     {findQuery().trim()
@@ -973,24 +960,22 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                         : `0/${findResult()?.count ?? 0}`
                       : ""}
                   </Text>
-                  <Press
+                  <IconButton
+                    small
                     testID="workspace-find-prev"
+                    mark="↑"
                     label={t("workspace.findPrevious")}
                     disabled={!findQuery().trim()}
                     onPress={() => editorRef?.run("findPrevious")}
-                    class="h-[28px] px-[8px]"
-                  >
-                    <Text class="text-(--size-caption) text-muted-foreground">↑</Text>
-                  </Press>
-                  <Press
+                  />
+                  <IconButton
+                    small
                     testID="workspace-find-next"
+                    mark="↓"
                     label={t("workspace.findNext")}
                     disabled={!findQuery().trim()}
                     onPress={() => editorRef?.run("findNext")}
-                    class="h-[28px] px-[8px]"
-                  >
-                    <Text class="text-(--size-caption) text-muted-foreground">↓</Text>
-                  </Press>
+                  />
                   <If when={editing()}>
                     <Input
                       testID="workspace-replace-input"
@@ -1006,21 +991,21 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                     <Press
                       testID="workspace-replace-all"
                       label={t("workspace.replaceAll")}
+                      variant="ghost"
+                      size="xs"
                       disabled={!findQuery().trim()}
                       onPress={() => void editorRef?.replaceAll(replaceText())}
-                      class="h-[28px] px-[8px]"
                     >
                       <Text class="text-(--size-caption) text-muted-foreground">{t("workspace.replaceAll")}</Text>
                     </Press>
                   </If>
-                  <Press
+                  <IconButton
+                    small
                     testID="workspace-find-close"
+                    mark="×"
                     label={t("common.close")}
                     onPress={() => { findOpen.set(false); findQuery.set(""); findResult.set(null); }}
-                    class="w-[24px] h-[24px]"
-                  >
-                    <Glyph mark="×" />
-                  </Press>
+                  />
                 </View>
               </If>
               <If
@@ -1043,7 +1028,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                     />
                     <If when={reviewOpen()}>
                       <Scroll testID="editor-review-panel" class="h-[168px] shrink-0 border-t border-rule-soft"
-                        contentClass="flex-col gap-[6px] p-[8px]">
+                        contentClass="flex-col gap-1.5 p-2">
                         <Text testID="editor-review-range" class="text-(--size-caption) text-subtle">
                           {selection()
                             ? `L${(selection()?.start ?? 0) + 1}${selection()?.end === selection()?.start ? "" : `-${(selection()?.end ?? 0) + 1}`}`
@@ -1060,7 +1045,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                   </View>
                 }
               >
-                <Scroll testID="workspace-document-preview" class="flex-1 min-h-0" contentClass="p-[16px]">
+                <Scroll testID="workspace-document-preview" class="flex-1 min-h-0" contentClass="p-4">
                   <TextView
                     markdown={
                       previewKind() === "markdown"

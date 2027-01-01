@@ -37,7 +37,11 @@ test("palette accepts input before its entrance ends from either search button",
   if (!clock) throw new Error("expected a manual clock");
   clock.pause();
   await clock.runFor(300);
-  for (const id of ["top-search", "sidebar-search"]) {
+  for (const id of ["sidebar-search", "top-search"]) {
+    if (id === "top-search") {
+      await app.press("id:toggle-sidebar");
+      await clock.runFor(300);
+    }
     await app.press(`id:${id}`);
     await typeQuery(app, "park");
     await clock.runFor(32);
@@ -116,9 +120,8 @@ test("palette commands execute real Shell actions", async () => {
   await app.waitUntil(() => !app.shows("id:park-input"));
 
   await runCommand(app, "contemplate");
-  await app.waitFor("id:think-input");
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("id:think-input"));
+  await app.waitFor("id:blank-line");
+  await app.waitFor("id:composer");
 
   await runCommand(app, "directive");
   await app.waitFor("id:directive-title");

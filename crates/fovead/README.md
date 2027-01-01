@@ -33,7 +33,7 @@ bounded conditional-instruction worker in `src/worker.rs`.
 - `workers` defines bounded background workers: `git.inspect` (read-only local
   Git), `command.verify` (explicit trusted verification executable and bounded
   arguments configured only by the operator), or `forge.inspect` (read-only
-  GitCafe or GitHub PR/check observation using `forgeRepository: "owner/name"`; optional `forgeProvider: "gitcafe" | "github"`, default `gitcafe`).
+  GitCafe or GitHub PR/check observation using `forgeRepository: "owner/name"`; optional `forgeProvider: "gitcafe" | "github"`; when omitted, detects GitHub from the `origin` remote and otherwise uses GitCafe, matching workspace PR status).
   `repository` must be an existing absolute directory. `command.verify` requires
   an absolute existing `program`, accepts at most 64 args / 4096 arg bytes, and
   `timeoutMs` in 1000–300000. `forge.inspect` accepts only

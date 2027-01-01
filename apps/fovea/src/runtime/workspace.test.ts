@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { OutboundRequest } from "../protocol";
-import { defaultPrefs } from "../persistence";
+import { initialPrefs } from "../persistence";
 import { FoveaStore } from "../store";
 import { FakeTransport } from "../testing/fake-transport";
 
@@ -8,11 +8,16 @@ class WorkspaceProbe extends FakeTransport {
   readonly methods: string[] = [];
   holdReads = false;
   private pending: OutboundRequest[] = [];
+  private heldOnce = new Set<string>();
+
+  holdOnce(method: string): void {
+    this.heldOnce.add(method);
+  }
 
   override send(request: OutboundRequest): void {
     if (request.type === "rpc") {
       this.methods.push(request.method);
-      if (this.holdReads && request.method === "workspace.read") {
+      if ((this.holdReads && request.method === "workspace.read") || this.heldOnce.delete(request.method)) {
         this.pending.push(request);
         return;
       }
@@ -28,7 +33,7 @@ class WorkspaceProbe extends FakeTransport {
 
 async function connected() {
   const transport = new WorkspaceProbe();
-  const store = new FoveaStore({ connect: () => transport, prefs: defaultPrefs(), persist: () => {} });
+  const store = new FoveaStore({ connect: () => transport, prefs: initialPrefs(), persist: () => {} });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
   return { store, transport, workspace: store.workbench };
 }
@@ -93,5 +98,33 @@ test("Restoring a draft from an older disk revision requires an explicit choice"
   workspace.resolveWorkspaceConflictUseDisk();
   expect(workspace.workspaceDraft()).toBe("theirs");
   expect(workspace.workspaceDirty()).toBe(false);
+  store.disconnect();
+});
+
+
+test("Stale PR and diagnostics loads cannot leave new workspace loaders blocked", async () => {
+  const { store, transport, workspace } = await connected();
+  workspace.syncWorkspaceOwner();
+  const agent = store.agent()!;
+  transport.holdOnce("git.pr.status");
+  transport.holdOnce("workspace.diagnostics");
+  const stalePr = workspace.loadGitPrStatus();
+  const staleDiagnostics = workspace.loadWorkspaceDiagnostics();
+  expect(workspace.gitPrLoading()).toBe(true);
+  expect(workspace.diagnosticsLoading()).toBe(true);
+  expect(await store.setProject(agent.projectId!, true)).toBe(true);
+  workspace.syncWorkspaceOwner();
+  expect(workspace.gitPrLoading()).toBe(false);
+  expect(workspace.diagnosticsLoading()).toBe(false);
+  await workspace.loadGitPrStatus();
+  await workspace.loadWorkspaceDiagnostics();
+  expect(workspace.gitPrLoading()).toBe(false);
+  expect(workspace.diagnosticsLoading()).toBe(false);
+  transport.release();
+  await stalePr;
+  await staleDiagnostics;
+  expect(workspace.gitPrStatus()).not.toBeNull();
+  expect(workspace.gitPrLoading()).toBe(false);
+  expect(workspace.diagnosticsLoading()).toBe(false);
   store.disconnect();
 });

@@ -48,7 +48,7 @@
 //!
 //! Unknown criterion ids receive a `passed: false` verdict.
 
-use crate::workspace::exec::{self, CommandOutput, ExecRequest};
+use crate::workspace::exec::CommandOutput;
 use fovea_store::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -64,10 +64,10 @@ use fovea_scheduler::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::automation::{
-    self, CommandReport, ForgeCondition, parse_forge_condition_key, run_verification_command,
-};
+use crate::automation::{self, CommandReport, run_verification_command};
 use crate::config::WorkerProfile;
+use crate::forge::{self, ForgeCondition, parse_forge_condition_key};
+use crate::git::{self, GitMode};
 
 pub(crate) const GIT_INSPECT_CAPABILITY: &str = "git.inspect";
 
@@ -477,7 +477,7 @@ impl Worker {
         match condition {
             WorkerCondition::Git(condition) => observe_git_condition(&self.repository, condition),
             WorkerCondition::Forge(condition) => {
-                let observation = automation::observe_forge(
+                let observation = forge::observe_forge(
                     &self.repository,
                     self.forge_repository.as_deref(),
                     self.forge_provider.as_deref(),
@@ -518,7 +518,7 @@ impl Worker {
             if let Dependency::Condition { key } = dependency {
                 match parse_forge_condition_key(key) {
                     Some(condition) => {
-                        let observation = automation::observe_forge(
+                        let observation = forge::observe_forge(
                             &self.repository,
                             self.forge_repository.as_deref(),
                             self.forge_provider.as_deref(),
@@ -664,30 +664,14 @@ fn is_full_commit(value: &str) -> bool {
 }
 
 fn run_git(repository: &Path, args: &[&str]) -> Result<CommandOutput> {
-    let output = exec::run(ExecRequest {
-        program: "git",
-        args: args.iter().map(std::ffi::OsString::from).collect(),
-        cwd: Some(repository),
-        env: &[
-            ("GIT_TERMINAL_PROMPT", "0"),
-            ("GIT_OPTIONAL_LOCKS", "0"),
-            ("GIT_NO_REPLACE_OBJECTS", "1"),
-        ],
-        output_limit: 64 * 1024,
-        timeout: Duration::from_secs(15),
-        cancel: None,
-        label: "git inspect",
-    })?;
-    ensure!(
-        !output.timed_out && !output.truncated(),
-        "{}",
-        output.failure_message("git inspect")
-    );
-    Ok(output)
-}
-
-fn git_error_text(output: &CommandOutput) -> String {
-    output.failure_message("git inspect")
+    git::complete(
+        repository,
+        args,
+        GitMode::ReadOnly,
+        64 * 1024,
+        Duration::from_secs(15),
+        "git inspect",
+    )
 }
 
 fn git_is_worktree(repository: &Path) -> Result<bool> {
@@ -700,7 +684,7 @@ fn git_head(repository: &Path) -> Result<String> {
     ensure!(
         output.status.success(),
         "reading HEAD failed: {}",
-        git_error_text(&output)
+        output.failure_message("git inspect")
     );
     let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
     ensure!(is_full_commit(&sha), "unexpected HEAD commit id '{sha}'");
@@ -716,7 +700,10 @@ fn git_branch(repository: &Path) -> Result<Option<String>> {
     } else if output.status.code() == Some(1) {
         Ok(None)
     } else {
-        bail!("reading current branch failed: {}", git_error_text(&output))
+        bail!(
+            "reading current branch failed: {}",
+            output.failure_message("git inspect")
+        )
     }
 }
 
@@ -749,7 +736,7 @@ fn observe_git_condition(repository: &Path, condition: &GitCondition) -> Result<
             } else {
                 bail!(
                     "observing local branch '{branch}' failed: {}",
-                    git_error_text(&output)
+                    output.failure_message("git inspect")
                 )
             }
         }
@@ -774,7 +761,7 @@ fn observe_git_condition(repository: &Path, condition: &GitCondition) -> Result<
             } else {
                 bail!(
                     "observing local commit '{commit}' failed: {}",
-                    git_error_text(&output)
+                    output.failure_message("git inspect")
                 )
             }
         }
@@ -1190,7 +1177,7 @@ fn verify_forge(
     }
     let mut fresh_ok = true;
     for (key, condition) in &expected {
-        match automation::observe_forge(
+        match forge::observe_forge(
             &worker.repository,
             worker.forge_repository.as_deref(),
             worker.forge_provider.as_deref(),

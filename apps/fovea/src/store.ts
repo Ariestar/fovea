@@ -81,6 +81,7 @@ import {
 import { CapabilityRuntime, capabilityScopeKey } from "./runtime/capabilities";
 import type { CapabilityScope } from "./runtime/capabilities";
 import { workspaceScopeOf } from "./runtime/scope";
+import type { DockPanel } from "./runtime/dock";
 import type { WorkspaceScope } from "./runtime/scope";
 import {
   mergeLatestById,
@@ -144,12 +145,12 @@ export class FoveaStore {
   /** Cursor state for lazy-loading older message history per conversation. */
   readonly messageHistory = signal<Record<string, HistoryCursorState>>({});
   readonly pendingMessages = signal<Record<string, PendingMessage[]>>({});
-  private readonly runRuntime = new RunRuntime();
+  readonly runRuntime = new RunRuntime();
   /** Active runs indexed by run id; several Agents may run in one conversation. */
   readonly runs = this.runRuntime.runs;
   readonly notes = signal<Record<string, RunNote[]>>({});
-  private readonly promptQueue = new PromptQueueRuntime();
-  private readonly pendingQueueAcks = new Set<string>();
+  readonly promptQueue = new PromptQueueRuntime();
+  readonly pendingQueueAcks = new Set<string>();
   /** Follow-ups waiting for the conversation's active runs to finish. */
   readonly queued = this.promptQueue.queued;
   readonly branchContexts = signal<Record<string, BranchContext>>({});
@@ -188,7 +189,7 @@ export class FoveaStore {
   });
   get terminals() { return this.terminalRuntime.terminals; }
   get activeTerminal() { return this.terminalRuntime.activeTerminal; }
-  private dismissedAgents = new Set<string>();
+  dismissedAgents = new Set<string>();
   private notificationPolicy = new NotificationPolicy();
   /** Conversation message content matches for the sidebar search query. */
   readonly messageSearch = signal<MessageSearchHit[]>([]);
@@ -199,6 +200,7 @@ export class FoveaStore {
   readonly messageSearching = signal(false);
   readonly persistedRuns = signal<Record<string, PersistedRun[]>>({});
   /** Cursor state for lazy-loading older persisted runs per conversation. */
+  readonly branchHistoryErrors = signal<Record<string, string>>({});
   readonly runHistory = signal<Record<string, HistoryCursorState>>({});
   readonly draftProjectId = signal<string | null>(null);
   readonly draftIsolateWorktree = signal(false);
@@ -210,7 +212,9 @@ export class FoveaStore {
   readonly spotlight = signal(false);
   /** Full-page pull request detail opened from the workspace overview or Git tab. */
   readonly prDetailOpen = signal(false);
-  private readonly capabilities: CapabilityRuntime;
+  /** Panel temporarily maximized over the entire main window. */
+  readonly maximizedDock = signal<DockPanel | null>(null);
+  readonly capabilities: CapabilityRuntime;
   /** Agent-reported model selectors learned from live ACP sessions. */
   get agentModelConfigs() {
     return this.capabilities.configs;
@@ -234,7 +238,7 @@ export class FoveaStore {
   /** Known ACP adapters detected on PATH for quick onboarding. */
   readonly detectedAgents = signal<DetectedAgent[]>([]);
   readonly detectingAgents = signal(false);
-  private readonly agentSelection = signal<string | null>(null);
+  readonly agentSelection = signal<string | null>(null);
   readonly notice = signal<string | null>(null);
 
   readonly preferences: PreferencesRuntime;
@@ -256,19 +260,19 @@ export class FoveaStore {
   get drafts() { return this.preferences.drafts; }
   get stash() { return this.preferences.stash; }
   private readonly options: StoreOptions;
-  private readonly runtime: ConnectionRuntime;
-  private prefs: UiPrefs;
-  private homeVersion = 0;
-  private refreshVersion: Record<string, number> = {};
-  private historyVersion: Record<string, number> = {};
-  private runHistoryVersion: Record<string, number> = {};
-  private readonly resolvingMessages = new Set<string>();
-  private readonly resolvingRuns = new Set<string>();
-  private mergeVersion: Record<string, number> = {};
-  private attentionVersion = 0;
+  readonly runtime: ConnectionRuntime;
+  prefs: UiPrefs;
+  homeVersion = 0;
+  refreshVersion: Record<string, number> = {};
+  historyVersion: Record<string, number> = {};
+  runHistoryVersion: Record<string, number> = {};
+  readonly resolvingMessages = new Set<string>();
+  readonly resolvingRuns = new Set<string>();
+  mergeVersion: Record<string, number> = {};
+  attentionVersion = 0;
   private messageSearchVersion = 0;
   private noticeToken = 0;
-  private readonly runCapabilityKeys = new Map<string, string>();
+  readonly runCapabilityKeys = new Map<string, string>();
 
   constructor(options: StoreOptions) {
     this.options = options;
@@ -276,12 +280,12 @@ export class FoveaStore {
     this.preferences = new PreferencesRuntime(options.prefs,
       () => this.touch(), (message) => this.showNotice(message),
       () => this.draftKey(), () => this.draft(), () => this.key());
-    this.dismissedAgents = new Set(options.prefs.dismissedAgents ?? []);
+    this.dismissedAgents = new Set(options.prefs.dismissedAgents);
     this.endpoint.set(options.prefs.url);
     this.agentConfig.set(options.prefs.agentConfigByConversation);
     this.agentMode.set(options.prefs.agentModeByConversation);
     this.returnNotes.set(options.prefs.returnNotes);
-    this.capabilities = new CapabilityRuntime(options.prefs.agentCapabilities ?? {});
+    this.capabilities = new CapabilityRuntime(options.prefs.agentCapabilities);
     this.snoozed.set(options.prefs.snoozed.slice());
     this.runtime = new ConnectionRuntime(
       {
@@ -305,11 +309,11 @@ export class FoveaStore {
     });
   }
 
-  private get client(): FoveaClient | null {
+  get client(): FoveaClient | null {
     return this.runtime.client;
   }
 
-  private get session(): number {
+  get session(): number {
     return this.runtime.session;
   }
 
@@ -329,7 +333,7 @@ export class FoveaStore {
 
   /** Markdown transcript of the open branch for copying or external handoff. */
   transcriptMarkdown(): string {
-    const title = this.conversation()?.title ?? t("dialog.branch.untitled");
+    const title = this.conversation()?.title ?? "";
     const messages = this.currentMessages();
     const lines = [`# ${title}`, ""];
     if (messages.length === 0) {
@@ -494,7 +498,7 @@ export class FoveaStore {
 
   readonly runDiffReady = signal<Record<string, boolean>>({});
   readonly runDiffs = signal<Record<string, string>>({});
-  private readonly runSnapshots = new Map<string, { rev: string; params: Record<string, unknown> }>();
+  readonly runSnapshots = new Map<string, { rev: string; params: Record<string, unknown> }>();
 
   /** Captures a lightweight Git snapshot before a turn starts. */
   async captureRunSnapshot(target: QueuedPromptTarget): Promise<{ rev: string; params: Record<string, unknown> } | null> {
@@ -690,7 +694,7 @@ export class FoveaStore {
 
 
 
-  private notify(title: string, body: string, id: string): void {
+  notify(title: string, body: string, id: string): void {
     this.preferences.notify(title, body, id);
   }
   setDraft(key: string, text: string): void { this.preferences.setDraft(key, text); }
@@ -718,7 +722,7 @@ export class FoveaStore {
   useStash(id: string): void { this.preferences.useStash(id); }
 
   /** A bridge-local "offline: …" means the socket is gone; reconnect owns it. */
-  private observeTransport(message: string): void {
+  observeTransport(message: string): void {
     if (!message.startsWith("offline:")) return;
     if (this.runtime.reportOffline(message)) return;
     this.connection.set("offline");
@@ -743,7 +747,7 @@ export class FoveaStore {
     return this.prefs;
   }
 
-  private touch(): void {
+  touch(): void {
     if (this.options.persist) {
       this.options.persist(this.prefs);
       return;
@@ -751,7 +755,7 @@ export class FoveaStore {
     savePrefs(this.prefs, () => this.showNotice(t("store.prefsSaveFailed")));
   }
 
-  private now(): number {
+  now(): number {
     return this.options.now?.() ?? Date.now();
   }
 }

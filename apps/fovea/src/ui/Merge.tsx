@@ -58,7 +58,7 @@ export function MergeDialog(props: { store: FoveaStore; seed: MergeSeed; onClose
       backTestID="merge-close"
       class="max-w-[620px]"
     >
-      <View class="flex-row items-center gap-[6px] min-w-0">
+      <View class="flex-row items-center gap-1.5 min-w-0">
         <Text
           class="shrink text-(--size-caption) text-muted-foreground"
           style={{ numberOfLines: 1 }}
@@ -71,7 +71,7 @@ export function MergeDialog(props: { store: FoveaStore; seed: MergeSeed; onClose
         </Text>
       </View>
 
-      <View class="flex-col gap-[4px]">
+      <View class="flex-col gap-1">
         <Text class="text-(--size-caption) font-mono text-subtle">{t("dialog.merge.summary").toUpperCase()}</Text>
         <Textarea
           testID="merge-summary"
@@ -91,21 +91,21 @@ export function MergeDialog(props: { store: FoveaStore; seed: MergeSeed; onClose
         </Text>
       </If>
 
-      <View class="flex-row items-center gap-[6px] pt-[2px]">
+      <View class="flex-row items-center gap-1.5 pt-0.5">
         <View class="flex-1" />
         <Press onPress={props.onClose} label={t("common.cancel")} class={dialogActionClass}>
           <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
         </Press>
-        <Press primary
+        <Press variant="primary"
           onPress={() => {
             void confirm();
           }}
           disabled={!canMerge()}
           testID="merge-confirm"
           label={t("dialog.merge.confirm")}
-          class="h-[30px] px-[13px]"
+          class="h-[30px] px-3"
         >
-          <Text class="text-(--size-label) text-background font-medium">
+          <Text class="text-(--size-label) text-primary-foreground font-medium">
             {busy() ? t("dialog.merge.busy") : t("dialog.merge.confirm")}
           </Text>
         </Press>

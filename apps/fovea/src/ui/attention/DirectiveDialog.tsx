@@ -105,7 +105,7 @@ export function DirectiveDialog(props: { store: FoveaStore; onClose: () => void 
           class={`${areaClass} min-h-[64px] max-h-[120px]`}
         />
       </Labeled>
-      <View class="flex-row items-start gap-[8px]">
+      <View class="flex-row items-start gap-2">
         <View class="flex-1 min-w-0">
           <Labeled label={t("dialog.directive.capability").toUpperCase()}>
             <Input
@@ -146,21 +146,21 @@ export function DirectiveDialog(props: { store: FoveaStore; onClose: () => void 
         </Text>
       </If>
 
-      <View class="flex-row items-center gap-[6px] pt-[2px]">
+      <View class="flex-row items-center gap-1.5 pt-0.5">
         <View class="flex-1" />
         <Press onPress={props.onClose} label={t("common.cancel")} class={dialogActionClass}>
           <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
         </Press>
-        <Press primary
+        <Press variant="primary"
           onPress={() => {
             void submit();
           }}
           disabled={!canSubmit()}
           testID="directive-submit"
           label={t("dialog.directive.create")}
-          class="h-[30px] px-[13px]"
+          class="h-[30px] px-3"
         >
-          <Text class="text-(--size-label) text-background font-medium">
+          <Text class="text-(--size-label) text-primary-foreground font-medium">
             {busy() ? t("dialog.directive.creating") : t("dialog.directive.create")}
           </Text>
         </Press>

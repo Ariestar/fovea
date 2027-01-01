@@ -1,5 +1,5 @@
-import { Image, Text, View } from "nsh";
-import type { Bounds, ImageAsset, JSX, ViewStyle } from "nsh";
+import { Image, Text, token, View } from "nsh";
+import type { Bounds, JSX, ViewStyle } from "nsh";
 import { Button, Tooltip } from "nsh-ui";
 import { transitionStyle } from "./motion";
 import browserIcon from "./icons/browser.svg";
@@ -10,12 +10,11 @@ import diagnosticsIcon from "./icons/diagnostics.svg";
 import pullIcon from "./icons/pull.svg";
 import arrowLeftIcon from "./icons/arrow-left.svg";
 import arrowUpIcon from "./icons/arrow-up.svg";
+import arrowDownIcon from "./icons/arrow-down.svg";
 import asteriskIcon from "./icons/asterisk.svg";
 import branchIcon from "./icons/branch.svg";
 import chevronIcon from "./icons/chevron.svg";
 import checkIcon from "./icons/check.svg";
-import circleFilledIcon from "./icons/circle-filled.svg";
-import circleIcon from "./icons/circle.svg";
 import clockIcon from "./icons/clock.svg";
 import closeIcon from "./icons/close.svg";
 import copyIcon from "./icons/copy.svg";
@@ -45,7 +44,7 @@ import terminalIcon from "./icons/terminal.svg";
 import worktreeIcon from "./icons/worktree.svg";
 
 /** The prototype's marks, drawn as monochrome vector icons that follow the text color. */
-const marks: Record<string, ImageAsset> = {
+const marks = {
   "▣": browserIcon,
   split: splitIcon,
   expand: expandIcon,
@@ -84,13 +83,16 @@ const marks: Record<string, ImageAsset> = {
   "⧉": copyIcon,
   ">_": terminalIcon,
   "✓": checkIcon,
-  "○": circleIcon,
-  "●": circleFilledIcon,
   "✕": closeIcon,
   "↑": arrowUpIcon,
+  "↓": arrowDownIcon,
   "←": arrowLeftIcon,
   forward: arrowLeftIcon,
-};
+  check: checkIcon,
+  reset: resetIcon,
+} as const;
+
+export type IconName = keyof typeof marks;
 
 /** A pressable button with the app's hover, pressed, focus and disabled look. */
 export function Press(props: {
@@ -106,15 +108,17 @@ export function Press(props: {
   style?: ViewStyle;
   tooltip?: JSX.Element;
   row?: boolean;
-  primary?: boolean;
+  variant?: "primary" | "secondary" | "outline" | "ghost" | "danger";
+  size?: "xs" | "sm" | "md";
   children?: JSX.Element;
 }) {
-  const gap = /(?:^|\s)(gap-\[[^\]]+\])/.exec(props.class ?? "")?.[1] ?? "gap-[4px]";
+  const gap = /(?:^|\s)(gap-[^\s]+)/.exec(props.class ?? "")?.[1] ?? "gap-1";
+  const align = /(?:^|\s)(items-[^\s]+)/.exec(props.class ?? "")?.[1] ?? "items-center";
   const contentClass = () => [
     "min-w-0",
     props.row ? "w-full justify-start" : "justify-center",
     props.class?.includes("flex-col") ? "flex-col" : "flex-row",
-    props.class?.includes("items-start") ? "items-start" : "items-center",
+    align,
     gap,
   ].join(" ");
   return (
@@ -127,12 +131,18 @@ export function Press(props: {
       hasPopup={props.expanded !== undefined && props.disclosure !== true}
       selected={props.selected}
       tooltip={props.tooltip}
-      variant={props.primary ? "default" : "ghost"}
-      size="sm"
+      variant={
+        props.variant === "primary"
+          ? "default"
+          : props.variant === "danger"
+            ? "destructive"
+            : props.variant ?? "ghost"
+      }
+      size={props.size ?? "sm"}
       onPress={props.onPress}
       onLayout={props.onLayout}
       style={props.style}
-      class={`flex-row items-center justify-center ${props.row ? "h-auto" : ""} ${props.class ?? ""}`}
+      class={`flex-row ${align} justify-center ${props.row ? "h-auto" : ""} ${props.class ?? ""}`}
     >
       <View class={contentClass()}>
         {props.children}
@@ -143,7 +153,7 @@ export function Press(props: {
 
 export function hint(text: string) {
   return (
-    <Tooltip delay={500} class="px-[8px] py-[4px] rounded-(--radius-control) border border-rule bg-popover">
+    <Tooltip delay={500} class="px-2 py-1 rounded-(--radius-control) border border-rule bg-popover">
       <Text class="text-(--size-caption) text-ink">{text}</Text>
     </Tooltip>
   );
@@ -151,12 +161,14 @@ export function hint(text: string) {
 
 /** Compact toolbar action using the shared library Button in icon-only form. */
 export function IconButton(props: {
-  mark: string;
+  mark: IconName;
   label: string;
   testID?: string;
   onPress: () => void;
   disabled?: boolean;
   selected?: boolean;
+  expanded?: boolean;
+  disclosure?: boolean;
   small?: boolean;
 }) {
   return (
@@ -169,6 +181,9 @@ export function IconButton(props: {
       iconOnly
       selected={props.selected}
       disabled={props.disabled}
+      expanded={props.expanded}
+      expandable={props.disclosure === true}
+      hasPopup={props.expanded !== undefined && props.disclosure !== true}
       onPress={props.onPress}
       class="shrink-0"
     >
@@ -177,13 +192,55 @@ export function IconButton(props: {
   );
 }
 
+/** Compact toolbar trigger with the shared chip geometry, used by composer and filters. */
+export function Chip(props: {
+  label: string;
+  testID?: string;
+  tone?: "quiet" | "surface" | "danger" | "warn";
+  expanded?: boolean;
+  selected?: boolean;
+  disabled?: boolean;
+  onPress?: (event?: { clickCount?: number }) => void;
+  class?: string;
+  children?: JSX.Element;
+}) {
+  const shell = () =>
+    props.tone === "surface"
+      ? { backgroundColor: token("surface") }
+      : props.tone === "danger"
+        ? { backgroundColor: token("danger-bg"), borderColor: token("danger"), borderWidth: 1 }
+        : props.tone === "warn"
+          ? { backgroundColor: token("warn-bg"), borderColor: token("rule-soft"), borderWidth: 1 }
+          : {};
+  const text = () =>
+    props.tone === "danger" ? "text-danger" : props.tone === "warn" ? "text-warn" : props.tone === "surface" ? "text-ink" : "text-muted-foreground";
+  return (
+    <View
+      class={`h-7 max-w-full shrink-0 flex-row items-center rounded-(--radius-control) ${props.class ?? ""}`}
+      style={{ ...shell(), ...transitionStyle() }}
+    >
+      <Press
+        testID={props.testID}
+        label={props.label}
+        variant="ghost"
+        size="sm"
+        expanded={props.expanded}
+        selected={props.selected}
+        disabled={props.disabled}
+        onPress={props.onPress}
+        class={`h-7 max-w-full gap-1.5 rounded-(--radius-control) px-2 ${text()}`}
+      >
+        {props.children}
+      </Press>
+    </View>
+  );
+}
+
 /** One of the prototype's restrained marks, as a monochrome SVG icon. */
-export function Glyph(props: { mark: string; class?: string; style?: ViewStyle }) {
-  if (!marks[props.mark]) {
-    return <Text class={`text-(--size-caption) text-subtle ${props.class ?? ""}`}>{props.mark}</Text>;
-  }
+export function Glyph(props: { mark: IconName; class?: string; style?: ViewStyle; testID?: string }) {
   return (
     <Image
+      testID={props.testID}
       src={marks[props.mark]}
       accessible={false}
       accessibilityElementsHidden
@@ -193,7 +250,7 @@ export function Glyph(props: { mark: string; class?: string; style?: ViewStyle }
         ...transitionStyle("transform", "fast"),
         ...(props.style ?? {}),
       }}
-      class={`w-[16px] h-[16px] shrink-0 text-subtle tint-current ${props.class ?? ""}`}
+      class={`w-4 h-4 shrink-0 text-subtle tint-current ${props.class ?? ""}`}
     />
   );
 }
@@ -207,40 +264,20 @@ export function Hairline(props: { class?: string }) {
   );
 }
 
-export function Dot(props: { tone?: "idle" | "run" | "error" | "ok"; class?: string }) {
-  const tone = props.tone ?? "idle";
-  const color =
-    tone === "run"
-      ? "bg-warn"
-      : tone === "error"
-        ? "bg-danger"
-        : tone === "ok"
-          ? "bg-verified"
-          : "bg-subtle";
-  return <View class={`w-[6px] h-[6px] rounded-full ${color} ${props.class ?? ""}`} />;
-}
-
-export function Meta(props: { children?: JSX.Element; class?: string }) {
-  return (
-    <Text class={`text-(--size-caption) text-subtle font-mono ${props.class ?? ""}`}>
-      {props.children}
-    </Text>
-  );
-}
-
-export function Badge(props: { text: string; tone?: "plain" | "warn" | "danger" | "ok" }) {
-  const tone = props.tone ?? "plain";
-  const cls =
-    tone === "warn"
+export function Badge(props: { text: string; tone?: "plain" | "warn" | "danger" | "ok"; class?: string }) {
+  const cls = () =>
+    props.tone === "warn"
       ? "bg-warn-bg text-warn"
-      : tone === "danger"
+      : props.tone === "danger"
         ? "bg-danger-bg text-danger"
-        : tone === "ok"
+        : props.tone === "ok"
           ? "bg-verified-bg text-verified"
           : "bg-surface text-muted-foreground";
   return (
-    <View class={`px-[6px] py-[1px] rounded-full ${cls}`}>
-      <Text class="text-(--size-caption) font-mono">{props.text}</Text>
+    <View class={`h-5 shrink-0 flex-row items-center justify-center rounded-full px-2 ${cls()} ${props.class ?? ""}`}>
+      <Text class="text-(--size-caption) font-medium leading-none tabular-nums" style={{ numberOfLines: 1 }}>
+        {props.text}
+      </Text>
     </View>
   );
 }

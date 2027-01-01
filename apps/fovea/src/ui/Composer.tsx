@@ -1,11 +1,12 @@
 import { effect, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import { DiffView } from "nsh/base";
-import { Badge, Dot, Glyph, Hairline, IconButton, Press } from "./atoms";
-import { branchTransition, controlStyles, transitionStyle } from "./motion";
+import { Badge, Chip, Glyph, Hairline, IconButton, Press } from "./atoms";
+import { branchTransition, transitionStyle } from "./motion";
+import { MenuRow } from "./controls";
 import type { AgentInfo, PermissionPrompt } from "../model";
 import type { FoveaStore } from "../store";
 import { t } from "nsh/i18n";
-import { DropdownMenu, DropdownMenuCheckboxItem, Input, Popover, Textarea } from "nsh-ui";
+import { Checkbox, DropdownMenu, DropdownMenuCheckboxItem, Input, Popover, Textarea } from "nsh-ui";
 import type { TextareaRef } from "nsh-ui";
 export interface ComposerProps {
   store: FoveaStore;
@@ -18,14 +19,14 @@ export interface ComposerProps {
 }
 interface PermissionBadgeInfo {
   text: string;
-  tone: "neutral" | "danger" | "warn" | "muted";
+  tone: "quiet" | "danger" | "warn";
   label: string;
 }
 function permissionInfo(store: FoveaStore): PermissionBadgeInfo {
   if (store.connection() !== "online") {
     return {
       text: t("composer.offline"),
-      tone: "muted",
+      tone: "quiet",
       label: t("composer.offlineHint"),
     };
   }
@@ -41,7 +42,7 @@ function permissionInfo(store: FoveaStore): PermissionBadgeInfo {
   if (mode === "ask") {
     return {
       text: t("composer.ask"),
-      tone: "neutral",
+      tone: "quiet",
       label: t("composer.askHint"),
     };
   }
@@ -58,12 +59,6 @@ function permissionInfo(store: FoveaStore): PermissionBadgeInfo {
     label: t("composer.undeclaredHint"),
   };
 }
-function permissionBadgeClass(tone: PermissionBadgeInfo["tone"]): string {
-  if (tone === "danger") return "bg-danger-bg text-danger border border-danger";
-  if (tone === "warn") return "bg-warn-bg text-warn border border-rule-soft";
-  if (tone === "neutral") return "text-muted-foreground hover:bg-hover/60";
-  return "text-subtle";
-}
 function placeholder(store: FoveaStore): string {
   const agent = store.agent();
   if (store.connection() === "online" && agent) return t("composer.prompt", { name: agent.name });
@@ -72,9 +67,6 @@ function placeholder(store: FoveaStore): string {
 function agentLabel(store: FoveaStore): string {
   const agent = store.agent();
   return agent ? agent.name : t("composer.noAgent");
-}
-function agentSecondary(agent: AgentInfo): string {
-  return agent.model ?? "ACP";
 }
 function agentPermissionLabel(agent: AgentInfo): string {
   if (agent.permissionMode === "full_access") return t("composer.fullAccess");
@@ -119,12 +111,12 @@ function permissionOptionClass(kind: string): string {
 }
 function permissionOptionTextClass(kind: string): string {
   return isAllowKind(kind)
-    ? "text-background font-medium"
+    ? "text-primary-foreground font-medium"
     : "text-ink font-medium";
 }
 function permissionOptionKindClass(kind: string): string {
   return isAllowKind(kind)
-    ? "text-background opacity-70"
+    ? "text-primary-foreground opacity-70"
     : "text-subtle";
 }
 
@@ -205,13 +197,13 @@ export function Composer(props: ComposerProps) {
     inputRef?.focus();
   };
   return (
-    <View class="w-full flex-col gap-[8px]">
+    <View class="w-full flex-col gap-2">
       <If when={store.notice()}>
         <Press
           testID="composer-notice"
           onPress={() => store.dismissNotice()}
           label={t("composer.dismissHint")}
-          class="justify-start gap-[8px] px-[10px] py-[7px] bg-surface"
+          class="w-full justify-start gap-2 rounded-(--radius-control) bg-surface px-2.5 py-2"
         >
           <Text
             class="flex-1 text-(--size-caption) text-muted-foreground"
@@ -224,7 +216,7 @@ export function Composer(props: ComposerProps) {
       </If>
 
       <If when={permissions().length > 0}>
-        <View testID="permission-requests" class="flex-col gap-[6px]">
+        <View testID="permission-requests" class="flex-col gap-1.5">
           <Each of={permissions()} key={(entry) => `${entry.run.id}:${entry.prompt.requestId}`}>
             {(entry) => (
               <PermissionCard
@@ -240,12 +232,12 @@ export function Composer(props: ComposerProps) {
       </If>
 
       <If when={queued().length > 0}>
-        <View testID="queued-prompts" class="flex-col gap-[4px]">
+        <View testID="queued-prompts" class="flex-col gap-1">
           <Each of={queued()} key={(item) => item.id}>
             {(item) => (
               <View
                 testID={`queued-${item().id}`}
-                class="flex-row items-center gap-[8px] rounded-(--radius-inner) bg-surface px-[10px] py-[7px]"
+                class="flex-row items-center gap-2 rounded-(--radius-inner) bg-surface px-2.5 py-2"
               >
                 <Glyph mark="◷" />
                 <Text
@@ -258,20 +250,20 @@ export function Composer(props: ComposerProps) {
                   <Press
                     testID={`queued-send-${item().id}`}
                     label={t("composer.sendQueued")}
+                    variant="ghost"
+                    size="xs"
                     onPress={() => void store.sendQueued(item().id)}
-                    class="h-[24px] px-[7px]"
                   >
                     <Text class="text-(--size-caption) text-ink">{t("common.send")}</Text>
                   </Press>
                 </If>
-                <Press
+                <IconButton
+                  small
                   testID={`queued-remove-${item().id}`}
+                  mark="×"
                   label={t("composer.removeQueued")}
                   onPress={() => store.removeQueued(item().id)}
-                  class="w-[24px] h-[24px]"
-                >
-                  <Glyph mark="×" />
-                </Press>
+                />
               </View>
             )}
           </Each>
@@ -279,7 +271,7 @@ export function Composer(props: ComposerProps) {
       </If>
 
       <View
-        class="rounded-(--radius-composer) border border-rule-soft bg-card px-[12px] pt-[12px] pb-[10px] gap-[10px] focus-within:border-ring shadow-sm"
+        class="rounded-(--radius-composer) border border-rule bg-card px-3 pt-3 pb-2.5 gap-2.5 focus-within:border-ring shadow-sm"
         style={transitionStyle("border-color, background-color", "normal")}
       >
         <Textarea
@@ -297,19 +289,18 @@ export function Composer(props: ComposerProps) {
           onSubmit={(event) => submitText(event.value)}
           submitBehavior="submit"
           placeholder={placeholder(store)}
-          class="w-full min-h-[40px] max-h-[180px] px-[6px] bg-card text-(--size-body) leading-[1.65] text-ink placeholder:text-subtle caret-ink"
+          class="w-full min-h-11 max-h-44 px-1.5 bg-card text-(--size-reading) leading-[1.6] text-ink placeholder:text-subtle caret-ink"
         />
         <If when={slashPrefix() !== null && slashMatches().length > 0}>
-          <Scroll class="max-h-[220px]" contentClass="flex-col gap-[1px] rounded-(--radius-inner) border border-rule-soft bg-surface p-[4px]">
-            <View testID="slash-commands" class="flex-col gap-[1px]">
+          <Scroll class="max-h-56" contentClass="flex-col gap-0.5 rounded-(--radius-inner) border border-rule-soft bg-surface p-1">
+            <View testID="slash-commands" class="flex-col gap-px">
               <Each of={slashMatches()} key={(command) => command.name}>
                 {(command) => (
-                  <Press
+                  <MenuRow
                     testID={`slash-command-${command().name}`}
                     label={t("composer.useCommand", { name: command().name })}
                     onPress={() => useCommand(command().name)}
-                    class="min-h-[32px] flex-row items-center gap-[8px] px-[8px] rounded-(--radius-control) hover:bg-hover/60"
-                    style={transitionStyle("background-color", "fast")}
+                    class="min-h-8 py-1"
                   >
                     <Text class="shrink-0 text-(--size-label) font-mono text-ink">
                       /{command().name}
@@ -325,13 +316,13 @@ export function Composer(props: ComposerProps) {
                         {command().inputHint}
                       </Text>
                     </If>
-                  </Press>
+                  </MenuRow>
                 )}
               </Each>
             </View>
           </Scroll>
         </If>
-        <View class="flex-row items-center flex-wrap gap-[4px] min-h-[32px]">
+        <View class="flex-row items-center flex-wrap gap-1 min-h-8">
           <If when={online()}>
             <Popover
               open={agentOpen()}
@@ -341,14 +332,14 @@ export function Composer(props: ComposerProps) {
               }}
               placement="top"
               align="start"
-              class="w-[344px] max-w-full p-[8px]"
+              class="w-[344px] max-w-full p-3"
               trigger={
-                <Press
+                <Chip
                   label={t("composer.chooseAgent")}
                   testID="agent-chip"
+                  tone="surface"
                   expanded={agentOpen()}
-                  class={`${controlStyles.compactTrigger} max-w-[160px] bg-surface`}
-                  style={transitionStyle("background-color, opacity", "fast")}
+                  class="max-w-[160px]"
                 >
                   <Text
                     class="shrink min-w-0 text-(--size-label) font-medium text-ink"
@@ -356,28 +347,24 @@ export function Composer(props: ComposerProps) {
                   >
                     {agentLabel(store)}
                   </Text>
-                  <Glyph mark="▾" class="ml-[4px]" />
-                </Press>
+                  <Glyph mark="▾" class="text-muted-foreground" />
+                </Chip>
               }
             >
-              <View class="flex-col gap-[8px]">
-                <View class="flex-row items-center gap-[10px] px-[2px]">
-                  <View class="w-[30px] h-[30px] shrink-0 items-center justify-center rounded-(--radius-control) border border-rule-soft bg-surface">
-                    <Glyph mark="agent" class="text-ink" />
-                  </View>
-                  <View class="flex-1 min-w-0 flex-col gap-[1px]">
+              <View class="flex-col gap-2">
+                <View class="flex-row items-center gap-2.5 px-0.5">
+                  <View class="flex-1 min-w-0 flex-col gap-px">
                     <Text class="text-(--size-label) font-semibold text-ink">{t("composer.scope")}</Text>
                     <Text class="text-(--size-caption) text-subtle">
                       {t("composer.agentCount", { count: store.agents().length })}
                     </Text>
                   </View>
-                  <Press
-                    onPress={closeAgentScope}
+                  <IconButton
+                    small
+                    mark="×"
                     label={t("composer.closeAgentScope")}
-                    class="w-[26px] h-[26px] rounded-(--radius-control) hover:bg-hover/60"
-                  >
-                    <Glyph mark="×" />
-                  </Press>
+                    onPress={closeAgentScope}
+                  />
                 </View>
                 <Input
                   autoFocus
@@ -391,46 +378,34 @@ export function Composer(props: ComposerProps) {
                   size="sm"
                   class="w-full"
                 />
-                <Scroll class="max-h-[300px]" contentClass="flex-col gap-[4px]">
+                <Scroll class="max-h-80" contentClass="flex-col gap-1">
                   <Each of={filteredAgents()} key={(agent) => agent.id}>
                     {(agent) => (
-                      <Press
-                        row
+                      <MenuRow
                         testID={`agent-option-${agent().id}`}
                         label={agent().name}
+                        selected={store.selectedAgentId() === agent().id}
                         onPress={() => {
                           store.selectAgent(agent().id);
                           closeAgentScope();
                         }}
-                        class={`w-full min-h-[58px] px-[9px] py-[8px] justify-start gap-[10px] rounded-(--radius-inner) border ${
-                          store.selectedAgentId() === agent().id
-                            ? "border-rule-soft bg-surface shadow-sm"
-                            : "border-transparent hover:bg-hover/40"
-                        }`}
-                        style={transitionStyle("background-color, border-color, opacity", "fast")}
+                        class="min-h-12 gap-2 py-2"
                       >
-                        <View
-                          class={`w-[32px] h-[32px] shrink-0 items-center justify-center rounded-(--radius-control) border ${
-                            store.selectedAgentId() === agent().id
-                              ? "border-rule-soft bg-card"
-                              : "border-rule-soft bg-surface"
-                          }`}
-                        >
-                          <Glyph mark="✧" class={store.selectedAgentId() === agent().id ? "text-ink" : "text-subtle"} />
-                        </View>
-                        <View class="flex-1 min-w-0 flex-col gap-[2px]">
+                        <View class="flex-1 min-w-0 flex-col gap-0.5">
                           <Text
                             class="text-(--size-label) font-semibold text-ink"
                             style={{ numberOfLines: 1 }}
                           >
                             {agent().name}
                           </Text>
-                          <Text
-                            class="text-(--size-caption) text-muted-foreground"
-                            style={{ numberOfLines: 1 }}
-                          >
-                            {agentSecondary(agent())}
-                          </Text>
+                          <If when={agent().model}>
+                            <Text
+                              class="text-(--size-caption) text-muted-foreground"
+                              style={{ numberOfLines: 1 }}
+                            >
+                              {agent().model}
+                            </Text>
+                          </If>
                           <If
                             when={
                               store.commandsForAgent(agent().id).length > 0 ||
@@ -449,22 +424,17 @@ export function Composer(props: ComposerProps) {
                             </Text>
                           </If>
                         </View>
-                        <View class="flex-row items-center gap-[6px] shrink-0">
+                        <View class="flex-row items-center gap-1.5 shrink-0">
                           <Badge
                             text={agentPermissionLabel(agent())}
                             tone={agent().permissionMode === "full_access" ? "danger" : "plain"}
                           />
-                          <If when={store.selectedAgentId() === agent().id}>
-                            <View class="w-[18px] h-[18px] items-center justify-center rounded-full bg-ink">
-                              <Glyph mark="✓" class="text-background" style={{ width: 11, height: 11 }} />
-                            </View>
-                          </If>
                         </View>
-                      </Press>
+                      </MenuRow>
                     )}
                   </Each>
                   <If when={filteredAgents().length === 0}>
-                    <View class="px-[8px] py-[12px] items-center">
+                    <View class="px-2 py-3 items-center">
                       <Text class="text-(--size-label) text-muted-foreground">
                         {agentQuery().trim() ? t("composer.noMatchingAgents") : t("composer.noAgent")}
                       </Text>
@@ -472,18 +442,21 @@ export function Composer(props: ComposerProps) {
                   </If>
                 </Scroll>
                 <If when={store.conversationId() !== null && props.onResetSession}>
-                  <View class="border-t border-rule-soft pt-[6px]">
+                  <View class="border-t border-rule-soft pt-1.5">
                     <Press
+                      row
                       testID="agent-reset-session"
                       label={t("composer.resetSession")}
+                      variant="ghost"
+                      size="sm"
                       onPress={() => {
                         closeAgentScope();
                         props.onResetSession?.();
                       }}
-                      class="h-[32px] px-[8px] gap-[7px] justify-start rounded-(--radius-control) hover:bg-hover/50"
+                      class="w-full justify-start gap-2"
                     >
-                      <Glyph mark="↻" />
-                      <Text class="text-(--size-caption) text-muted-foreground">
+                      <Glyph mark="reset" />
+                      <Text class="text-(--size-label) text-muted-foreground">
                         {t("composer.resetSession")}
                       </Text>
                     </Press>
@@ -499,7 +472,7 @@ export function Composer(props: ComposerProps) {
             </If>
             <ComposerConfigChips store={store} />
           </If>
-          <View class="ml-auto flex-row items-center gap-[4px] shrink-0">
+          <View class="ml-auto flex-row items-center gap-1 shrink-0">
             <IconButton testID="composer-stash" mark="bookmark" label={t("composer.parkHint")} onPress={park} />
             <If when={activeRun()}>
               <If when={canSend()}>
@@ -507,7 +480,9 @@ export function Composer(props: ComposerProps) {
                   onPress={sendFromButton}
                   label={t("composer.queueHint")}
                   testID="queue-run"
-                  class="h-[30px] px-[10px] rounded-full border border-rule-soft gap-[5px]"
+                  variant="outline"
+                  size="sm"
+                  class="gap-1.5"
                 >
                   <Glyph mark="◷" />
                   <Text class="text-(--size-label) text-ink">{t("composer.queue")}</Text>
@@ -517,10 +492,11 @@ export function Composer(props: ComposerProps) {
                 onPress={() => store.cancelRun(activeRun()?.id)}
                 label={t("composer.cancelRun")}
                 testID="cancel-run"
-                class="h-[30px] px-[10px] rounded-full border border-rule-soft"
+                variant="outline"
+                size="sm"
+                class="gap-1.5"
               >
-                <Dot tone="run" />
-                <Text class="ml-[5px] text-(--size-label) text-ink">
+                <Text class="text-(--size-label) text-ink">
                   {activeRun()?.status === "cancelling" ? t("composer.cancelling") : t("common.stop")}
                 </Text>
               </Press>
@@ -530,13 +506,13 @@ export function Composer(props: ComposerProps) {
                 onPress={sendFromButton}
                 disabled={!canSend()}
                 label={online() ? t("common.send") : t("composer.saveOffline")}
-                primary={canSend()}
+                variant={canSend() ? "primary" : "secondary"}
                 testID="send"
-                class="w-[32px] h-[32px] px-0 rounded-full"
+                class="w-8 h-8 p-0 rounded-full shrink-0"
               >
                 <Glyph
                   mark="↑"
-                  class={canSend() ? "text-background" : "text-subtle"}
+                  class={canSend() ? "text-primary-foreground" : "text-subtle"}
                   style={{ width: 18, height: 18 }}
                 />
               </Press>
@@ -544,7 +520,7 @@ export function Composer(props: ComposerProps) {
           </View>
         </View>
       </View>
-      <View class="flex-row items-center gap-[6px] px-[2px] flex-wrap">
+      <View class="flex-row items-center gap-2 px-1 flex-wrap">
         <PermissionBadge store={store} />
         <If
           when={
@@ -553,7 +529,7 @@ export function Composer(props: ComposerProps) {
             store.currentMessages().length === 0
           }
         >
-          <View testID="composer-info" class="flex-1 min-w-[180px] flex-row items-center gap-[6px]">
+          <View testID="composer-info" class="flex-1 min-w-[180px] flex-row items-center gap-2">
             <If when={online()}><ProjectChip store={store} /></If>
             <Text
               testID="composer-branch"
@@ -605,55 +581,47 @@ function PermissionBadge(props: { store: FoveaStore }) {
       onOpenChange={(event) => open.set(event.open)}
       placement="top"
       align="start"
-      class="w-[248px] p-[8px]"
+      class="w-[248px] p-2"
       trigger={
-        <Press
+        <Chip
           testID="permission-badge"
           label={info().label}
+          tone={info().tone}
           expanded={open()}
-          class={`h-[26px] shrink-0 flex-row items-center rounded-(--radius-control) px-[6px] ${permissionBadgeClass(info().tone)}`}
         >
           <Glyph mark="shield" class={info().tone === "danger" ? "text-danger" : "text-subtle"} />
           <Text
             testID="permission-label"
-            class="ml-[4px] text-(--size-caption) font-medium"
+            class={`text-(--size-label) font-medium ${
+              info().tone === "danger" ? "text-danger" : info().tone === "warn" ? "text-warn" : "text-muted-foreground"
+            }`}
             style={{ numberOfLines: 1 }}
           >
             {info().text}
           </Text>
-        </Press>
+        </Chip>
       }
     >
-      <View class="flex-col gap-[3px]">
-        <Text class="px-[6px] pt-[2px] pb-[5px] text-(--size-caption) text-subtle">
+      <View class="flex-col gap-0.5">
+        <Text class="px-2 pt-1 pb-1 text-(--size-caption) font-medium text-subtle">
           {t("composer.permissionTitle")}
         </Text>
-        <Press
+        <MenuRow
           testID="permission-mode-ask"
           label={t("a11y.askPermission")}
+          selected={current() === "ask"}
           onPress={() => choose("ask")}
-          class={`min-h-[34px] px-[8px] justify-between gap-[8px] rounded-(--radius-control) border ${
-            current() === "ask" ? "border-ring bg-surface" : "border-transparent"
-          }`}
         >
           <Text class="text-(--size-label) text-ink">{t("composer.ask")}</Text>
-          <If when={current() === "ask"}>
-            <Dot tone="ok" />
-          </If>
-        </Press>
-        <Press
+        </MenuRow>
+        <MenuRow
           testID="permission-mode-full_access"
           label={t("a11y.fullAccessPermission")}
+          selected={current() === "full_access"}
           onPress={() => choose("full_access")}
-          class={`min-h-[34px] px-[8px] justify-between gap-[8px] rounded-(--radius-control) border ${
-            current() === "full_access" ? "border-danger bg-danger-bg" : "border-transparent"
-          }`}
         >
           <Text class="text-(--size-label) text-danger">{t("composer.fullAccess")}</Text>
-          <If when={current() === "full_access"}>
-            <Dot tone="error" />
-          </If>
-        </Press>
+        </MenuRow>
       </View>
     </Popover>
   );
@@ -667,12 +635,6 @@ function ModelChip(props: { store: FoveaStore }) {
   const noSelector = () => {
     const config = discovered();
     return !!config && config.models.length === 0;
-  };
-  const activeUnknown = () => {
-    const config = discovered();
-    if (!config || config.models.length === 0) return false;
-    const active = store.effectiveModel();
-    return !!active && !config.models.some((choice) => choice.value === active);
   };
   const activeLabel = () => {
     if (noSelector()) return t("composer.defaultModel");
@@ -691,54 +653,48 @@ function ModelChip(props: { store: FoveaStore }) {
       onOpenChange={(event) => open.set(event.open)}
       placement="top"
       align="start"
-      class="w-[280px] p-[8px]"
+      class="w-[280px] p-2"
       trigger={
-        <Press
+        <Chip
           testID="model-chip"
           label={t("a11y.chooseModel")}
           expanded={open()}
-          class="h-[30px] max-w-[190px] px-[4px] gap-[2px]"
+          class="max-w-[190px]"
         >
-          <Text class="shrink min-w-0 text-(--size-caption) text-muted-foreground" style={{ numberOfLines: 1 }}>
+          <Text class="shrink min-w-0 text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
             {activeLabel()}
           </Text>
-          <Glyph mark="▾" />
-        </Press>
+          <Glyph mark="▾" class="text-subtle" />
+        </Chip>
       }
     >
-      <View class="flex-col gap-[2px]">
-        <Text class="px-[6px] pt-[2px] pb-[5px] text-(--size-caption) text-subtle">{t("composer.model")}</Text>
-        <Press
+      <View class="flex-col gap-0.5">
+        <Text class="px-2 pt-1 pb-1 text-(--size-caption) font-medium text-subtle">{t("composer.model")}</Text>
+        <MenuRow
           testID="model-option-default"
           label={t("a11y.followDefaultModel")}
+          selected={store.conversation() ? !store.conversation()?.model : store.draftModel() === null}
           onPress={() => {
             void store.setModel(null);
             open.set(false);
           }}
-          class={`min-h-[32px] px-[8px] justify-start rounded-(--radius-control) border ${
-            store.conversation()?.model === undefined && store.draftModel() === null
-              ? "border-ring bg-surface"
-              : "border-transparent"
-          }`}
         >
           <Text class="text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
             {defaultDetail()}
           </Text>
-        </Press>
+        </MenuRow>
         <Each of={models()} key={(choice) => choice.value}>
           {(choice) => (
-            <Press
+            <MenuRow
               testID={`model-option-${testIdPart(choice().value)}`}
               label={`${t("a11y.chooseModel")} · ${choice().value}`}
+              selected={(store.conversation() ? store.conversation()?.model : store.draftModel()) === choice().value}
               onPress={() => {
                 void store.setModel(choice().value);
                 open.set(false);
               }}
-              class={`min-h-[32px] px-[8px] justify-start gap-[8px] rounded-(--radius-control) border ${
-                store.effectiveModel() === choice().value ? "border-ring bg-surface" : "border-transparent"
-              }`}
             >
-              <View class="flex-1 min-w-0 flex-col gap-[1px]">
+              <View class="flex-1 min-w-0 flex-col gap-px">
                 <Text class="text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
                   {choice().name}
                 </Text>
@@ -748,10 +704,7 @@ function ModelChip(props: { store: FoveaStore }) {
                   </Text>
                 </If>
               </View>
-              <If when={store.effectiveModel() === choice().value}>
-                <Dot tone="ok" />
-              </If>
-            </Press>
+            </MenuRow>
           )}
         </Each>
       </View>
@@ -766,37 +719,41 @@ function ModeChip(props: { store: FoveaStore }) {
     const current = store.agentModeValue();
     return modes().find((mode) => mode.id === current)?.name ?? current ?? "";
   };
-  const followLabel = () => {
+  const followName = () => {
     const config = store.agentModelConfig();
-    const name =
-      config?.modes.find((mode) => mode.id === config.mode)?.name ?? config?.mode ?? t("composer.modeUnset");
-    return t("composer.followAgent", { name });
+    if (!config) return null;
+    return config.modes.find((mode) => mode.id === config.mode)?.name ?? config.mode;
+  };
+  const followLabel = () => {
+    const name = followName();
+    return name ? t("composer.followAgent", { name }) : null;
   };
   return (
     <DropdownMenu
       placement="top"
       align="start"
       trigger={
-        <Press
+        <Chip
           testID="mode-chip"
           label={t("a11y.chooseMode")}
-          class={`${controlStyles.compactTrigger} max-w-[180px] flex-row items-center gap-[4px]`}
-          style={transitionStyle("background-color", "fast")}
+          class="max-w-[180px]"
         >
-          <Text class="min-w-0 text-(--size-caption) text-muted-foreground" style={{ numberOfLines: 1 }}>
+          <Text class="min-w-0 text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
             {t("composer.mode")} · {label()}
           </Text>
-          <Glyph mark="▾" />
-        </Press>
+          <Glyph mark="▾" class="text-subtle" />
+        </Chip>
       }
     >
-      <DropdownMenuCheckboxItem
-        testID="mode-option-__follow__"
-        checked={store.agentModeOverride() === null}
-        onChange={() => store.setAgentMode(null)}
-      >
-        {followLabel()}
-      </DropdownMenuCheckboxItem>
+      <If when={followLabel()}>
+        <DropdownMenuCheckboxItem
+          testID="mode-option-__follow__"
+          checked={store.agentModeOverride() === null}
+          onChange={() => store.setAgentMode(null)}
+        >
+          {followLabel() ?? ""}
+        </DropdownMenuCheckboxItem>
+      </If>
       <Each of={modes()} key={(mode) => mode.id}>
         {(mode) => (
           <DropdownMenuCheckboxItem
@@ -827,20 +784,19 @@ function ComposerConfigChips(props: { store: FoveaStore }) {
           placement="top"
           align="start"
           trigger={
-            <Press
+            <Chip
               testID={`config-chip-${option().id}`}
               label={option().name}
-              class="h-[30px] max-w-[190px] flex-row items-center gap-[4px] px-[6px] rounded-(--radius-control)"
-              style={transitionStyle("background-color", "fast")}
+              class="max-w-[190px]"
             >
               <Text
-                class="min-w-0 text-(--size-caption) text-muted-foreground"
+                class="min-w-0 text-(--size-label) text-muted-foreground"
                 style={{ numberOfLines: 1 }}
               >
                 {option().name} · {label(option())}
               </Text>
-              <Glyph mark="▾" />
-            </Press>
+              <Glyph mark="▾" class="text-subtle" />
+            </Chip>
           }
         >
           <DropdownMenuCheckboxItem
@@ -892,39 +848,38 @@ function ProjectChip(props: { store: FoveaStore }) {
       onOpenChange={(event) => open.set(event.open)}
       placement="top"
       align="start"
-      class="w-[288px] p-[8px]"
+      class="w-[288px] p-2"
       trigger={
-        <Press
+        <Chip
           testID="project-chip"
           label={t("composer.project")}
           expanded={open()}
-          class="h-[26px] max-w-[42%] shrink px-[5px] rounded-(--radius-control) gap-[4px]"
+          class="max-w-[42%]"
         >
-          <Text class="shrink min-w-0 text-(--size-caption) text-muted-foreground" style={{ numberOfLines: 1 }}>
+          <Text class="shrink min-w-0 text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
             {project()?.name ?? t("composer.noProject")}
           </Text>
           <If when={isolate()}>
-            <Text testID="project-worktree-badge" class="text-(--size-caption) font-mono text-warn">⑃</Text>
+            <Glyph mark="⑃" testID="project-worktree-badge" class="text-warn" />
           </If>
-          <Glyph mark="▾" />
-        </Press>
+          <Glyph mark="▾" class="text-subtle" />
+        </Chip>
       }
     >
-      <View class="flex-col gap-[2px]">
-        <Text class="px-[6px] pt-[2px] pb-[5px] text-(--size-caption) text-subtle">
+      <View class="flex-col gap-0.5">
+        <Text class="px-1.5 pt-0.5 pb-1 text-(--size-caption) text-subtle">
           {t("composer.project")}
         </Text>
         <Each of={store.projects()} key={(item) => item.id}>
           {(item) => (
-            <Press
+            <MenuRow
               testID={`project-option-${item().id}`}
               label={`${t("composer.project")} · ${item().name}`}
+              selected={project()?.id === item().id}
               onPress={() => choose(item().id)}
-              class={`min-h-[40px] px-[8px] py-[5px] justify-start gap-[8px] rounded-(--radius-control) border ${
-                project()?.id === item().id ? "border-ring bg-surface" : "border-transparent"
-              }`}
+              class="min-h-10 py-1"
             >
-              <View class="flex-col flex-1 min-w-0 gap-[1px]">
+              <View class="flex-col flex-1 min-w-0 gap-px">
                 <Text class="text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
                   {item().name}
                 </Text>
@@ -932,40 +887,22 @@ function ProjectChip(props: { store: FoveaStore }) {
                   {item().path}
                 </Text>
               </View>
-              <If when={project()?.id === item().id}>
-                <Dot tone="ok" />
-              </If>
-            </Press>
+            </MenuRow>
           )}
         </Each>
-        <Press
+        <MenuRow
           testID="project-option-none"
           label={t("a11y.noProject")}
+          selected={!project()}
           onPress={() => choose(null)}
-          class={`min-h-[30px] px-[8px] justify-start rounded-(--radius-control) border ${
-            !project() ? "border-ring bg-surface" : "border-transparent"
-          }`}
         >
           <Text class="text-(--size-label) text-muted-foreground">{t("composer.noProject")}</Text>
-        </Press>
+        </MenuRow>
         <If when={project()}>
           <Hairline />
-          <Press
-            testID="worktree-toggle"
-            label={t("worktree.title")}
-            onPress={toggleWorktree}
-            class="min-h-[48px] px-[8px] py-[6px] justify-start gap-[8px] rounded-(--radius-control) border border-transparent"
-          >
-            <View
-              class={`w-[16px] h-[16px] shrink-0 rounded-[4px] border items-center justify-center ${
-                isolate() ? "border-ink bg-ink" : "border-rule bg-background"
-              }`}
-            >
-              <If when={isolate()}>
-                <Text class="text-(--size-caption) text-background">✓</Text>
-              </If>
-            </View>
-            <View class="flex-col flex-1 min-w-0 gap-[1px]">
+          <Checkbox testID="worktree-toggle" accessibilityLabel={t("worktree.title")}
+            checked={isolate()} onChange={toggleWorktree} class="min-h-10 px-2 gap-2">
+            <View class="flex-col flex-1 min-w-0 gap-px">
               <Text class="text-(--size-label) text-ink">Worktree</Text>
               <If when={store.conversation()?.worktreeBranch}>
                 <Text class="text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
@@ -973,14 +910,14 @@ function ProjectChip(props: { store: FoveaStore }) {
                 </Text>
               </If>
             </View>
-          </Press>
+          </Checkbox>
         </If>
       </View>
     </Popover>
   );
 }
 
-function PermissionCard(props: {
+export function PermissionCard(props: {
   store: FoveaStore;
   prompt: () => PermissionPrompt;
   runId: () => string;
@@ -1005,10 +942,9 @@ function PermissionCard(props: {
   return (
     <View
       testID={`permission-${testIdPart(props.prompt().requestId)}`}
-      class="rounded-(--radius-panel) border border-rule bg-card px-[12px] py-[10px] gap-[7px]"
+      class="rounded-(--radius-panel) border border-rule bg-card px-3 py-2.5 gap-2"
     >
-      <View class="flex-row items-center gap-[7px]">
-        <Dot tone={props.cancelling() ? "idle" : "run"} />
+      <View class="flex-row items-center gap-2">
         <Text class="text-(--size-caption) font-mono text-subtle">{t("composer.permissionRequest")}</Text>
         <Text
           class="flex-1 shrink min-w-0 text-(--size-label) font-medium text-ink"
@@ -1031,10 +967,10 @@ function PermissionCard(props: {
       <If when={hasEvidence()}>
         <View
           testID={`permission-evidence-${testIdPart(props.prompt().requestId)}`}
-          class="flex-col gap-[6px] rounded-(--radius-control) border border-rule-soft bg-surface p-[7px]"
+          class="flex-col gap-1.5 rounded-(--radius-control) border border-rule-soft bg-surface p-2"
         >
           <If when={locations().length > 0}>
-            <View class="flex-col gap-[1px]">
+            <View class="flex-col gap-px">
               <Each of={locations()} key={(location) => `${location.path}:${location.line ?? 0}`}>
                 {(location) => (
                   <Text
@@ -1049,7 +985,7 @@ function PermissionCard(props: {
             </View>
           </If>
           <If when={details().trim().length > 0}>
-            <Scroll class="max-h-[120px]" contentClass="pr-[4px]">
+            <Scroll class="max-h-[120px]" contentClass="pr-1">
               <View selectable>
                 <Text class="font-mono text-(--size-caption) leading-[1.55] text-ink">
                   {details()}
@@ -1061,23 +997,23 @@ function PermissionCard(props: {
             {(diff, index) => (
               <View
                 testID={`permission-diff-${testIdPart(props.prompt().requestId)}-${index()}`}
-                class="flex-col gap-[3px] rounded-(--radius-control) border border-rule-soft bg-card overflow-hidden"
+                class="flex-col gap-1 rounded-(--radius-control) border border-rule-soft bg-card overflow-hidden"
               >
                 <Text
-                  class="px-[7px] py-[4px] border-b border-rule-soft text-(--size-caption) font-mono text-subtle"
+                  class="px-2 py-1 border-b border-rule-soft text-(--size-caption) font-mono text-subtle"
                   style={{ numberOfLines: 1 }}
                 >
                   {diff().path}
                 </Text>
-                <Scroll class="max-h-[220px]" contentClass="p-[4px]">
-                  <DiffView patch={diff().patch} layout="unified" fontSize={11} lineHeight={17} />
+                <Scroll class="max-h-[220px]" contentClass="p-1">
+                  <DiffView patch={diff().patch} layout="unified" fontSize={12} lineHeight={18} />
                 </Scroll>
               </View>
             )}
           </Each>
         </View>
       </If>
-      <View class="flex-col gap-[5px]">
+      <View class="flex-col gap-1">
         <Each of={props.prompt().options} key={(option) => option.optionId}>
           {(option, index) => (
             <Press
@@ -1091,7 +1027,7 @@ function PermissionCard(props: {
                   props.runId(),
                 );
               }}
-              class={`h-[32px] px-[10px] justify-start gap-[8px] ${permissionOptionClass(option().kind)}`}
+              class={`min-h-8 px-2.5 justify-start gap-2 rounded-(--radius-control) ${permissionOptionClass(option().kind)}`}
             >
               <Text class={`text-(--size-label) ${permissionOptionTextClass(option().kind)}`}>
                 {option().name}
@@ -1106,7 +1042,7 @@ function PermissionCard(props: {
           )}
         </Each>
       </View>
-      <View class="flex-row items-center gap-[8px]">
+      <View class="flex-row items-center gap-2">
         <If when={props.prompt().error}>
           <Text
             class="flex-1 text-(--size-caption) text-danger"
@@ -1126,11 +1062,12 @@ function PermissionCard(props: {
         <Press
           testID={`permission-cancel-${testIdPart(props.prompt().requestId)}`}
           label={t("a11y.cancelPermission")}
+          variant="ghost"
+          size="xs"
           disabled={disabled()}
           onPress={() => {
             props.store.decidePermission(props.prompt().requestId, null, props.runId());
           }}
-          class="h-[26px] px-[7px]"
         >
           <Text class="text-(--size-caption) text-muted-foreground">{t("composer.cancelRequest")}</Text>
         </Press>

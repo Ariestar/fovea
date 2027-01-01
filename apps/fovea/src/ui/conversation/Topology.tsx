@@ -1,98 +1,201 @@
-import { Canvas, token } from "nsh";
+import { Canvas, Scroll, token, View } from "nsh";
 import type { CanvasRenderingContext2D, CanvasSize } from "nsh";
-import type { Row } from "./rows";
+import { planStatus, runStatusTone, toolStatus } from "./RunBlock";
+import type { Run } from "../../model";
+import { t } from "nsh/i18n";
+import { Glyph, Press, hint } from "../atoms";
+import type { ForkMarker, Row } from "./rows";
 
-const GUTTER_W = 34;
-const AXIS_X = 13;
-const LANE_X = 25;
-const NODE_Y = 20;
+const AXIS = 10;
+const STEP_OFFSET = 12;
+const STEP_INDENT = 10;
 
-/** The main axis, a message's node, and branch curves drawn per virtualized row. */
-export function Topology(props: { row: () => Row }) {
+function gutter(row: Row) {
+  const track = row.track;
+  const base = track ? Math.max(34, Math.ceil(26 + track.span)) : 34;
+  return base + (row.kind === "execution" && row.nested === true ? STEP_INDENT : 0);
+}
+
+export function ForkMarkers(props: { items: () => ForkMarker[]; onToggle: (id: string) => void }) {
   return (
-    <Canvas
-      class="w-[34px] shrink-0 self-stretch"
-      accessible={false}
-      accessibilityElementsHidden
-      draw={(cx, size) => drawTopology(cx, size, props.row())}
-    />
+    <Scroll horizontal class="shrink min-w-0 h-6" contentClass="flex-row items-center gap-1">
+      <Each of={props.items()} key={(item) => item.id}>
+        {(item) => {
+          const label = () => {
+            const state = item().state;
+            return state === "idle" ? item().title : `${item().title} · ${t(`status.${state}`)}`;
+          };
+          return (
+            <Press testID={`fork-toggle-${item().id}`} expanded={item().open} disclosure
+              label={label()} tooltip={hint(label())} onPress={() => props.onToggle(item().id)}
+              size="xs" class="w-6 h-6 p-0 shrink-0" selected={item().open}>
+              <Glyph mark="⑂" class={item().state === "pending" ? "text-warn" : item().state === "running" ? "text-verified" : "text-subtle"} />
+            </Press>
+          );
+        }}
+      </Each>
+    </Scroll>
   );
 }
 
-function drawTopology(cx: CanvasRenderingContext2D, size: CanvasSize, row: Row) {
+/** Each virtual cell owns its edge fragments, including variable-height replies. */
+export function Topology(props: { row: () => Row; live: () => Run | null }) {
+  return (
+    <View class="relative shrink-0 self-stretch" style={{ width: gutter(props.row()) }}>
+      <Canvas class="absolute inset-0" accessible={false} accessibilityElementsHidden
+        draw={(cx, size) => drawTopology(cx, size, props.row(), props.row().kind === "execution" ? props.live() : null)} />
+    </View>
+  );
+}
+
+function drawTopology(cx: CanvasRenderingContext2D, size: CanvasSize, row: Row, live: Run | null) {
   const height = size.height;
   if (height <= 0) return;
+  const track = row.track;
+  const center = row.kind === "execution"
+    ? (row.nested === true
+      ? (row.event === "plan" ? 18 : 16)
+      : (row.event === "plan" ? 24 : row.event === "tool" || row.event === "diff" ? 16 : 18))
+    : row.kind === "activity" || row.kind === "run" || row.kind === "history" || (row.kind === "message" && row.message.role === "assistant") ? 22
+    : row.kind === "fork" ? 20 : 18;
+  const y = Math.min(center, height / 2);
+  const ink = token("ink");
+  const muted = token("subtle");
+  const paper = token("background");
   cx.lineCap = "round";
   cx.lineJoin = "round";
-  const line = (color: string, width: number) => {
-    cx.strokeStyle = color;
-    cx.lineWidth = width;
+  const rail = (x: number, start: number, end: number, main = false, nested = false) => {
+    if (end <= start) return;
+    cx.beginPath();
+    cx.moveTo(x, start);
+    cx.lineTo(x, end);
+    cx.strokeStyle = main ? ink : muted;
+    cx.globalAlpha = nested ? 0.55 : main ? 0.8 : 0.72;
+    cx.lineWidth = nested ? 1.1 : main ? 1.6 : 1.25;
+    cx.stroke();
+    cx.globalAlpha = 1;
+  };
+  const curve = (x1: number, x2: number, start: number, end: number, nested = false) => {
+    const mid = (start + end) / 2;
+    const direction = Math.sign(x2 - x1);
+    const radius = Math.min(7, (end - start) / 2, Math.abs(x2 - x1) / 2);
+    const bend = radius * 0.55228475;
+    cx.beginPath();
+    cx.moveTo(x1, start);
+    cx.lineTo(x1, mid - radius);
+    cx.bezierCurveTo(x1, mid - radius + bend, x1 + direction * (radius - bend), mid, x1 + direction * radius, mid);
+    cx.lineTo(x2 - direction * radius, mid);
+    cx.bezierCurveTo(x2 - direction * (radius - bend), mid, x2, mid + radius - bend, x2, mid + radius);
+    cx.lineTo(x2, end);
+    // Clear only the crossing, never the parent rail or the node outline.
+    if (track) for (const lane of track.through) {
+      const cross = AXIS + lane * track.pitch;
+      if (cross <= Math.min(x1, x2) || cross >= Math.max(x1, x2)) continue;
+      cx.fillStyle = paper;
+      cx.fillRect(cross - 2, mid - 3, 4, 6);
+    }
+    cx.strokeStyle = muted;
+    cx.globalAlpha = nested ? 0.55 : 1;
+    cx.lineWidth = nested ? 1.1 : 1.4;
+    cx.stroke();
+    cx.globalAlpha = 1;
+  };
+  const node = (x: number, fill: string, stroke: string, radius = 4, weight = 1.7) => {
+    cx.beginPath();
+    cx.arc(x, y, radius, 0, Math.PI * 2);
+    cx.fillStyle = fill;
+    cx.fill();
+    cx.strokeStyle = stroke;
+    cx.lineWidth = weight;
+    cx.stroke();
   };
 
-  if (row.kind === "fork") {
-    if (!row.last) {
-      cx.beginPath();
-      cx.moveTo(AXIS_X, 0);
-      cx.lineTo(AXIS_X, height);
-      line(token("rule"), 1.25);
-      cx.stroke();
+  const fork = row.kind === "fork";
+  const splitY = Math.max(0, y - 18);
+  rail(AXIS, row.first ? (fork ? splitY : y) : 0, row.last ? (fork ? splitY : y) : height, true);
+  if (track) {
+    const x = (lane: number) => AXIS + lane * track.pitch;
+    for (const lane of track.through) rail(x(lane), 0, height);
+    if (track.nested) {
+      const xMain = x(track.lane);
+      const xSub = xMain + STEP_OFFSET;
+      if (track.nestStart) curve(xMain, xSub, 0, y, true);
+      const activeTail = row.kind === "execution" && row.nested === true &&
+        row.persisted === undefined && live !== null &&
+        track.nestEnd === true && !track.nestRejoin;
+      if (activeTail) {
+        if (!track.nestStart) rail(xSub, 0, y, false, true);
+        rail(xSub, y, Math.min(y + 3, height), false, true);
+        cx.save();
+        cx.setLineDash([2, 3]);
+        rail(xSub, Math.min(height, y + 4), height, false, true);
+        cx.restore();
+      } else {
+        rail(xSub, track.nestStart ? y : 0, height, false, true);
+      }
+      const current = row.kind === "execution" && row.nested === true ? row.persisted ?? live : null;
+      let color = muted;
+      if (row.kind === "execution" && row.nested === true) {
+        if (row.event === "tool") {
+          const tool = current?.tools.find((item) => item.callId === row.item);
+          const tone = tool ? toolStatus(tool.status).tone : "idle";
+          color = tone === "error" ? token("danger") : tone === "run" ? token("warn") : muted;
+        } else {
+          const tones = (current?.plan ?? []).map((item) => planStatus(item.status).tone);
+          const failed = tones.includes("error");
+          const running = tones.includes("run");
+          color = failed ? token("danger") : running ? token("warn") : muted;
+        }
+      }
+      node(xSub, paper, color, 2.7, 1.25);
+      return;
     }
-    const midY = height / 2;
-    cx.save();
-    cx.globalAlpha = 0.8;
-    cx.beginPath();
-    cx.moveTo(AXIS_X, 0);
-    cx.bezierCurveTo(AXIS_X, midY * 0.55, LANE_X - 8, midY, LANE_X, midY);
-    line(token("subtle"), 1.25);
-    cx.stroke();
-    cx.beginPath();
-    cx.moveTo(LANE_X, midY);
-    cx.lineTo(GUTTER_W, midY);
-    cx.stroke();
-    cx.restore();
-    cx.beginPath();
-    cx.arc(LANE_X, midY, 3.5, 0, Math.PI * 2);
-    cx.fillStyle = token("card");
-    cx.fill();
-    line(token("ink"), 1.5);
-    cx.stroke();
-    return;
-  }
-
-  const nodeY = Math.min(NODE_Y, height);
-  const hasNode = row.kind === "message" || row.kind === "run";
-  const top = hasNode && row.first ? nodeY : 0;
-  const bottom = hasNode && row.last ? nodeY : height;
-  if (bottom > top) {
-    cx.beginPath();
-    cx.moveTo(AXIS_X, top);
-    cx.lineTo(AXIS_X, bottom);
-    line(token("rule"), 1.25);
-    cx.stroke();
-  }
-  if (row.kind === "message") {
-    cx.beginPath();
-    cx.arc(AXIS_X, nodeY, 4.5, 0, Math.PI * 2);
-    if (row.message.role === "user") {
-      cx.fillStyle = token("card");
-      cx.fill();
-      line(token("ink"), 2);
-      cx.stroke();
-    } else {
-      cx.fillStyle = token("verified");
-      cx.fill();
+    if (track.rejoin) curve(AXIS + track.lane * track.pitch + STEP_OFFSET, x(track.lane), 0, y, true);
+    if (track.from !== null && !track.through.includes(track.from)) rail(x(track.from), 0, splitY);
+    if (row.kind === "execution") {
+      const branch = x(track.lane);
+      if (!track.continues) rail(branch, 0, y);
+      const failed = row.persisted ? runStatusTone(row.persisted.status) === "error" : false;
+      const tool = row.event === "tool" ? (row.persisted ?? live)?.tools.find((item) => item.callId === row.item) : null;
+      const tone = tool && toolStatus(tool.status).tone;
+      const color = row.event === "permission" ? token("warn")
+        : tone === "error" || (failed && row.event === "result") ? token("danger")
+        : tone === "run" || (live && row.event === "agent") ? token("verified") : muted;
+      const solid = row.event === "agent" || row.event === "permission" || row.event === "result";
+      node(branch, solid ? color : paper, color, solid ? 3.5 : 2.5);
+      return;
     }
+    if (fork) {
+      const branch = x(track.lane);
+      curve(x(track.from ?? 0), branch, splitY, y);
+      if (track.continues) rail(branch, y, height);
+      node(branch, paper, muted);
+      return;
+    }
+    if (row.kind === "merge" && track.from !== null) curve(x(track.from), AXIS, splitY, y);
+  }
+  if (row.kind === "message" && row.markers) {
+    cx.beginPath();
+    cx.moveTo(AXIS, y);
+    cx.bezierCurveTo(AXIS + 10, y, 18, y + 4, 29, y + 4);
+    cx.strokeStyle = muted;
+    cx.lineWidth = 1.4;
+    cx.stroke();
+  }
+  if (row.kind === "merge") {
+    node(AXIS, paper, ink, 5);
+    node(AXIS, ink, ink, 1.3);
+  } else if (row.kind === "activity") {
+    const current = row.run;
+    const pending = "permissions" in current && current.permissions.length > 0;
+    const failed = runStatusTone(current.status) === "error";
+    node(AXIS, paper, pending ? token("warn") : failed ? token("danger") : row.live ? token("verified") : muted);
+  } else if (row.kind === "message" && row.message.role === "user") {
+    node(AXIS, paper, ink);
   } else if (row.kind === "run") {
-    cx.save();
-    cx.globalAlpha = 0.18;
-    cx.beginPath();
-    cx.arc(AXIS_X, nodeY, 4.5, 0, Math.PI * 2);
-    line(token("warn"), 6);
-    cx.stroke();
-    cx.restore();
-    cx.beginPath();
-    cx.arc(AXIS_X, nodeY, 4.5, 0, Math.PI * 2);
-    cx.fillStyle = token("warn");
-    cx.fill();
+    node(AXIS, paper, row.run.permissions.length ? token("warn") : token("verified"));
+  } else if (row.kind === "history" || (row.kind === "message" && row.message.role === "assistant")) {
+    const failed = row.run?.status === "failed" || row.run?.status === "interrupted";
+    node(AXIS, paper, failed ? token("danger") : muted);
   }
 }

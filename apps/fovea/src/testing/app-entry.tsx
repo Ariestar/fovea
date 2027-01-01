@@ -1,6 +1,6 @@
 import { mount } from "nsh";
 import { setLocale } from "nsh/i18n";
-import { defaultPrefs } from "../persistence";
+import { initialPrefs } from "../persistence";
 import { FoveaRoot } from "../ui/Root";
 import { fakeTransport } from "./fake-transport";
 
@@ -14,7 +14,7 @@ const LOCAL_TOKEN = "t".repeat(64);
 function App() {
   return (
     <FoveaRoot
-      prefs={defaultPrefs()}
+      prefs={initialPrefs()}
       connect={() => fakeTransport}
       connectLocalDaemon={() =>
         Promise.resolve({ url: LOCAL_URL, token: LOCAL_TOKEN, child: {} })

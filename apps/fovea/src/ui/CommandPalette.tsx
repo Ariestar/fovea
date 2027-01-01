@@ -1,6 +1,7 @@
 import { computed, signal, Text, View } from "nsh";
 import { Command, CommandDialog } from "nsh-ui";
 import { Glyph, Press } from "./atoms";
+import type { IconName } from "./atoms";
 import { t } from "nsh/i18n";
 
 /** One action exposed by the native command palette. */
@@ -10,7 +11,7 @@ export interface PaletteCommand {
   /** Short mono hint shown at the end of the row (a shortcut or a category). */
   hint?: string;
   /** One of the app's restrained marks. */
-  icon?: string;
+  icon?: IconName;
   /** Extra search terms; labels always match too. */
   keywords?: string[];
   disabled?: boolean;
@@ -54,15 +55,15 @@ export function CommandPalette(props: {
         accessibilityLabel={title()}
         searchAccessibilityLabel={title()}
         placeholder={props.filesOnly ? title() : t("sidebar.commands")}
-        listClass="p-[6px]"
-        itemClass="min-h-[40px] px-[10px] py-[8px] rounded-(--radius-control) text-(--size-label) text-ink focus:bg-sidebar-accent focus:text-ink disabled:opacity-40"
-        separatorClass="h-px bg-rule-soft mx-[8px] my-[5px]"
+        listClass="p-1.5"
+        itemClass="min-h-[40px] px-2.5 py-2 rounded-(--radius-control) text-(--size-label) text-ink focus:bg-sidebar-accent focus:text-ink disabled:opacity-40"
+        separatorClass="h-px bg-rule-soft mx-2 my-1"
         empty={
           <Text
             testID="command-empty"
-            class="py-[22px] text-center text-(--size-label) text-muted-foreground"
+            class="py-5.5 text-center text-(--size-label) text-muted-foreground"
           >
-            {props.filesOnly ? (!props.fileIndex ? props.error ?? t("workspace.readingFiles") : t("workspace.noFileMatches")) : t("command.empty")}
+            {props.filesOnly ? (!props.fileIndex ? props.error ?? "" : t("workspace.noFileMatches")) : t("command.empty")}
           </Text>
         }
         renderItem={(entry) => {
@@ -70,9 +71,11 @@ export function CommandPalette(props: {
           return (
             <View
               testID={`command-${entry.id}`}
-              class="flex-row items-center gap-[10px] flex-1 min-w-0"
+              class="flex-row items-center gap-2.5 flex-1 min-w-0"
             >
-              <Glyph mark={command?.icon ?? "◇"} />
+              <If when={command?.icon}>
+                <Glyph mark={command!.icon!} />
+              </If>
               <Text
                 class="flex-1 min-w-0 text-(--size-label) text-ink"
                 style={{ numberOfLines: 1 }}
@@ -96,7 +99,7 @@ export function CommandPalette(props: {
         onCancel={props.onClose}
       />
       <If when={props.filesOnly && props.fileIndex?.nextOffset != null}>
-        <Press row testID="command-more-files" label={t("workspace.moreFiles")} onPress={props.onMore} class="h-[32px] px-[12px]">
+        <Press row testID="command-more-files" label={t("workspace.moreFiles")} onPress={props.onMore} class="h-9 px-3">
           <Text class="text-(--size-label) text-muted-foreground">{t("workspace.moreFiles")}</Text>
         </Press>
       </If>

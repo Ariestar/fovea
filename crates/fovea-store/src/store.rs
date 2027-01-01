@@ -25,8 +25,6 @@ const CATALOG_VERSION: u32 = 1;
 const HOMES_DIR: &str = "homes";
 const HOME_DB_FILE: &str = "home.db";
 const HOME_SCHEMA_VERSION: i64 = 5;
-const PREVIOUS_SCHEMA_VERSION: i64 = 2;
-const LEGACY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_HOME_NAME: &str = "Home";
 /// Reserved file inside a Home directory for local credentials.
 ///
@@ -59,10 +57,7 @@ CREATE TABLE messages (
 CREATE INDEX idx_messages_line_seq ON messages(line_id, seq);
 ";
 
-/// Schema objects introduced by Home schema version 2 (manual merge records).
-///
-/// `IF NOT EXISTS` keeps the step idempotent if a Home was only missing the version bump
-/// or indexes; any SQL error still rolls back the migration transaction.
+/// Schema objects for manual merge records, installed with a fresh Home schema.
 const MERGES_SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS merges (
     id TEXT PRIMARY KEY,
@@ -104,7 +99,8 @@ CREATE TABLE IF NOT EXISTS conversation_scopes (
     worktree_branch TEXT,
     agent_id TEXT,
     model TEXT,
-    permission_mode TEXT CHECK (permission_mode IN ('ask', 'full_access') OR permission_mode IS NULL)
+    permission_mode TEXT CHECK (permission_mode IN ('ask', 'full_access') OR permission_mode IS NULL),
+    workspace_generation INTEGER NOT NULL DEFAULT 0 CHECK (workspace_generation BETWEEN 0 AND 4294967295)
 );
 CREATE TABLE IF NOT EXISTS agent_sessions (
     conversation_id TEXT NOT NULL REFERENCES lines(id) ON DELETE CASCADE,
@@ -220,7 +216,7 @@ impl Store {
             catalog,
             connections: Arc::new(Mutex::new(HashMap::new())),
         };
-        // Opening validates each Home database, upgrades legacy schema versions in
+        // Opening validates each Home database at the current schema version
         // place, and marks runs left active by a previous daemon as interrupted.
         for home in &store.catalog.homes {
             let conn = store.open_home_conn(&home.id)?;
@@ -772,8 +768,8 @@ impl Store {
         Ok(HomeConnection::new(conn, &self.connections, home_id))
     }
 
-    /// Opens, migrates, and validates one Home database. The returned connection
-    /// is kept in the per-Home cache after its first lease is released.
+    /// Opens and validates one Home database. The returned connection is kept
+    /// in the per-Home cache after its first lease is released.
     fn open_validated_conn(&self, home_id: &str, home: &Home) -> Result<Connection, StoreError> {
         let db_path = home_db_path(&self.data_root, home_id);
         if !db_path.is_file() {
@@ -782,28 +778,16 @@ impl Store {
                 reason: format!("database file is missing: {}", db_path.display()),
             });
         }
-        let mut conn = Connection::open(&db_path)?;
+        let conn = Connection::open(&db_path)?;
         configure_conn(&conn)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if !(LEGACY_SCHEMA_VERSION..=HOME_SCHEMA_VERSION).contains(&version) {
+        if version != HOME_SCHEMA_VERSION {
             return Err(StoreError::CorruptHome {
                 home_id: home_id.to_string(),
                 reason: format!(
-                    "unsupported database schema version {version} (this build supports {HOME_SCHEMA_VERSION})"
+                    "unsupported database schema version {version} (this build requires {HOME_SCHEMA_VERSION})"
                 ),
             });
-        }
-        if version == LEGACY_SCHEMA_VERSION {
-            migrate_v1_to_v2(&mut conn, home_id)?;
-        }
-        if version <= PREVIOUS_SCHEMA_VERSION {
-            migrate_v2_to_v3(&mut conn)?;
-        }
-        if version < HOME_SCHEMA_VERSION {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            install_execution_v4(&tx)?;
-            mark_schema_current(&tx)?;
-            tx.commit()?;
         }
         let meta = conn
             .query_row("SELECT id, name, created_at FROM home_meta", [], |row| {
@@ -1276,55 +1260,14 @@ fn configure_conn(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Creates a brand-new Home database directly at the latest schema version.
+/// Creates a brand-new Home database at the current schema version.
 fn install_latest_schema(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(BASE_SCHEMA_SQL)?;
     conn.execute_batch(MERGES_SCHEMA_SQL)?;
     conn.execute_batch(EXECUTION_SCHEMA_SQL)?;
-    install_execution_v4(conn)?;
-    mark_schema_current(conn)
-}
-
-/// Upgrades an existing schema version 1 Home database to version 2 without touching
-/// existing lines or messages. Either the new schema objects and version bump commit
-/// together, or the database is left at version 1.
-fn migrate_v1_to_v2(conn: &mut Connection, home_id: &str) -> Result<(), StoreError> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(MERGES_SCHEMA_SQL)?;
-    tx.execute_batch("PRAGMA user_version = 2;")?;
-    tx.commit()?;
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version != PREVIOUS_SCHEMA_VERSION {
-        return Err(StoreError::CorruptHome {
-            home_id: home_id.to_string(),
-            reason: format!(
-                "schema migration left database at version {version} (expected {PREVIOUS_SCHEMA_VERSION})"
-            ),
-        });
-    }
-    Ok(())
-}
-
-/// Upgrades schema version 2 to version 3 by adding execution tables only.
-fn migrate_v2_to_v3(conn: &mut Connection) -> Result<(), StoreError> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(EXECUTION_SCHEMA_SQL)?;
-    tx.execute_batch("PRAGMA user_version = 3;")?;
-    tx.commit()?;
-    Ok(())
-}
-
-fn install_execution_v4(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(include_str!("run_schema.sql"))?;
     conn.execute_batch(include_str!("queue_schema.sql"))?;
-    let present: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversation_scopes') WHERE name = 'workspace_generation')",
-        [], |row| row.get(0),
-    )?;
-    if !present {
-        conn.execute_batch("ALTER TABLE conversation_scopes ADD COLUMN workspace_generation INTEGER NOT NULL DEFAULT 0 CHECK (workspace_generation BETWEEN 0 AND 4294967295);")?;
-    }
-    Ok(())
+    mark_schema_current(conn)
 }
 
 fn mark_schema_current(conn: &Connection) -> Result<(), StoreError> {

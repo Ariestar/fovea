@@ -138,12 +138,6 @@ export function dependencyRows(item: InstructionView): DependencyRow[] {
   }));
 }
 
-export function toneDotClass(tone: AttentionReasonInfo["tone"]): string {
-  if (tone === "danger") return "bg-danger";
-  if (tone === "warn") return "bg-warn";
-  return "bg-subtle";
-}
-
 export function toneTextClass(tone: AttentionReasonInfo["tone"]): string {
   if (tone === "danger") return "text-danger";
   if (tone === "warn") return "text-warn";

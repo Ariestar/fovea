@@ -1,4 +1,13 @@
 import type { PermissionMode } from "./transport";
+import { parsePermissionOptions, parsePlanEntries } from "./records";
+import {
+  asCount,
+  asOptionalString,
+  asNonEmptyString as asString,
+  asRecord,
+  asStringArray,
+  asTimestamp,
+} from "./validation";
 import { t } from "nsh/i18n";
 /** Pure data shapes and derivations; no signals, sockets or rendering here. */
 
@@ -113,18 +122,6 @@ export interface PersistedRun {
   updatedAt: string | null;
 }
 
-export interface ActiveRunSnapshot {
-  id: string;
-  homeId: string;
-  conversationId: string;
-  agentId: string;
-  seq: number;
-  text: string;
-  tools: ToolCall[];
-  plan: PlanEntry[] | null;
-  permissions: PermissionPrompt[];
-}
-
 export type MessageRole = "user" | "assistant";
 
 export interface ChatMessage {
@@ -196,15 +193,6 @@ export interface ConversationNode {
 
 const MAX_TITLE = 48;
 
-function asString(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
-function asStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === "string");
-}
-
 /**
  * Maps one `conversations.*` value. fovead serializes its `Line` with
  * snake_case keys; only `id` and `title` are required.
@@ -215,20 +203,51 @@ export function toConversation(value: unknown): Conversation | null {
   const id = asString(raw.id);
   const title = asString(raw.title);
   if (!id || !title) return null;
-  const projectId = asString(raw.projectId) ?? asString(raw.project_id);
-  const worktreePath = asString(raw.worktreePath) ?? asString(raw.worktree_path);
-  const worktreeBranch = asString(raw.worktreeBranch) ?? asString(raw.worktree_branch);
-  const agentId = asString(raw.agentId) ?? asString(raw.agent_id);
-  const model = asString(raw.model);
-  const permissionMode = toPermissionMode(raw.permissionMode ?? raw.permission_mode);
+  if (raw.parent_line_id !== null && typeof raw.parent_line_id !== "string") return null;
+  if (!Array.isArray(raw.selected_message_ids) || raw.selected_message_ids.some((item) => typeof item !== "string")) {
+    return null;
+  }
+  const createdAt = asString(raw.created_at);
+  if (!createdAt) return null;
+  const optionalString = (key: string): string | undefined | null => {
+    const item = raw[key];
+    if (item === undefined || item === null) return undefined;
+    return typeof item === "string" ? item : null;
+  };
+  const projectId = optionalString("projectId");
+  const worktreePath = optionalString("worktreePath");
+  const worktreeBranch = optionalString("worktreeBranch");
+  const agentId = optionalString("agentId");
+  const model = optionalString("model");
+  if (
+    projectId === null ||
+    worktreePath === null ||
+    worktreeBranch === null ||
+    agentId === null ||
+    model === null
+  ) {
+    return null;
+  }
+  let permissionMode: PermissionMode | undefined;
+  if (raw.permissionMode !== undefined && raw.permissionMode !== null) {
+    permissionMode = toPermissionMode(raw.permissionMode);
+    if (!permissionMode) return null;
+  }
+  let workspaceGeneration: number | undefined;
+  if (raw.workspaceGeneration !== undefined) {
+    if (typeof raw.workspaceGeneration !== "number" || !Number.isSafeInteger(raw.workspaceGeneration) || raw.workspaceGeneration < 0) {
+      return null;
+    }
+    workspaceGeneration = raw.workspaceGeneration;
+  }
   return {
     id,
     title,
-    parentId: asString(raw.parent_line_id) ?? asString(raw.parentId),
-    contextMessageIds: asStringArray(raw.selected_message_ids ?? raw.selectedMessageIds),
-    createdAt: asString(raw.created_at) ?? asString(raw.createdAt),
+    parentId: raw.parent_line_id,
+    contextMessageIds: raw.selected_message_ids as string[],
+    createdAt,
     ...(projectId ? { projectId } : {}),
-    workspaceGeneration: readWorkspaceGeneration(raw.workspaceGeneration),
+    ...(workspaceGeneration !== undefined ? { workspaceGeneration } : {}),
     ...(worktreePath ? { worktreePath } : {}),
     ...(worktreeBranch ? { worktreeBranch } : {}),
     ...(agentId ? { agentId } : {}),
@@ -247,10 +266,7 @@ export function toHome(value: unknown): HomeInfo | null {
 }
 
 export function toPermissionMode(value: unknown): PermissionMode | undefined {
-  if (typeof value !== "string") return undefined;
-  const normalized = value.trim().toLowerCase().replace(/-/g, "_");
-  if (normalized === "ask") return "ask";
-  if (normalized === "full_access" || normalized === "fullaccess") return "full_access";
+  if (value === "ask" || value === "full_access") return value;
   return undefined;
 }
 export function toAgent(value: unknown): AgentInfo | null {
@@ -259,16 +275,16 @@ export function toAgent(value: unknown): AgentInfo | null {
   const id = asString(raw.id);
   const name = asString(raw.name);
   if (!id || !name) return null;
-  const homeId = asString(raw.homeId) ?? asString(raw.home_id);
+  const homeId = asString(raw.homeId);
   const model = asString(raw.model);
-  const permissionMode = toPermissionMode(raw.permissionMode ?? raw.permission_mode);
+  const permissionMode = toPermissionMode(raw.permissionMode);
   const workspaceRaw = asRecord(raw.workspace);
   const workspaceName = workspaceRaw ? asString(workspaceRaw.name) : null;
   const workspacePath = workspaceRaw ? asString(workspaceRaw.path) : null;
-  const projectId = asString(raw.projectId) ?? asString(raw.project_id);
+  const projectId = asString(raw.projectId);
   const executable = asString(raw.executable);
   const args = Array.isArray(raw.args) ? asStringArray(raw.args) : undefined;
-  const createdAt = asString(raw.createdAt) ?? asString(raw.created_at);
+  const createdAt = asString(raw.createdAt);
   return {
     id,
     name,
@@ -286,7 +302,6 @@ export function toAgent(value: unknown): AgentInfo | null {
 }
 
 function readWorkspaceGeneration(value: unknown): number {
-  if (value === undefined) return 0;
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
     throw new Error("invalid workspaceGeneration");
   }
@@ -305,15 +320,21 @@ export interface ScopeFields {
 
 export function toScopeFields(value: unknown): ScopeFields {
   const raw = asRecord(value);
-  const mode = raw ? toPermissionMode(raw.permissionMode ?? raw.permission_mode) : undefined;
+  if (!raw) throw new Error("invalid scope fields");
+  let mode: PermissionMode | null = null;
+  if (raw.permissionMode !== null && raw.permissionMode !== undefined) {
+    const parsed = toPermissionMode(raw.permissionMode);
+    if (!parsed) throw new Error("invalid scope permissionMode");
+    mode = parsed;
+  }
   return {
-    workspaceGeneration: readWorkspaceGeneration(raw?.workspaceGeneration),
-    projectId: raw ? (asString(raw.projectId) ?? asString(raw.project_id)) : null,
-    worktreePath: raw ? (asString(raw.worktreePath) ?? asString(raw.worktree_path)) : null,
-    worktreeBranch: raw ? (asString(raw.worktreeBranch) ?? asString(raw.worktree_branch)) : null,
-    agentId: raw ? (asString(raw.agentId) ?? asString(raw.agent_id)) : null,
-    model: raw ? asString(raw.model) : null,
-    permissionMode: mode ?? null,
+    workspaceGeneration: readWorkspaceGeneration(raw.workspaceGeneration),
+    projectId: asString(raw.projectId),
+    worktreePath: asString(raw.worktreePath),
+    worktreeBranch: asString(raw.worktreeBranch),
+    agentId: asString(raw.agentId),
+    model: asString(raw.model),
+    permissionMode: mode,
   };
 }
 
@@ -324,7 +345,7 @@ export function toProject(value: unknown): ProjectInfo | null {
   const name = asString(raw.name);
   const path = asString(raw.path);
   if (!id || !name || !path) return null;
-  const createdAt = asString(raw.createdAt) ?? asString(raw.created_at);
+  const createdAt = asString(raw.createdAt);
   return { id, name, path, ...(createdAt ? { createdAt } : {}) };
 }
 
@@ -341,21 +362,21 @@ export function toPermissionLocation(value: unknown): PermissionLocation | null 
   return { path: raw.path, ...(line !== undefined ? { line } : {}) };
 }
 
-export function toToolCalls(value: unknown): ToolCall[] {
-  if (!Array.isArray(value)) return [];
+export function toToolCalls(value: unknown): ToolCall[] | null {
+  if (!Array.isArray(value)) return null;
   const tools: ToolCall[] = [];
   for (const item of value) {
     const raw = asRecord(item);
-    if (!raw) continue;
+    if (!raw) return null;
     const callId = asString(raw.callId);
-    const title = typeof raw.title === "string" ? raw.title : callId;
-    if (!callId || title === null) continue;
-    const kind = asString(raw.kind);
-    const status = asString(raw.status);
-    const details = asString(raw.details);
+    if (!callId || typeof raw.title !== "string") return null;
+    const kind = asOptionalString(raw.kind);
+    const status = asOptionalString(raw.status);
+    const details = asOptionalString(raw.details);
+    if (kind === undefined || status === undefined || details === undefined) return null;
     tools.push({
       callId,
-      title,
+      title: raw.title,
       ...(kind ? { kind } : {}),
       ...(status ? { status } : {}),
       ...(details ? { details } : {}),
@@ -365,54 +386,38 @@ export function toToolCalls(value: unknown): ToolCall[] {
 }
 
 export function toPlanEntries(value: unknown): PlanEntry[] | null {
-  if (!Array.isArray(value)) return null;
-  const entries: PlanEntry[] = [];
-  for (const item of value) {
-    const raw = asRecord(item);
-    if (!raw || typeof raw.content !== "string") continue;
-    const priority = asString(raw.priority);
-    const status = asString(raw.status);
-    entries.push({
-      content: raw.content,
-      ...(priority ? { priority } : {}),
-      ...(status ? { status } : {}),
-    });
-  }
-  return entries;
+  const parsed = parsePlanEntries(value);
+  return parsed.ok ? parsed.value : null;
 }
 
-export function toPermissionSnapshots(value: unknown): PermissionPrompt[] {
-  if (!Array.isArray(value)) return [];
+export function toPermissionSnapshots(value: unknown): PermissionPrompt[] | null {
+  if (!Array.isArray(value)) return null;
   const prompts: PermissionPrompt[] = [];
   for (const item of value) {
     const raw = asRecord(item);
-    if (!raw) continue;
+    if (!raw) return null;
     const requestId = asString(raw.requestId);
     const title = asString(raw.title);
-    if (!requestId || !title) continue;
-    const options: PermissionOption[] = [];
-    if (Array.isArray(raw.options)) {
-      for (const option of raw.options) {
-        const entry = asRecord(option);
-        const optionId = entry ? asString(entry.optionId) : null;
-        if (!entry || !optionId) continue;
-        options.push({
-          optionId,
-          name: asString(entry.name) ?? optionId,
-          kind: asString(entry.kind) ?? "",
-        });
-      }
+    if (!requestId || !title) return null;
+    const parsedOptions = parsePermissionOptions(raw.options);
+    if (!parsedOptions.ok) return null;
+    const kind = asOptionalString(raw.kind);
+    const details = asOptionalString(raw.details);
+    if (kind === undefined || details === undefined) return null;
+    if (raw.diffs !== undefined && raw.diffs !== null && !Array.isArray(raw.diffs)) return null;
+    if (raw.locations !== undefined && raw.locations !== null && !Array.isArray(raw.locations)) return null;
+    const diffs: PermissionDiff[] = [];
+    for (const item of (raw.diffs as unknown[] | null | undefined) ?? []) {
+      const parsed = toPermissionDiff(item);
+      if (!parsed) return null;
+      diffs.push(parsed);
     }
-    const kind = asString(raw.kind);
-    const details = asString(raw.details);
-    const diffs = Array.isArray(raw.diffs)
-      ? raw.diffs.map(toPermissionDiff).filter((diff): diff is PermissionDiff => diff !== null)
-      : [];
-    const locations = Array.isArray(raw.locations)
-      ? raw.locations
-          .map(toPermissionLocation)
-          .filter((location): location is PermissionLocation => location !== null)
-      : [];
+    const locations: PermissionLocation[] = [];
+    for (const item of (raw.locations as unknown[] | null | undefined) ?? []) {
+      const parsed = toPermissionLocation(item);
+      if (!parsed) return null;
+      locations.push(parsed);
+    }
     prompts.push({
       requestId,
       title,
@@ -420,7 +425,7 @@ export function toPermissionSnapshots(value: unknown): PermissionPrompt[] {
       ...(details ? { details } : {}),
       ...(diffs.length > 0 ? { diffs } : {}),
       ...(locations.length > 0 ? { locations } : {}),
-      options,
+      options: parsedOptions.value,
       busy: false,
       pendingOptionId: null,
       error: null,
@@ -433,9 +438,9 @@ export function toPersistedRun(value: unknown): PersistedRun | null {
   const raw = asRecord(value);
   if (!raw) return null;
   const id = asString(raw.id);
-  const conversationId = asString(raw.conversationId) ?? asString(raw.conversation_id);
-  const userMessageId = asString(raw.userMessageId) ?? asString(raw.user_message_id);
-  const agentId = asString(raw.agentId) ?? asString(raw.agent_id);
+  const conversationId = asString(raw.conversationId);
+  const userMessageId = asString(raw.userMessageId);
+  const agentId = asString(raw.agentId);
   const status = raw.status;
   if (
     !id ||
@@ -450,11 +455,30 @@ export function toPersistedRun(value: unknown): PersistedRun | null {
   ) {
     return null;
   }
-  const permissionMode = toPermissionMode(raw.permissionMode) ?? "ask";
+  const permissionMode = toPermissionMode(raw.permissionMode);
   const assistantMessageId =
-    asString(raw.assistantMessageId) ?? asString(raw.assistant_message_id);
-  const model = asString(raw.model);
-  const error = asString(raw.error);
+    raw.assistantMessageId === null ? null : asString(raw.assistantMessageId);
+  const model = raw.model === null ? null : asString(raw.model);
+  const error = raw.error === null ? null : asString(raw.error);
+  const text = typeof raw.text === "string" ? raw.text : null;
+  const createdAt = asString(raw.createdAt);
+  const updatedAt = asString(raw.updatedAt);
+  if (
+    !permissionMode ||
+    assistantMessageId === undefined ||
+    model === undefined ||
+    error === undefined ||
+    text === null ||
+    !Array.isArray(raw.tools) ||
+    !(raw.plan === null || Array.isArray(raw.plan)) ||
+    !createdAt ||
+    !updatedAt
+  ) {
+    return null;
+  }
+  const tools = toToolCalls(raw.tools);
+  const plan = raw.plan === null ? null : toPlanEntries(raw.plan);
+  if (!tools || (raw.plan !== null && plan === null)) return null;
   return {
     id,
     conversationId,
@@ -465,11 +489,11 @@ export function toPersistedRun(value: unknown): PersistedRun | null {
     permissionMode,
     status,
     error,
-    text: typeof raw.text === "string" ? raw.text : "",
-    tools: toToolCalls(raw.tools),
-    plan: toPlanEntries(raw.plan),
-    createdAt: asString(raw.createdAt) ?? asString(raw.created_at),
-    updatedAt: asString(raw.updatedAt) ?? asString(raw.updated_at),
+    text,
+    tools,
+    plan,
+    createdAt,
+    updatedAt,
   };
 }
 
@@ -485,12 +509,6 @@ export function toMessage(value: unknown): ChatMessage | null {
 
 export function conversationKey(homeId: string, conversationId: string): string {
   return `${homeId}:${conversationId}`;
-}
-
-export function splitKey(key: string): { homeId: string; conversationId: string } | null {
-  const at = key.indexOf(":");
-  if (at <= 0 || at === key.length - 1) return null;
-  return { homeId: key.slice(0, at), conversationId: key.slice(at + 1) };
 }
 
 /** Depth-first order, keeping the store's creation order among siblings. */
@@ -669,23 +687,6 @@ export function upsertPermissionPrompt(
       : prompt,
   );
 }
-export function shortId(id: string): string {
-  return id.length > 18 ? `${id.slice(0, 10)}…${id.slice(-4)}` : id;
-}
-
-export function hostOf(url: string): string {
-  const trimmed = url.trim();
-  const withoutScheme = trimmed.replace(/^[a-z]+:\/\//i, "");
-  return withoutScheme.split(/[/?#]/, 1)[0] || trimmed;
-}
-
-export function elapsedLabel(startedAt: number, now: number): string {
-  const seconds = Math.max(0, Math.round((now - startedAt) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}m ${seconds % 60}s`;
-}
-
 export function dedupeMessages(messages: readonly ChatMessage[]): ChatMessage[] {
   const seen = new Set<string>();
   const result: ChatMessage[] = [];
@@ -810,35 +811,16 @@ const INSTRUCTION_REASONS: readonly string[] = [
 const ACCEPTANCE_STATES: readonly string[] = ["none", "passed", "failed", "stale"];
 const DEPENDENCY_STATUSES: readonly string[] = ["pending", "satisfied", "failed"];
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function asNullableString(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
-function asCount(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? Math.floor(value)
-    : fallback;
-}
-
-function asTimestamp(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
 
 function toDependency(value: unknown): InstructionDependency | null {
   const raw = asRecord(value);
   if (!raw) return null;
   if (raw.kind === "condition") {
-    const key = asNullableString(raw.key);
+    const key = asString(raw.key);
     return key ? { kind: "condition", key } : null;
   }
   if (raw.kind === "instruction") {
-    const instructionId = asNullableString(raw.instructionId);
+    const instructionId = asString(raw.instructionId);
     return instructionId ? { kind: "instruction", instructionId } : null;
   }
   return null;
@@ -848,14 +830,14 @@ function toDependencyState(value: unknown): DependencyStateView | null {
   const raw = asRecord(value);
   if (!raw) return null;
   if (typeof raw.status !== "string" || !DEPENDENCY_STATUSES.includes(raw.status)) return null;
-  const detail = asNullableString(raw.detail);
+  const detail = asString(raw.detail);
   if (raw.kind === "condition") {
-    const key = asNullableString(raw.key);
+    const key = asString(raw.key);
     if (!key) return null;
     return { kind: "condition", key, status: raw.status as DependencyStatus, detail };
   }
   if (raw.kind === "instruction") {
-    const instructionId = asNullableString(raw.instructionId);
+    const instructionId = asString(raw.instructionId);
     if (!instructionId) return null;
     return { kind: "instruction", instructionId, status: raw.status as DependencyStatus, detail };
   }
@@ -871,78 +853,131 @@ function toCriterion(value: unknown): AcceptanceCriterion | null {
 }
 
 /** Maps one `InstructionView` from `attention.list` / `instructions.*`; invalid records are dropped. */
-export function toInstruction(value: unknown, fallbackHomeId = ""): InstructionView | null {
+export function toInstruction(value: unknown): InstructionView | null {
   const raw = asRecord(value);
   if (!raw) return null;
-  const id = asNullableString(raw.id);
-  if (!id || typeof raw.title !== "string") return null;
+  const id = asString(raw.id);
+  const homeId = asString(raw.homeId);
+  if (!id || !homeId || typeof raw.title !== "string") return null;
   if (typeof raw.status !== "string" || !INSTRUCTION_STATUSES.includes(raw.status)) return null;
   const reason =
-    typeof raw.reason === "string" && INSTRUCTION_REASONS.includes(raw.reason)
-      ? (raw.reason as InstructionReason)
-      : null;
-  const waitingOn = raw.waitingOn === "human" || raw.waitingOn === "machine" ? raw.waitingOn : null;
-  const acceptanceState: AcceptanceState =
+    raw.reason === null
+      ? null
+      : typeof raw.reason === "string" && INSTRUCTION_REASONS.includes(raw.reason)
+        ? (raw.reason as InstructionReason)
+        : undefined;
+  if (reason === undefined) return null;
+  const waitingOn =
+    raw.waitingOn === null
+      ? null
+      : raw.waitingOn === "human" || raw.waitingOn === "machine"
+        ? raw.waitingOn
+        : undefined;
+  if (waitingOn === undefined) return null;
+  const acceptanceState =
     typeof raw.acceptanceState === "string" && ACCEPTANCE_STATES.includes(raw.acceptanceState)
       ? (raw.acceptanceState as AcceptanceState)
-      : "none";
-  const rawMaxAttempts = asCount(raw.maxAttempts, 1);
-  const maxAttempts = Math.max(1, rawMaxAttempts);
-  const attempts = asCount(raw.attempts, 0);
+      : null;
+  if (acceptanceState === null) return null;
+  const rawMaxAttempts = asCount(raw.maxAttempts);
+  const attempts = asCount(raw.attempts);
+  const attemptsRemaining = asCount(raw.attemptsRemaining);
+  const specVersion = asCount(raw.specVersion);
+  const createdAt = asTimestamp(raw.createdAt);
+  const updatedAt = asTimestamp(raw.updatedAt);
+  const completedAt = raw.completedAt === null ? null : asTimestamp(raw.completedAt);
+  const cancelledAt = raw.cancelledAt === null ? null : asTimestamp(raw.cancelledAt);
+  if (
+    rawMaxAttempts === null ||
+    attempts === null ||
+    attemptsRemaining === null ||
+    specVersion === null ||
+    createdAt === null ||
+    updatedAt === null ||
+    completedAt === undefined ||
+    cancelledAt === undefined
+  ) {
+    return null;
+  }
+  const description = asOptionalString(raw.description);
+  const requiredCapability = asOptionalString(raw.requiredCapability);
+  const detail = asOptionalString(raw.detail);
+  const neededCapability = asOptionalString(raw.neededCapability);
+  const lastError = asOptionalString(raw.lastError);
+  if (
+    description === undefined ||
+    requiredCapability === undefined ||
+    detail === undefined ||
+    neededCapability === undefined ||
+    lastError === undefined
+  ) {
+    return null;
+  }
+  if (!Array.isArray(raw.availableActions) || raw.availableActions.some((item) => typeof item !== "string")) {
+    return null;
+  }
+  if (!Array.isArray(raw.dependencies) || !Array.isArray(raw.dependencyStates) || !Array.isArray(raw.acceptanceCriteria)) {
+    return null;
+  }
   const dependencies: InstructionDependency[] = [];
-  for (const item of Array.isArray(raw.dependencies) ? raw.dependencies : []) {
+  for (const item of raw.dependencies) {
     const parsed = toDependency(item);
-    if (parsed) dependencies.push(parsed);
+    if (!parsed) return null;
+    dependencies.push(parsed);
   }
   const dependencyStates: DependencyStateView[] = [];
-  for (const item of Array.isArray(raw.dependencyStates) ? raw.dependencyStates : []) {
+  for (const item of raw.dependencyStates) {
     const parsed = toDependencyState(item);
-    if (parsed) dependencyStates.push(parsed);
+    if (!parsed) return null;
+    dependencyStates.push(parsed);
   }
   const acceptanceCriteria: AcceptanceCriterion[] = [];
-  for (const item of Array.isArray(raw.acceptanceCriteria) ? raw.acceptanceCriteria : []) {
+  for (const item of raw.acceptanceCriteria) {
     const parsed = toCriterion(item);
-    if (parsed) acceptanceCriteria.push(parsed);
+    if (!parsed) return null;
+    acceptanceCriteria.push(parsed);
   }
   return {
     id,
-    homeId: asNullableString(raw.homeId) ?? fallbackHomeId,
+    homeId,
     title: raw.title,
-    description: asNullableString(raw.description),
-    requiredCapability: asNullableString(raw.requiredCapability),
+    description,
+    requiredCapability,
     status: raw.status as InstructionStatus,
     waitingOn,
     reason,
-    detail: asNullableString(raw.detail),
-    neededCapability: asNullableString(raw.neededCapability),
-    availableActions: asStringArray(raw.availableActions),
-    maxAttempts,
+    detail,
+    neededCapability,
+    availableActions: raw.availableActions as string[],
+    maxAttempts: rawMaxAttempts,
     attempts,
-    attemptsRemaining: asCount(raw.attemptsRemaining, Math.max(0, maxAttempts - attempts)),
+    attemptsRemaining,
     dependencies,
     dependencyStates,
     acceptanceCriteria,
     acceptanceState,
-    specVersion: asCount(raw.specVersion, 0),
-    lastError: asNullableString(raw.lastError),
-    createdAt: asTimestamp(raw.createdAt) ?? 0,
-    updatedAt: asTimestamp(raw.updatedAt) ?? 0,
-    completedAt: asTimestamp(raw.completedAt),
-    cancelledAt: asTimestamp(raw.cancelledAt),
+    specVersion,
+    lastError,
+    createdAt,
+    updatedAt,
+    completedAt,
+    cancelledAt,
   };
 }
 
 /** Maps `attention.list`; returns null when the response is not the expected grouped shape. */
-export function toAttention(value: unknown, fallbackHomeId = ""): AttentionSnapshot | null {
+export function toAttention(value: unknown): AttentionSnapshot | null {
   const raw = asRecord(value);
   if (!raw) return null;
+  const homeId = asString(raw.homeId);
+  if (!homeId) return null;
   if (!Array.isArray(raw.needsHuman) || !Array.isArray(raw.machine) || !Array.isArray(raw.settled)) {
     return null;
   }
   const mapGroup = (items: unknown[]): InstructionView[] | null => {
     const parsed: InstructionView[] = [];
     for (const item of items) {
-      const instruction = toInstruction(item, fallbackHomeId);
+      const instruction = toInstruction(item);
       if (!instruction) return null;
       parsed.push(instruction);
     }
@@ -953,15 +988,20 @@ export function toAttention(value: unknown, fallbackHomeId = ""): AttentionSnaps
   const settled = mapGroup(raw.settled);
   if (!needsHuman || !machine || !settled) return null;
   const countsRaw = asRecord(raw.counts);
+  if (!countsRaw) return null;
+  const needsHumanCount = asCount(countsRaw.needsHuman);
+  const machineCount = asCount(countsRaw.machine);
+  const settledCount = asCount(countsRaw.settled);
+  if (needsHumanCount === null || machineCount === null || settledCount === null) return null;
   return {
-    homeId: asNullableString(raw.homeId) ?? fallbackHomeId,
+    homeId,
     needsHuman,
     machine,
     settled,
     counts: {
-      needsHuman: asCount(countsRaw?.needsHuman, needsHuman.length),
-      machine: asCount(countsRaw?.machine, machine.length),
-      settled: asCount(countsRaw?.settled, settled.length),
+      needsHuman: needsHumanCount,
+      machine: machineCount,
+      settled: settledCount,
     },
   };
 }
@@ -1024,9 +1064,9 @@ export function criteriaFromLines(text: string): AcceptanceCriterion[] {
 export function toMerge(value: unknown): ConversationMerge | null {
   const raw = asRecord(value);
   if (!raw) return null;
-  const id = asNullableString(raw.id);
-  const sourceId = asNullableString(raw.sourceId);
-  const targetId = asNullableString(raw.targetId);
+  const id = asString(raw.id);
+  const sourceId = asString(raw.sourceId);
+  const targetId = asString(raw.targetId);
   if (!id || !sourceId || !targetId || typeof raw.summary !== "string") return null;
   const createdAt =
     typeof raw.createdAt === "string"
@@ -1137,10 +1177,10 @@ export interface PrStatus {
   body: string | null;
   baseRefName: string | null;
   author: string | null;
-  additions: number;
-  deletions: number;
-  changedFiles: number;
-  commits: number;
+  additions: number | null;
+  deletions: number | null;
+  changedFiles: number | null;
+  commits: number | null;
   commitList: { oid: string; subject: string }[];
   files: { path: string; additions: number; deletions: number; changeType: string }[];
   url: string | null;
@@ -1294,25 +1334,24 @@ export function toWorkspaceFile(value: unknown): WorkspaceFile | null {
 export function toGitStatus(value: unknown): GitStatus | null {
   const raw = asRecord(value);
   if (!raw || typeof raw.isGit !== "boolean") return null;
-  const branch = raw.branch === null ? null : typeof raw.branch === "string" ? raw.branch : null;
+  if (raw.branch !== null && typeof raw.branch !== "string") return null;
+  if (typeof raw.hasUpstream !== "boolean") return null;
+  const ahead = asCount(raw.ahead);
+  const behind = asCount(raw.behind);
+  if (ahead === null || behind === null || !Array.isArray(raw.files)) return null;
   const files: GitChange[] = [];
-  if (Array.isArray(raw.files)) {
-    for (const item of raw.files) {
-      const file = asRecord(item);
-      if (!file || typeof file.path !== "string" || typeof file.status !== "string") continue;
-      // Older daemons omit the staged/unstaged flags; treat such entries as
-      // unstaged working-tree changes (matching porcelain's Y-column default).
-      const staged = typeof file.staged === "boolean" ? file.staged : false;
-      const unstaged = typeof file.unstaged === "boolean" ? file.unstaged : !staged;
-      files.push({ path: file.path, status: file.status, staged, unstaged });
-    }
+  for (const item of raw.files) {
+    const file = asRecord(item);
+    if (!file || typeof file.path !== "string" || typeof file.status !== "string" ||
+        typeof file.staged !== "boolean" || typeof file.unstaged !== "boolean") return null;
+    files.push({ path: file.path, status: file.status, staged: file.staged, unstaged: file.unstaged });
   }
   return {
     isGit: raw.isGit,
-    branch,
-    hasUpstream: typeof raw.hasUpstream === "boolean" ? raw.hasUpstream : true,
-    ahead: typeof raw.ahead === "number" ? raw.ahead : 0,
-    behind: typeof raw.behind === "number" ? raw.behind : 0,
+    branch: raw.branch,
+    hasUpstream: raw.hasUpstream,
+    ahead,
+    behind,
     files,
   };
 }
@@ -1332,73 +1371,147 @@ export function toGitBranches(value: unknown): GitBranch[] | null {
 export function toPrStatus(value: unknown): PrStatus | null {
   const raw = asRecord(value);
   if (!raw || typeof raw.available !== "boolean" || typeof raw.provider !== "string") return null;
-  const checksRaw = asRecord(raw.checks);
-  const contexts: PrCheckContext[] = [];
-  for (const item of Array.isArray(checksRaw?.contexts) ? checksRaw!.contexts : []) {
-    const entry = asRecord(item);
-    if (!entry || typeof entry.name !== "string") continue;
-    const state = entry.state;
-    if (state !== "pending" && state !== "failing" && state !== "successful" && state !== "skipped") continue;
-    contexts.push({ name: entry.name, state, raw: typeof entry.raw === "string" ? entry.raw : state });
+  if (!raw.available) {
+    if (typeof raw.detail !== "string") return null;
+    return {
+      available: false,
+      provider: raw.provider,
+      detail: raw.detail,
+      repository: null,
+      branch: null,
+      number: null,
+      title: null,
+      body: null,
+      baseRefName: null,
+      author: null,
+      additions: null,
+      deletions: null,
+      changedFiles: null,
+      commits: null,
+      commitList: [],
+      files: [],
+      url: null,
+      mergeState: "unavailable",
+      mergeable: null,
+      reviewDecision: null,
+      reasons: [],
+      headOid: null,
+      checks: { pending: 0, failing: 0, successful: 0, skipped: 0, total: 0, contexts: [] },
+    };
   }
-  const reasons: PrReasons[] = [];
-  for (const item of Array.isArray(raw.reasons) ? raw.reasons : []) {
+  const optionalString = (key: string): string | null | undefined => {
+    const item = raw[key];
+    if (item === undefined || item === null) return null;
+    return typeof item === "string" ? item : undefined;
+  };
+  const optionalCount = (key: string): number | null | undefined => {
+    const item = raw[key];
+    if (item === undefined || item === null) return null;
+    return asCount(item) ?? undefined;
+  };
+  const repository = optionalString("repository");
+  const branch = optionalString("branch");
+  const title = optionalString("title");
+  const body = optionalString("body");
+  const baseRefName = optionalString("baseRefName");
+  const author = optionalString("author");
+  const url = optionalString("url");
+  const headOid = optionalString("headOid");
+  const reviewDecision = optionalString("reviewDecision");
+  const additions = optionalCount("additions");
+  const deletions = optionalCount("deletions");
+  const changedFiles = optionalCount("changedFiles");
+  const commits = optionalCount("commits");
+  if (repository === undefined || branch === undefined || title === undefined ||
+      body === undefined || baseRefName === undefined || author === undefined ||
+      url === undefined || headOid === undefined || reviewDecision === undefined ||
+      additions === undefined || deletions === undefined || changedFiles === undefined ||
+      commits === undefined) return null;
+  const rawNumber = raw.number;
+  const number = rawNumber === undefined || rawNumber === null ? null : asCount(rawNumber);
+  if (number === null && rawNumber !== undefined && rawNumber !== null) return null;
+  if (raw.mergeable !== undefined && raw.mergeable !== null && typeof raw.mergeable !== "boolean") return null;
+  if (typeof raw.mergeState !== "string") return null;
+  if (raw.detail !== undefined && raw.detail !== null && typeof raw.detail !== "string") return null;
+  const commitItems = raw.commitList ?? [];
+  if (!Array.isArray(commitItems)) return null;
+  const commitList: PrStatus["commitList"] = [];
+  for (const item of commitItems) {
     const entry = asRecord(item);
-    if (!entry) continue;
-    reasons.push({
-      code: typeof entry.code === "string" ? entry.code : "reason",
-      message: typeof entry.message === "string" ? entry.message : "",
+    if (!entry || typeof entry.oid !== "string" || typeof entry.subject !== "string") return null;
+    commitList.push({ oid: entry.oid, subject: entry.subject });
+  }
+  const fileItems = raw.files ?? [];
+  if (!Array.isArray(fileItems)) return null;
+  const files: PrStatus["files"] = [];
+  for (const item of fileItems) {
+    const entry = asRecord(item);
+    const fileAdditions = asCount(entry?.additions);
+    const fileDeletions = asCount(entry?.deletions);
+    if (!entry || typeof entry.path !== "string" || fileAdditions === null ||
+        fileDeletions === null || typeof entry.changeType !== "string") return null;
+    files.push({
+      path: entry.path,
+      additions: fileAdditions,
+      deletions: fileDeletions,
+      changeType: entry.changeType,
     });
   }
-  const number = typeof raw.number === "number" && Number.isInteger(raw.number) ? raw.number : null;
+  if (!Array.isArray(raw.reasons)) return null;
+  const rawReasons = raw.reasons;
+  const reasons: PrReasons[] = [];
+  for (const item of rawReasons) {
+    const entry = asRecord(item);
+    if (!entry || typeof entry.code !== "string" || typeof entry.message !== "string") return null;
+    reasons.push({ code: entry.code, message: entry.message });
+  }
+  const checksRaw = asRecord(raw.checks);
+  if (!checksRaw || !Array.isArray(checksRaw.contexts)) return null;
+  const checkCounts = ["pending", "failing", "successful", "skipped", "total"] as const;
+  const counts: Record<string, number> = {};
+  for (const key of checkCounts) {
+    const count = asCount(checksRaw[key]);
+    if (count === null) return null;
+    counts[key] = count;
+  }
+  const contexts: PrCheckContext[] = [];
+  for (const item of checksRaw.contexts) {
+    const entry = asRecord(item);
+    if (!entry || typeof entry.name !== "string" ||
+        typeof entry.raw !== "string" ||
+        (entry.state !== "pending" && entry.state !== "failing" &&
+         entry.state !== "successful" && entry.state !== "skipped")) return null;
+    contexts.push({ name: entry.name, state: entry.state, raw: entry.raw });
+  }
   return {
     available: raw.available,
     provider: raw.provider,
     ...(typeof raw.detail === "string" ? { detail: raw.detail } : {}),
-    repository: typeof raw.repository === "string" ? raw.repository : null,
-    branch: typeof raw.branch === "string" ? raw.branch : null,
+    repository,
+    branch,
     number,
-    title: typeof raw.title === "string" ? raw.title : null,
-    body: typeof raw.body === "string" ? raw.body : null,
-    baseRefName: typeof raw.baseRefName === "string" ? raw.baseRefName : null,
-    author: typeof raw.author === "string" ? raw.author : null,
-    additions: typeof raw.additions === "number" ? raw.additions : 0,
-    deletions: typeof raw.deletions === "number" ? raw.deletions : 0,
-    changedFiles: typeof raw.changedFiles === "number" ? raw.changedFiles : 0,
-    commits: typeof raw.commits === "number" ? raw.commits : 0,
-    commitList: Array.isArray(raw.commitList)
-      ? raw.commitList.flatMap((item) => {
-          const entry = asRecord(item);
-          return entry && typeof entry.oid === "string" && typeof entry.subject === "string"
-            ? [{ oid: entry.oid, subject: entry.subject }]
-            : [];
-        })
-      : [],
-    files: Array.isArray(raw.files)
-      ? raw.files.flatMap((item) => {
-          const entry = asRecord(item);
-          return entry && typeof entry.path === "string"
-            ? [{
-                path: entry.path,
-                additions: typeof entry.additions === "number" ? entry.additions : 0,
-                deletions: typeof entry.deletions === "number" ? entry.deletions : 0,
-                changeType: typeof entry.changeType === "string" ? entry.changeType : "",
-              }]
-            : [];
-        })
-      : [],
-    url: typeof raw.url === "string" ? raw.url : null,
-    mergeState: typeof raw.mergeState === "string" ? raw.mergeState : "unknown",
+    title,
+    body,
+    baseRefName,
+    author,
+    additions,
+    deletions,
+    changedFiles,
+    commits,
+    commitList,
+    files,
+    url,
+    mergeState: raw.mergeState,
     mergeable: typeof raw.mergeable === "boolean" ? raw.mergeable : null,
-    reviewDecision: typeof raw.reviewDecision === "string" ? raw.reviewDecision : null,
+    reviewDecision,
     reasons,
-    headOid: typeof raw.headOid === "string" ? raw.headOid : null,
+    headOid,
     checks: {
-      pending: typeof checksRaw?.pending === "number" ? checksRaw.pending : 0,
-      failing: typeof checksRaw?.failing === "number" ? checksRaw.failing : 0,
-      successful: typeof checksRaw?.successful === "number" ? checksRaw.successful : 0,
-      skipped: typeof checksRaw?.skipped === "number" ? checksRaw.skipped : 0,
-      total: typeof checksRaw?.total === "number" ? checksRaw.total : contexts.length,
+      pending: counts.pending,
+      failing: counts.failing,
+      successful: counts.successful,
+      skipped: counts.skipped,
+      total: counts.total,
       contexts,
     },
   };

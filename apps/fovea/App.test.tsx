@@ -78,7 +78,7 @@ test("without an Agent, Send keeps the draft and does not execute or fake a repl
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
   await app.press("id:home-chip");
   await app.waitUntil(() => joined(app).includes("新建 Home"));
-  await app.press("text:＋ 新建 Home");
+  await app.press("id:home-create-toggle");
   await app.waitFor("id:home-name");
   await app.type("id:home-name", "空空间");
   await app.submit("id:home-name");
@@ -156,11 +156,12 @@ test("creates a blank branch from the topbar and starts it without a repository"
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
   await app.press("id:new-branch-top");
-  await app.waitFor("id:branch-title");
-  await app.clear("id:branch-title");
-  await app.type("id:branch-title", "空白的开始");
-  await app.press("id:branch-create");
-  await app.waitUntil(() => !app.shows("id:branch-create"));
+  await app.waitFor("id:blank-line");
+  await app.press("id:rename-branch-title");
+  await app.waitFor("id:rename-branch-input");
+  await app.clear("id:rename-branch-input");
+  await app.type("id:rename-branch-input", "空白的开始");
+  await app.submit("id:rename-branch-input");
   await app.waitUntil(() => joined(app).includes("空白的开始"));
   await app.waitFor("id:blank-line");
   expect(app.value("id:composer")).toBe("");
@@ -198,7 +199,7 @@ test("permission requests, plan and collapsed tool details use the new ACP event
   await app.waitFor("id:permission-requests");
   await app.waitUntil(() => joined(app).includes("允许运行本地验证命令？"));
   expect(joined(app)).toContain("确认执行权限");
-  expect(joined(app)).toContain("执行计划");
+  expect(joined(app)).not.toContain("执行计划");
   expect(joined(app)).not.toContain("12 passed");
   await app.press("text:允许一次");
   await app.waitUntil(() => joined(app).includes("处理中… 允许一次"));
@@ -423,9 +424,8 @@ test("global shortcuts open Park, Contemplate and the command palette without st
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:park-input"));
   await app.keyboard.press("t");
-  await app.waitFor("id:think-input");
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("id:think-input"));
+  await app.waitFor("id:blank-line");
+  await app.waitFor("id:composer");
   await app.keyboard.press("mod+k");
   await app.waitFor("id:command-palette");
   expect(app.shows("id:directive-title")).toBe(false);

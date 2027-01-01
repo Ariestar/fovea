@@ -13,6 +13,7 @@ import type {
   Run,
 } from "../model";
 import type { DetectedAgent, AgentProbe, AgentIntegrations } from "./types";
+import { asNonEmptyString, asRecord } from "../validation";
 
 export function parseHomes(raw: unknown): HomeInfo[] {
   return Array.isArray(raw)
@@ -21,12 +22,10 @@ export function parseHomes(raw: unknown): HomeInfo[] {
 }
 
 export function parseAgents(raw: unknown, homeId: string): AgentInfo[] {
-  return Array.isArray(raw)
-    ? raw
-        .map(toAgent)
-        .filter((agent): agent is AgentInfo => agent !== null)
-        .filter((agent) => !agent.homeId || agent.homeId === homeId)
-    : [];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map(toAgent)
+    .filter((agent): agent is AgentInfo => agent !== null && agent.homeId === homeId);
 }
 
 export function parseProjects(raw: unknown): ProjectInfo[] {
@@ -60,45 +59,44 @@ export function parseDetectedAgents(raw: unknown): DetectedAgent[] {
   if (!Array.isArray(raw)) return [];
   const found: DetectedAgent[] = [];
   for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as Record<string, unknown>;
-    if (
-      typeof record.id === "string" &&
-      record.id.length > 0 &&
-      typeof record.name === "string" &&
-      typeof record.executable === "string" &&
-      record.executable.length > 0
-    ) {
-      const args = Array.isArray(record.args)
-        ? record.args.filter((arg): arg is string => typeof arg === "string")
-        : [];
-      found.push({
-        id: record.id,
-        name: record.name,
-        executable: record.executable,
-        args,
-      });
+    const record = asRecord(item);
+    if (!record) throw new Error("Invalid detected agent");
+    const id = asNonEmptyString(record.id);
+    const name = asNonEmptyString(record.name);
+    const executable = asNonEmptyString(record.executable);
+    const rawArgs = record.args ?? [];
+    if (!id || !name || !executable || !Array.isArray(rawArgs) ||
+        rawArgs.some((arg) => typeof arg !== "string")) {
+      throw new Error("Invalid detected agent");
     }
+    found.push({ id, name, executable, args: rawArgs as string[] });
   }
   return found;
 }
 
 export function toAgentProbe(raw: unknown, agentId: string): AgentProbe {
-  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const text = (value: unknown) => (typeof value === "string" && value.length > 0 ? value : null);
+  const record = asRecord(raw);
+  if (!record || record.agentId !== agentId) throw new Error("Invalid agent probe");
+  const executable = asNonEmptyString(record.executable);
+  if (!executable || typeof record.exists !== "boolean" || typeof record.ok !== "boolean") {
+    throw new Error("Invalid agent probe");
+  }
+  for (const key of ["version", "detail"]) {
+    if (record[key] !== null && typeof record[key] !== "string") throw new Error("Invalid agent probe");
+  }
   return {
-    agentId: text(record.agentId) ?? agentId,
-    executable: text(record.executable) ?? "",
-    exists: record.exists === true,
-    ok: record.ok === true,
-    version: text(record.version),
-    detail: text(record.detail),
+    agentId,
+    executable,
+    exists: record.exists,
+    ok: record.ok,
+    version: record.version as string | null,
+    detail: record.detail as string | null,
   };
 }
 
 export function toAgentIntegrations(raw: unknown, agentId: string): AgentIntegrations {
-  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  if (record.agentId !== agentId) throw new Error("Integration response agent mismatch");
+  const record = asRecord(raw);
+  if (!record || record.agentId !== agentId) throw new Error("Integration response agent mismatch");
   const names = (value: unknown) => {
     if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) throw new Error("Invalid integration names");
     return value as string[];

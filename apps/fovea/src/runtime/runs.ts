@@ -3,6 +3,7 @@ import type { PermissionPrompt, PlanEntry, Run, ToolCall } from "../model";
 import { mergeToolCall, toPermissionSnapshots, toPlanEntries, toToolCalls, upsertPermissionPrompt } from "../model";
 import type { RunEvent } from "../protocol";
 import { dropAnsweredPermissions } from "../store/parse";
+import { asNonEmptyString, asString } from "../validation";
 
 export type RunEventOutcome =
   | { kind: "updated"; run: Run }
@@ -34,24 +35,22 @@ export function parseActiveRun(
   record: unknown,
   input: {
     homeId: string;
-    conversationId: string;
     agentName(agentId: string): string;
     now: number;
   },
 ): { run: Run; seq: number } | null {
   if (!record || typeof record !== "object") return null;
   const raw = record as Record<string, unknown>;
-  const id = typeof raw.id === "string" ? raw.id : null;
-  const agentId = typeof raw.agentId === "string" ? raw.agentId : null;
-  const seq =
-    typeof raw.seq === "number" && Number.isSafeInteger(raw.seq) && raw.seq >= 0
-      ? raw.seq
-      : null;
-  if (!id || !agentId || seq === null) return null;
-  const conversationId =
-    typeof raw.conversationId === "string" && raw.conversationId.length > 0
-      ? raw.conversationId
-      : input.conversationId;
+  const id = asNonEmptyString(raw.id);
+  const conversationId = asNonEmptyString(raw.conversationId);
+  const agentId = asNonEmptyString(raw.agentId);
+  const seq = typeof raw.seq === "number" && Number.isSafeInteger(raw.seq) && raw.seq >= 0 ? raw.seq : null;
+  const text = asString(raw.text);
+  if (!id || !conversationId || !agentId || seq === null || text === null) return null;
+  const tools = toToolCalls(raw.tools);
+  const plan = raw.plan === null ? null : toPlanEntries(raw.plan);
+  const permissions = toPermissionSnapshots(raw.permissions);
+  if (!tools || (raw.plan !== null && plan === null) || !permissions) return null;
   return {
     seq,
     run: {
@@ -61,13 +60,13 @@ export function parseActiveRun(
       agentId,
       agentName: input.agentName(agentId),
       userText: "",
-      text: typeof raw.text === "string" ? raw.text : "",
+      text,
       status: "streaming",
       startedAt: input.now,
-      tools: toToolCalls(raw.tools),
-      plan: toPlanEntries(raw.plan),
+      tools,
+      plan,
       thoughts: "",
-      permissions: toPermissionSnapshots(raw.permissions),
+      permissions,
     },
   };
 }

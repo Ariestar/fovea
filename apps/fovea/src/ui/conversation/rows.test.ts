@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { defaultPrefs } from "../../persistence";
+import { initialPrefs } from "../../persistence";
 import type {
   ChatMessage,
   Conversation,
@@ -19,7 +19,7 @@ class CountingStore extends FoveaStore {
       connect: () => {
         throw new Error("test store is not connected");
       },
-      prefs: defaultPrefs(),
+      prefs: initialPrefs(),
       persist: () => {},
     });
   }
@@ -309,4 +309,124 @@ test("active run ids invalidate history only when the run identity changes", () 
   const restored = ended.at(1);
   expect(restored.kind).toBe("message");
   if (restored.kind === "message") expect(restored.run?.id).toBe("r1");
+});
+
+
+test("Nested forks keep parent lanes until the last child and rejoin only on merge", () => {
+  const store = makeStore(threeMessages);
+  const root = store.conversations()[0];
+  const branch = (id: string, parentId: string) => ({ ...root, id, parentId, contextMessageIds: ["m1"] });
+  store.conversations.set([root, branch("a", "c1"), branch("b", "a"), branch("c", "a"), branch("d", "c1")]);
+  const folded = conversationRows(store)();
+  expect(keys(folded)).toEqual(["m1", "m2", "m3"]);
+  const rows = conversationRows(store, () => new Set(), () => new Set(["a", "b", "c", "d"]));
+  const before = rows();
+  expect(keys(before)).toEqual(["m1", "fork-a", "fork-b", "fork-c", "fork-d", "m2", "m3"]);
+  expect(before.at(2).track?.from).toBe(1);
+  expect(before.at(2).track?.through).toEqual([1]);
+  expect(before.at(3).track?.through).toEqual([]);
+  expect(before.at(4).track?.lane).toBe(1);
+  expect(before.at(5).track).toBe(undefined);
+  store.merges.set({ "h1:c1": [{ id: "join", sourceId: "a", targetId: "c1", summary: "Merged work",
+    messageIds: [], createdAt: "2026-12-01T00:00:00Z" }] });
+  const after = rows();
+  expect(after.at(4).track?.lane).toBe(2);
+  expect(after.at(5).track?.through).toEqual([1]);
+  expect(after.at(7).track?.from).toBe(1);
+  expect(after.at(7).track?.through).toEqual([]);
+  expect(after.spliceFrom(before)?.[0]).toBe(1);
+});
+
+
+test("Child execution tracks stream, isolate homes and reconcile persisted results", () => {
+  const store = makeStore(threeMessages);
+  const root = store.conversations()[0];
+  store.conversations.set([root, { ...root, id: "branch", parentId: root.id, contextMessageIds: ["m1"] }]);
+  const run = activeRun("child", "first", "branch");
+  run.tools = [{ callId: "command", title: "Run checks", status: "running" }];
+  run.plan = [{ content: "Verify" }];
+  run.permissions = [{ requestId: "write", title: "Save?", busy: false, options: [], pendingOptionId: null, error: null }];
+  store.runDiffReady.set({ child: true });
+  store.runs.set({ child: run, foreign: { ...run, id: "foreign", homeId: "other" } });
+  const complete = persistedRun("child", { conversationId: "branch", text: "final" });
+  store.persistedRuns.set({ "h1:branch": [complete] });
+  const rows = conversationRows(store, () => new Set(["branch"]), () => new Set(["branch"]));
+  const before = rows();
+  expect(keys(before).slice(2, -2)).toEqual([
+    "execution-child:agent:", "execution-child:plan:", "execution-child:tool:command",
+    "execution-child:permission:write", "execution-child:diff:", "execution-child:result:",
+  ]);
+  expect(before.at(7).track?.continues).toBe(false);
+  const reads = store.historyReads;
+  store.runs.update((all) => ({ ...all, child: { ...run, text: "streaming" } }));
+  expect(rows().spliceFrom(before)).toEqual([0, 0, 0]);
+  expect(store.historyReads).toBe(reads);
+  store.runs.set({});
+  expect(keys(rows()).slice(2, -2)).toEqual(["execution-child:agent:", "execution-child:diff:", "execution-child:result:"]);
+});
+
+
+test("Expanded main-run plan and tools join the transcript as a nested sublayer", () => {
+  const store = makeStore(threeMessages);
+  const saved = persistedRun("saved", {
+    assistantMessageId: "m2",
+    plan: [{ content: "Check" }],
+    tools: [{ callId: "read", title: "Read file", status: "completed" }],
+  });
+  store.persistedRuns.set({ "h1:c1": [saved] });
+  const collapsed = conversationRows(store)();
+  expect(keys(collapsed)).toEqual(["m1", "m2", "m3"]);
+  expect(collapsed.at(1).track?.nested).toBeUndefined();
+  const rows = conversationRows(store, () => new Set(), () => new Set(), () => ({ "activity:saved": true }));
+  const expanded = rows();
+  expect(keys(expanded)).toEqual(["m1", "activity-saved", "step-saved-plan", "step-saved-tool-read", "m2", "m3"]);
+  const plan = expanded.at(2);
+  const tool = expanded.at(3);
+  const answer = expanded.at(4);
+  expect(plan.kind).toBe("execution");
+  if (plan.kind === "execution") expect(plan.nested).toBe(true);
+  expect(plan.track?.nested).toBe(true);
+  expect(plan.track?.nestStart).toBe(true);
+  expect(tool.track?.nested).toBe(true);
+  expect(tool.track?.nestStart).toBeUndefined();
+  expect(tool.track?.nestEnd).toBe(true);
+  expect(tool.track?.nestRejoin).toBe(true);
+  expect(answer.kind).toBe("message");
+  if (answer.kind === "message") expect(answer.run).toBeUndefined();
+  expect(answer.track?.rejoin).toBe(true);
+  // A live run with one tool expands by default and patches only the tail while streaming.
+  store.runs.set({ live: activeRun("live", "one") });
+  store.runs.update((all) => ({ ...all, live: { ...all.live, tools: [{ callId: "cmd", title: "Run", status: "running" }] } }));
+  const reads = store.historyReads;
+  const live = rows();
+  expect(keys(live)).toEqual(["m1", "activity-saved", "step-saved-plan", "step-saved-tool-read", "m2", "m3",
+    "activity-live", "step-live-tool-cmd", "run-live"]);
+  expect(live.at(7).track?.nestStart).toBe(true);
+  expect(live.at(8).track?.rejoin).toBe(true);
+  expect(live.spliceFrom(expanded)?.[0]).toBeGreaterThanOrEqual(0);
+  store.runs.update((all) => ({ ...all, live: { ...all.live, text: "two" } }));
+  expect(rows().spliceFrom(live)).toEqual([6, 3, 3]);
+  expect(store.historyReads).toBe(reads);
+  store.runs.update((all) => ({ ...all, live: { ...all.live, text: "" } }));
+  const pending = rows();
+  const last = pending.length - 1;
+  expect(pending.at(last).key).toBe("step-live-tool-cmd");
+  expect(pending.at(last).track?.nestEnd).toBe(true);
+  expect(pending.at(last).track?.nestRejoin).toBeUndefined();
+});
+
+
+test("Nested steps never rejoin an unrelated live run", () => {
+  const store = makeStore(threeMessages);
+  const runA = activeRun("run-a", "");
+  runA.tools = [{ callId: "read", title: "Read", status: "running" }];
+  const runB = activeRun("run-b", "second");
+  store.runs.set({ "run-a": runA, "run-b": runB });
+  const rows = conversationRows(store)();
+  const step = rows.at(4);
+  expect(step.key).toBe("step-run-a-tool-read");
+  expect(step.track?.nestEnd).toBe(true);
+  expect(step.track?.nestRejoin).toBeUndefined();
+  expect(rows.at(5).kind).toBe("run");
+  expect(rows.at(5).track).toBeUndefined();
 });

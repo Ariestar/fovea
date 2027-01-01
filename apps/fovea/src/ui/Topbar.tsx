@@ -1,7 +1,7 @@
 import { Image, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { TitleBar } from "nsh/base";
-import { Dot, Glyph, Press, hint, IconButton } from "./atoms";
+import { Glyph, Press, hint, IconButton } from "./atoms";
 import { MorphSource, openMorphPage } from "./Morph";
 import foveaIcon from "./icons/fovea.svg";
 import { InlineTitle } from "./InlineTitle";
@@ -19,7 +19,6 @@ export interface TopbarProps {
   onToggleSpotlight: () => void;
   onOpenPalette: () => void;
   onCloseSettings: () => void;
-  onOpenWorktree: () => void;
   onToggleSidebar: () => void;
   onToggleRight: () => void;
   onOpenHome: () => void;
@@ -56,17 +55,17 @@ export function Topbar(props: TopbarProps) {
       <View class="w-full flex-row items-center" style={{ height: 48 }}>
         <If when={showBrand()}>
           <View
-            class="shrink-0 flex-row items-center gap-[9px] px-[16px] bg-sidebar"
+            class="shrink-0 flex-row items-center gap-2 px-4 bg-sidebar"
             style={{ width: props.sidebarWidth, height: "100%" }}
           >
-            <View class="w-[26px] h-[26px] rounded-(--radius-control) items-center justify-center bg-ink">
-              <Image src={foveaIcon} class="w-[21px] h-[21px] tint-current text-background" accessible={false} />
+            <View class="w-7 h-7 rounded-(--radius-control) items-center justify-center bg-primary">
+              <Image src={foveaIcon} class="w-5 h-5 tint-current text-primary-foreground" accessible={false} />
             </View>
             <Text class="text-(--size-title) font-semibold tracking-[-0.02em] text-ink">Fovea</Text>
           </View>
         </If>
 
-        <View class={`flex-1 min-w-0 flex-row items-center ${props.compact ? "gap-[2px] px-[6px]" : "gap-[4px] px-[12px]"}`} style={{ height: "100%" }}>
+        <View class={`flex-1 min-w-0 flex-row items-center ${props.compact ? "gap-0.5 px-2" : "gap-1 px-3"}`} style={{ height: "100%" }}>
           <If when={props.settingsOpen}>
             <IconButton testID="settings-close" mark="←" label={t("settings.nav.back")} onPress={props.onCloseSettings} />
             <Text class="text-(--size-title) font-semibold text-ink">{t("settings.title")}</Text>
@@ -89,7 +88,7 @@ export function Topbar(props: TopbarProps) {
                   testID="home-chip"
                   label={`${t("a11y.switchHome")} · ${store.home()?.name ?? ""}`}
                   tooltip={hint(`${t("a11y.switchHome")} · ${store.home()?.name ?? ""}`)}
-                  class={props.compact ? "h-[32px] px-[4px]" : "h-[32px] px-[8px] gap-[5px] min-w-0 justify-start"}
+                  class={props.compact ? "h-7 px-1" : "h-7 px-2 gap-1 min-w-0 justify-start rounded-(--radius-control)"}
                 >
                   <Text class="shrink min-w-0 text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
                     {store.home()?.name ?? t("settings.home.disconnected")}
@@ -101,21 +100,23 @@ export function Topbar(props: TopbarProps) {
               <Text class="text-(--size-caption) text-subtle">/</Text>
             </If>
 
-            <View testID="topbar-path" class="flex-row items-center gap-[4px] min-w-0 flex-1 pr-[2px]" style={pathMotion.style}>
+            <View testID="topbar-path" class="flex-row items-center gap-1 min-w-0 flex-1 pr-0.5" style={pathMotion.style}>
               <If when={parent()}>
                 <Press
                   testID="parent-line"
                   label={t("a11y.backToParent")}
                   tooltip={hint(t("a11y.backToParent"))}
-                  class="h-[32px] max-w-[38%] px-[6px]"
+                  class="h-7 max-w-[38%] px-1.5 rounded-(--radius-control)"
                   onPress={() => {
                     const source = parent();
                     if (source) void store.selectConversation(source.id);
                   }}
                 >
-                  <Text class="text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
-                    {props.compact ? "←" : parent()?.title}
-                  </Text>
+                  <If when={props.compact} else={
+                    <Text class="text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>{parent()?.title}</Text>
+                  }>
+                    <Glyph mark="←" />
+                  </If>
                 </Press>
                 <Text class="text-(--size-caption) text-subtle">/</Text>
               </If>
@@ -145,32 +146,30 @@ export function Topbar(props: TopbarProps) {
               </If>
             </View>
 
-            <IconButton
-              testID="top-search"
-              mark="⌕"
-              label={t("sidebar.commands")}
-              onPress={props.onOpenPalette}
-            />
+            <If when={props.compact || !props.sidebarVisible}>
+              <IconButton
+                testID="top-search"
+                mark="⌕"
+                label={t("sidebar.commands")}
+                onPress={props.onOpenPalette}
+              />
+            </If>
 
             <If when={!props.compact && !props.sidebarVisible}>
               <If when={online()}>
-                <MorphSource id="topbar:branch" class="shrink-0 flex-row items-center">
-                  <IconButton
-                    testID="new-branch-top"
-                    mark="＋"
-                    label={t("a11y.newBranch")}
-                    onPress={() => openMorphPage("topbar:branch", props.onOpenBranch)}
-                  />
-                </MorphSource>
+                <IconButton
+                  testID="new-branch-top"
+                  mark="＋"
+                  label={t("a11y.newBranch")}
+                  onPress={props.onOpenBranch}
+                />
               </If>
-              <MorphSource id="topbar:think" class="shrink-0 flex-row items-center">
-                  <IconButton
-                    testID="top-think"
-                    mark="✳"
-                    label={t("dialog.think.title")}
-                    onPress={() => openMorphPage("topbar:think", props.onOpenThink)}
-                  />
-                </MorphSource>
+              <IconButton
+                testID="top-think"
+                mark="✳"
+                label={t("dialog.think.title")}
+                onPress={props.onOpenThink}
+              />
               <MorphSource id="topbar:stash" class="shrink-0 flex-row items-center">
                   <IconButton
                     testID="top-stash"
@@ -188,21 +187,12 @@ export function Topbar(props: TopbarProps) {
                   />
                 </MorphSource>
             </If>
-            <If when={online()}>
-              <MorphSource id="topbar:worktree" class="shrink-0 flex-row items-center">
-                <IconButton
-                  testID="open-worktree"
-                  mark="⑃"
-                  label={t("a11y.openWorktree")}
-                  onPress={() => openMorphPage("topbar:worktree", props.onOpenWorktree)}
-                />
-              </MorphSource>
-            </If>
+
             <If when={online() && store.conversation()}>
               <IconButton testID="quick-fork" mark="⑂" label={t("a11y.newChildBranch")} onPress={() => store.beginBranch()} />
             </If>
 
-            <View class="w-px h-[16px] bg-rule mx-[4px]" />
+            <View class="w-px h-4 bg-rule mx-1" />
             <IconButton
               mark="focus"
               label={props.spotlight ? t("topbar.exitFocus") : t("topbar.focus")}
@@ -226,9 +216,8 @@ export function Topbar(props: TopbarProps) {
                       ? t("dialog.connect.connecting")
                       : t("dialog.connect.title"),
                   )}
-                  class="h-[32px] px-[9px] gap-[6px] rounded-full"
+                  class="h-8 px-2.5 gap-1.5 rounded-full border border-rule-soft bg-card"
                 >
-                  <Dot tone={store.connection() === "connecting" ? "run" : "idle"} />
                   <Text class="text-(--size-label) text-muted-foreground">
                     {store.connection() === "connecting" ? t("dialog.connect.connecting") : t("dialog.connect.connect")}
                   </Text>

@@ -91,7 +91,7 @@ export function TerminalTab(props: { store: FoveaStore }) {
   const editing = signal<string | null>(null);
   const draft = signal("");
   const closing = signal<string | null>(null);
-  const title = (id: string) => store.terminals()[id]?.tabTitle ?? t("terminal.title");
+  const title = (id: string) => store.terminals()[id]?.tabTitle ?? "";
   const focusShell = () => focusRequest.update((n) => n + 1);
   const rename = (id: string) => {
     store.selectTerminal(id);
@@ -133,8 +133,8 @@ export function TerminalTab(props: { store: FoveaStore }) {
   return (
     <View class="flex-1 min-h-0 flex-col" style={motion.style}>
       <If when={active()}>
-        <View class="flex-row items-center gap-[6px] px-(--space-panel) py-[8px] border-b border-rule-soft">
-          <Scroll horizontal class="flex-1 min-w-0 h-[30px]" contentClass="flex-row items-center gap-[4px]">
+        <View class="flex-row items-center gap-1.5 px-(--space-panel) py-2 border-b border-rule-soft">
+          <Scroll horizontal class="flex-1 min-w-0 h-[30px]" contentClass="flex-row items-center gap-1">
             <Each of={sessions()} key={(session) => session.id}>
               {(session, index) => (
                 <If when={editing() === session().id} else={
@@ -165,7 +165,7 @@ export function TerminalTab(props: { store: FoveaStore }) {
                           focusShell();
                         }
                       }}
-                      class={`shrink-0 h-[26px] px-[8px] gap-[4px] ${active()?.id === session().id ? "bg-surface-2" : ""}`}
+                      class={`shrink-0 h-[26px] px-2 gap-1 ${active()?.id === session().id ? "bg-surface-2" : ""}`}
                     >
                       <Glyph mark=">_" />
                       <Text class="max-w-[144px] text-(--size-caption) text-ink" style={{ numberOfLines: 1 }}>
@@ -183,7 +183,7 @@ export function TerminalTab(props: { store: FoveaStore }) {
                     onKeyPress={({ key }) => {
                       if (key === "Escape") { finishRename(session().id); focusShell(); }
                     }}
-                    class="w-[132px] h-[26px] px-[6px] text-(--size-caption) text-ink"
+                    class="w-[132px] h-[26px] px-1.5 text-(--size-caption) text-ink"
                   />
                 </If>
               )}
@@ -202,25 +202,25 @@ export function TerminalTab(props: { store: FoveaStore }) {
           }} />
         </View>
         <If when={closing() && closing() === active()?.id}>
-          <View class="flex-col gap-[6px] px-(--space-panel) py-[8px] bg-surface-2"
+          <View class="flex-col gap-1.5 px-(--space-panel) py-2 bg-surface-2"
             captureKeys={["escape"]} onKeyDown={({ key }) => {
               if (key === "Escape") { closing.set(null); focusShell(); }
             }}>
             <Text accessibilityLiveRegion="assertive" class="text-(--size-label) text-ink">
               {t("terminalTabs.warning", { name: title(closing() ?? "") })}
             </Text>
-            <View class="flex-row items-center justify-end gap-[6px]">
-              <Press testID="terminal-close-cancel" label={t("common.cancel")} class="h-[28px] px-[8px]"
+            <View class="flex-row items-center justify-end gap-1.5">
+              <Press testID="terminal-close-cancel" label={t("common.cancel")} variant="ghost" size="xs"
                 onPress={() => { closing.set(null); focusShell(); }}>
-                <Text class="text-(--size-caption) text-ink">{t("common.cancel")}</Text>
+                <Text class="text-(--size-caption) text-muted-foreground">{t("common.cancel")}</Text>
               </Press>
-              <Press testID="terminal-close-confirm" label={t("terminalTabs.stop")} class="h-[28px] px-[8px]"
+              <Press testID="terminal-close-confirm" label={t("terminalTabs.stop")} variant="danger" size="xs"
                 onPress={() => {
                   const id = closing();
                   closing.set(null);
                   if (id && id === active()?.id) store.closeTerminal(id);
                 }}>
-                <Text class="text-(--size-caption) text-danger font-medium">{t("terminalTabs.stop")}</Text>
+                <Text class="text-(--size-caption) font-medium">{t("terminalTabs.stop")}</Text>
               </Press>
             </View>
           </View>
@@ -228,7 +228,7 @@ export function TerminalTab(props: { store: FoveaStore }) {
       </If>
 
       <If when={active()?.error}>
-        <Text class="px-(--space-panel) py-[6px] text-(--size-caption) text-danger" style={{ numberOfLines: 3 }}>
+        <Text class="px-(--space-panel) py-1.5 text-(--size-caption) text-danger" style={{ numberOfLines: 3 }}>
           {active()?.error ?? ""}
         </Text>
       </If>
@@ -237,19 +237,19 @@ export function TerminalTab(props: { store: FoveaStore }) {
         when={active()}
         else={
           <If when={store.agent()}>
-            <View class="flex-1 flex-col items-center justify-center px-[20px]">
-              <View class="w-full max-w-[268px] flex-col items-center gap-[12px] px-[20px] py-[20px]">
+            <View class="flex-1 flex-col items-center justify-center px-5">
+              <View class="w-full max-w-[268px] flex-col items-center gap-3 px-5 py-5">
                 <View class="w-[38px] h-[38px] items-center justify-center rounded-(--radius-inner) bg-surface-2">
                   <Glyph mark=">_" class="text-ink" style={{ width: 18, height: 18 }} />
                 </View>
                 <Text class="text-(--size-body) font-medium text-ink">{t("terminal.openTitle")}</Text>
-                <Press primary
+                <Press variant="primary"
                   testID="terminal-open"
                   label={t("terminal.open")}
                   onPress={openTerminal}
-                  class="mt-[2px] h-[30px] px-[14px] rounded-(--radius-control)"
+                  class="mt-0.5"
                 >
-                  <Text class="text-(--size-caption) text-background font-medium">{t("terminal.open")}</Text>
+                  <Text class="text-(--size-label) font-medium">{t("terminal.open")}</Text>
                 </Press>
               </View>
             </View>

@@ -255,7 +255,8 @@ impl Client {
             .expect("connect to fovead");
         stream
             .send(WsMessage::text(
-                json!({"type":"auth","token":token}).to_string(),
+                json!({"type":"auth","token":token,"protocolVersion":1,"capabilities":[]})
+                    .to_string(),
             ))
             .await
             .expect("send auth");
@@ -265,7 +266,10 @@ impl Client {
             inbox: VecDeque::new(),
         };
         let ready = client.recv_raw().await;
-        assert_eq!(ready, json!({"type":"ready"}));
+        assert_eq!(
+            ready,
+            json!({"type":"ready","protocolVersion":1,"capabilities":[]})
+        );
         client
     }
 

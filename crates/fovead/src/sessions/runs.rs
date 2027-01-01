@@ -39,7 +39,7 @@ impl Sessions {
     /// A prompt is rejected while the session still has an active run, while
     /// `id` collides with a retained run, or when a resource limit is reached.
     /// Failures after the run is accepted are reported as an `error` event.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub async fn prompt(
         &self,
         home_id: String,
@@ -49,31 +49,6 @@ impl Sessions {
         id: String,
         text: String,
     ) -> anyhow::Result<mpsc::Receiver<Value>> {
-        self.prompt_with_permission(
-            home_id,
-            conversation_id,
-            agent_id,
-            agent,
-            id,
-            text,
-            PermissionMode::Ask,
-        )
-        .await
-    }
-
-    /// Like [`Sessions::prompt`], with an explicit per-prompt permission mode.
-    /// The mode applies to this prompt only; it is not stored on the session.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn prompt_with_permission(
-        &self,
-        home_id: String,
-        conversation_id: String,
-        agent_id: String,
-        agent: Agent,
-        id: String,
-        text: String,
-        permission_mode: PermissionMode,
-    ) -> anyhow::Result<mpsc::Receiver<Value>> {
         self.prompt_with_session(
             home_id,
             conversation_id,
@@ -81,7 +56,7 @@ impl Sessions {
             agent,
             id,
             text,
-            permission_mode,
+            PermissionMode::Ask,
             None,
             None,
             Vec::new(),
@@ -90,8 +65,8 @@ impl Sessions {
         .await
     }
 
-    /// Like [`Sessions::prompt_with_permission`], carrying an optional ACP
-    /// session id to load when a fresh agent process is started.
+    /// Like [`Sessions::prompt`], carrying an optional ACP session id to load
+    /// when a fresh agent process is started.
     #[allow(clippy::too_many_arguments)]
     pub async fn prompt_with_session(
         &self,

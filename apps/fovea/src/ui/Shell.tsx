@@ -1,22 +1,23 @@
 import { Clipboard, effect, keymap, signal, Text, untracked, View, windowSize } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh-ui";
+import { TitleBar } from "nsh/base";
 import type { JSX, ViewRef } from "nsh";
 import { DirectiveDialog, InstructionDetailDialog } from "./Attention";
 import { IconButton } from "./atoms";
 import { CommandPalette } from "./CommandPalette";
 import { openMessageMenu } from "./ContextMenu";
 import { KeyboardShortcuts } from "./KeyboardShortcuts";
-import { BranchDialog, ConnectDialog, HomeDialog, ResetSessionDialog, ReturnNoteDialog, StashDialog, ThinkDialog } from "./dialogs";
-import type { BranchSeed } from "./dialogs";
+import { ConnectDialog, HomeDialog, ResetSessionDialog, ReturnNoteDialog, StashDialog } from "./dialogs";
 import { Conversation } from "./Conversation";
 import { MergeDialog } from "./Merge";
 import type { MergeSeed } from "./Merge";
 import { createPresence, dimStyle, layoutReflow, pageMorphKey, transitionStyle } from "./motion";
 import { RightPanel } from "./RightPanel";
+import { DockPanelContent, dockPanelTitle } from "./workspace/DockWorkspace";
+import type { DockPanel } from "../runtime/dock";
 import { PullRequestPage } from "./workspace/PullRequestPage";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
-import { Worktree } from "./Worktree";
 import { SettingsPage } from "./SettingsPage";
 import type { SettingsSection } from "./SettingsPage";
 import type { PaletteCommand } from "./CommandPalette";
@@ -43,13 +44,10 @@ export function Shell(props: { store: FoveaStore }) {
   };
   const connectOpen = signal(false);
   const homeOpen = signal(false);
-  const thinkOpen = signal(false);
   const stashOpen = signal(false);
-  const branchOpen = signal(false);
   const directiveOpen = signal(false);
   const palette = signal<"commands" | "files" | null>(null);
   const shortcutsOpen = signal(false);
-  const worktreeOpen = signal(false);
   const settingsOpen = signal(false);
   const settingsSection = signal<SettingsSection>("appearance");
   const spotlight = store.spotlight;
@@ -57,22 +55,20 @@ export function Shell(props: { store: FoveaStore }) {
   const instructionId = signal<string | null>(null);
   const returnNoteOpen = signal(false);
   const resetSessionOpen = signal(false);
-  const branchSeed = signal<BranchSeed | null>(null);
   const mergeSeed = signal<MergeSeed | null>(null);
   const online = () => store.connection() === "online";
   const prDetailOpen = store.prDetailOpen;
+  const maximizedDock = store.maximizedDock;
   const dialogOpen = () =>
     directiveOpen() ||
     mergeSeed() !== null ||
-    branchOpen() ||
     homeOpen() ||
     connectOpen() ||
-    thinkOpen() ||
     stashOpen() ||
-    worktreeOpen() ||
     returnNoteOpen() ||
     resetSessionOpen() ||
-    prDetailOpen();
+    prDetailOpen() ||
+    maximizedDock() !== null;
   const overlayOpen = () =>
     dialogOpen() ||
     palette() !== null ||
@@ -80,17 +76,15 @@ export function Shell(props: { store: FoveaStore }) {
     settingsOpen() ||
     instructionId() !== null;
   const modalPage = (): string | null => {
+    if (maximizedDock()) return "dock";
     if (palette() !== null) return "palette";
     if (shortcutsOpen()) return "shortcuts";
     if (mergeSeed() !== null) return "merge";
-    if (worktreeOpen()) return "worktree";
     if (directiveOpen()) return "directive";
     if (resetSessionOpen()) return "reset";
     if (prDetailOpen()) return "pr";
     if (returnNoteOpen()) return "return";
     if (stashOpen()) return "stash";
-    if (thinkOpen()) return "think";
-    if (branchOpen()) return "branch";
     if (homeOpen()) return "home";
     if (connectOpen()) return "connect";
     return null;
@@ -166,7 +160,7 @@ export function Shell(props: { store: FoveaStore }) {
         if (!overlayOpen()) stashOpen.set(true);
       },
       t: () => {
-        if (!overlayOpen()) thinkOpen.set(true);
+        if (!overlayOpen()) startBlank();
       },
       f: () => {
         if (!overlayOpen()) toggleSpotlight();
@@ -223,7 +217,13 @@ export function Shell(props: { store: FoveaStore }) {
   keymap.bind(
     "escape",
     () => {
+      if (maximizedDock()) {
+        maximizedDock.set(null);
+        return;
+      }
       if (modalPage() !== null) return;
+      if (compact() && mobileNav()) { mobileNav.set(false); return; }
+      if (compact() && rightOpen() && !settingsOpen()) { closeInspector(); return; }
       if (settingsOpen()) {
         settingsOpen.set(false);
         return;
@@ -236,6 +236,9 @@ export function Shell(props: { store: FoveaStore }) {
   let center: ViewRef | null = null;
   const reflowCenter = () => center?.animateLayout(layoutReflow("fast"));
   const desktop = () => !compact();
+  effect(() => {
+    if (desktop()) mobileNav.set(false);
+  });
   const desktopSidebar = createPresence(() => !sidebarHidden(), {
     enabled: desktop,
     onReflow: reflowCenter,
@@ -255,11 +258,15 @@ export function Shell(props: { store: FoveaStore }) {
 
   let drag: { x: number; y: number } | null = null;
   const toggleSidebar = () => {
-    if (compact()) mobileNav.set(!mobileNav());
+    if (compact()) {
+      closeInspector();
+      mobileNav.set(!mobileNav());
+    }
     else sidebarHidden.set(!sidebarHidden());
   };
 
   const toggleRight = () => {
+    mobileNav.set(false);
     if (rightOpen()) closeInspector();
     else rightOpen.set(true);
   };
@@ -312,7 +319,7 @@ export function Shell(props: { store: FoveaStore }) {
       hint: "T",
       icon: "✳",
       keywords: ["think", "contemplate", "沉思"],
-      run: () => thinkOpen.set(true),
+      run: startBlank,
     },
     {
       id: "directive",
@@ -385,14 +392,6 @@ export function Shell(props: { store: FoveaStore }) {
       run: focusComposer,
     },
     {
-      id: "worktree",
-      label: t("command.worktree"),
-      icon: "⑃",
-      keywords: ["worktree", "branches", "overview", "graph", "分支", "总览"],
-      disabled: !online(),
-      run: () => worktreeOpen.set(true),
-    },
-    {
       id: "spotlight",
       label: t("command.focus"),
       hint: "F",
@@ -426,8 +425,8 @@ export function Shell(props: { store: FoveaStore }) {
     ...(online()
       ? store.conversations().map((branch) => ({
           id: `branch-${branch.id}`,
-          label: `${t("command.branch")} · ${branch.title || t("branch.untitledIdea")}`,
-          icon: "⑂",
+          label: branch.title ? `${t("command.branch")} · ${branch.title}` : t("command.branch"),
+          icon: "⑂" as const,
           keywords: ["branch", "switch", "jump", "分支", "切换", "跳转", branch.id],
           run: () => {
             settingsOpen.set(false);
@@ -446,16 +445,30 @@ export function Shell(props: { store: FoveaStore }) {
     }
   });
 
-  const openBranch = (seed: BranchSeed | null) => {
-    branchSeed.set(seed);
-    branchOpen.set(true);
+  const startBlank = () => {
+    if (!online()) {
+      store.showNotice(t("store.connectToCreateBranch"));
+      return;
+    }
+    void store.createConversation({ title: t("topbar.newChat"), parentId: null, messageIds: [] }).then((created) => {
+      if (created) focusComposer();
+    });
+  };
+
+  const openBranch = (seed: { messageId?: string } | null) => {
+    if (seed?.messageId) {
+      store.beginBranch(seed.messageId);
+      focusComposer();
+      return;
+    }
+    startBlank();
   };
 
   const sidebar = (onNavigate?: () => void): JSX.Element => (
     <Sidebar
       store={store}
       onOpenBranch={() => { onNavigate?.(); openBranch(null); }}
-      onOpenThink={() => { onNavigate?.(); thinkOpen.set(true); }}
+      onOpenThink={() => { onNavigate?.(); startBlank(); }}
       onOpenStash={() => { onNavigate?.(); stashOpen.set(true); }}
       onOpenDirective={() => { onNavigate?.(); directiveOpen.set(true); }}
       onOpenPalette={() => { onNavigate?.(); palette.set("commands"); }}
@@ -492,22 +505,24 @@ export function Shell(props: { store: FoveaStore }) {
           sidebarWidth={store.sidebarWidth()}
           onToggleSpotlight={toggleSpotlight}
           onOpenPalette={() => palette.set("commands")}
-          onOpenWorktree={() => worktreeOpen.set(true)}
           onToggleSidebar={toggleSidebar}
           onToggleRight={toggleRight}
           onOpenHome={() => homeOpen.set(true)}
           onOpenConnect={() => connectOpen.set(true)}
-          onOpenThink={() => thinkOpen.set(true)}
+          onOpenThink={startBlank}
           onOpenStash={() => stashOpen.set(true)}
           onOpenBranch={() => openBranch(null)}
           onOpenDirective={() => directiveOpen.set(true)}
         />
 
-        <View class="flex-1 min-h-0 flex-row">
+        <View class="relative flex-1 min-h-0 flex-row">
           <If
             when={settingsOpen()}
             else={
-              <View class="flex-1 min-h-0 flex-row">
+              <View class="flex-1 min-h-0 flex-row"
+                accessibilityElementsHidden={compact() && (mobileNav() || rightOpen())}
+                importantForAccessibility={compact() && (mobileNav() || rightOpen()) ? "no-hide-descendants" : "auto"}
+                style={{ pointerEvents: compact() && (mobileNav() || rightOpen()) ? "none" : "auto" }}>
                 <ResizablePanelGroup
                   class="flex-1 min-h-0"
                   axis="horizontal"
@@ -631,7 +646,6 @@ export function Shell(props: { store: FoveaStore }) {
                           <RightPanel
                             store={store}
                             open={rightOpen()}
-                            onOpenInstruction={(id) => { instructionId.set(id); }}
                             wide={wideInspector()}
                             onToggleWide={reviewWidth() > store.rightWidth() + 48 || wideInspector() ? toggleInspectorWidth : undefined}
                             onClose={closeInspector}
@@ -653,31 +667,31 @@ export function Shell(props: { store: FoveaStore }) {
               onOpenHome={() => homeOpen.set(true)}
             />
           </If>
-        </View>
 
-        <If when={compact() && mobileNav()}>
-          <View
-            testID="compact-nav-page"
-            class="flex-col bg-sidebar"
-            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 90 }}
-          >
-            <View class="h-[48px] shrink-0 flex-row items-center gap-[10px] px-[12px] border-b border-rule-soft">
-              <IconButton testID="compact-nav-close" onPress={() => mobileNav.set(false)} label={t("common.back")} mark="←" />
-              <Text class="text-(--size-title) font-semibold text-ink">{store.home()?.name ?? "Fovea"}</Text>
+          <If when={compact() && mobileNav()}>
+            <View
+              testID="compact-nav-page"
+              class="flex-col bg-sidebar"
+              style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 90 }}
+            >
+              <View class="h-12 shrink-0 flex-row items-center gap-2 border-b border-rule-soft px-3">
+                <IconButton testID="compact-nav-close" onPress={() => mobileNav.set(false)} label={t("common.back")} mark="←" />
+                <Text class="text-(--size-title) font-semibold text-ink">{store.home()?.name ?? ""}</Text>
+              </View>
+              <View class="flex-1 min-h-0">{sidebar(() => mobileNav.set(false))}</View>
             </View>
-            <View class="flex-1 min-h-0">{sidebar(() => mobileNav.set(false))}</View>
-          </View>
-        </If>
+          </If>
 
-        <If when={compact() && rightOpen()}>
-          <View
-            testID="compact-workspace-page"
-            class="flex-col bg-background"
-            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 90 }}
-          >
-            <RightPanel store={store} open onClose={closeInspector} onOpenInstruction={(id) => instructionId.set(id)} />
-          </View>
-        </If>
+          <If when={compact() && rightOpen() && !settingsOpen()}>
+            <View
+              testID="compact-workspace-page"
+              class="flex-col bg-background"
+              style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 90 }}
+            >
+              <RightPanel store={store} open onClose={closeInspector} onOpenInstruction={(id) => { closeInspector(); instructionId.set(id); }} />
+            </View>
+          </If>
+        </View>
       </View>
 
       <ConnectDialog
@@ -686,18 +700,6 @@ export function Shell(props: { store: FoveaStore }) {
         onOpenChange={(open) => connectOpen.set(open)}
       />
       <HomeDialog store={store} open={homeOpen()} onOpenChange={(open) => homeOpen.set(open)} />
-      <If when={branchOpen()}>
-        <BranchDialog
-          store={store}
-          open
-          seed={branchSeed()}
-          onOpenChange={(open) => {
-            branchOpen.set(open);
-            if (!open) branchSeed.set(null);
-          }}
-        />
-      </If>
-      <ThinkDialog store={store} open={thinkOpen()} onOpenChange={(open) => thinkOpen.set(open)} />
       <StashDialog store={store} open={stashOpen()} onOpenChange={(open) => stashOpen.set(open)} />
       <ReturnNoteDialog
         store={store}
@@ -711,13 +713,6 @@ export function Shell(props: { store: FoveaStore }) {
       />
       <If when={directiveOpen()}>
         <DirectiveDialog store={store} onClose={() => directiveOpen.set(false)} />
-      </If>
-      <If when={worktreeOpen()}>
-        <Worktree
-          store={store}
-          onClose={() => worktreeOpen.set(false)}
-          onSelect={(id) => void store.selectConversation(id)}
-        />
       </If>
       <PullRequestPage store={store} open={prDetailOpen()} onClose={() => prDetailOpen.set(false)} />
       <If when={mergeSeed()}>
@@ -739,6 +734,31 @@ export function Shell(props: { store: FoveaStore }) {
           onMore={() => void store.workbench.loadWorkspaceIndex(true)}
           onClose={() => palette.set(null)}
         />
+      </If>
+      <If when={maximizedDock() !== null}>
+        <View
+          testID="dock-maximized-page"
+          class="flex-1 min-h-0 flex-col bg-canvas"
+          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 120 }}
+        >
+          <TitleBar class="shrink-0 bg-background border-b border-rule-soft">
+            <View class="w-full h-[48px] flex-row items-center gap-2 px-3">
+              <IconButton testID="dock-maximize-close" mark="←" label={t("dock.restore")} onPress={() => maximizedDock.set(null)} />
+              <Text class="flex-1 min-w-0 text-(--size-title) font-semibold text-ink" style={{ numberOfLines: 1 }}>
+                {dockPanelTitle(maximizedDock() as DockPanel)}
+              </Text>
+            </View>
+          </TitleBar>
+          <View class="flex-1 min-h-0">
+            {DockPanelContent(store, maximizedDock() as DockPanel, {
+              visible: true,
+              onOpenInstruction: (id) => {
+                maximizedDock.set(null);
+                instructionId.set(id);
+              },
+            })}
+          </View>
+        </View>
       </If>
     </View>
   );

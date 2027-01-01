@@ -23,14 +23,8 @@ export interface LocalHandshake {
   serve: boolean;
 }
 
-const logs: string[] = [];
 let lastError: string | null = null;
 const stopping = new WeakMap<LocalDaemonHandle, Promise<void>>();
-
-/** Recent local daemon diagnostics; never contains the in-memory token. */
-export function localDaemonLogs(): string[] {
-  return logs.slice();
-}
 
 export function lastLocalDaemonError(): string | null {
   return lastError;
@@ -147,8 +141,6 @@ export async function startLocalDaemon(
   try {
     child.on?.("stderr", (line: string) => {
       if (line.length > 400) return;
-      logs.push(line);
-      if (logs.length > 100) logs.shift();
       if (line.trim().length > 0) lastError = line.trim();
     });
   } catch {

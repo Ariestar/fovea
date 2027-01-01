@@ -34,6 +34,14 @@ function authFrame(token: string) {
   };
 }
 
+function authReady() {
+  return {
+    type: "ready",
+    protocolVersion: PROTOCOL_VERSION,
+    capabilities: [...CLIENT_CAPABILITIES],
+  };
+}
+
 type Frame = Record<string, any>;
 
 interface FakeState {
@@ -107,7 +115,15 @@ function fakeFovead(options: FakeOptions = {}) {
             socket.data.authed = true;
             state.authenticated = true;
             if (options.authReply) options.authReply(socket, state);
-            else socket.send('{"type":"ready"}');
+            else {
+              socket.send(
+                JSON.stringify({
+                  type: "ready",
+                  protocolVersion: PROTOCOL_VERSION,
+                  capabilities: [...CLIENT_CAPABILITIES],
+                }),
+              );
+            }
           } else if (options.reject === "silent") {
             socket.terminate();
           } else {
@@ -341,7 +357,7 @@ describe("offline and configuration", () => {
       instances[0].onopen();
       expect(JSON.parse(instances[0].sent[0])).toEqual(authFrame(TOKEN));
 
-      instances[0].onmessage({ data: '{"type":"ready"}' });
+      instances[0].onmessage({ data: JSON.stringify(authReady()) });
       transport.send(prompt("p-remote"));
       expect(JSON.parse(instances[0].sent[1])).toEqual(prompt("p-remote"));
     } finally {
@@ -1332,8 +1348,8 @@ describe("server frame validation", () => {
   test("closes on a second ready", async () => {
     const fake = fakeFovead({
       authReply(socket) {
-        socket.send('{"type":"ready"}');
-        socket.send('{"type":"ready"}');
+        socket.send(JSON.stringify(authReady()));
+        socket.send(JSON.stringify(authReady()));
       },
       onRequest() {
         // Leave the prompt in flight.
@@ -2031,15 +2047,21 @@ describe("structured events and permission decisions", () => {
 });
 
 describe("handshake negotiation and structured errors", () => {
-  test("accepts a plain legacy ready and reports no negotiated capabilities", async () => {
-    const fake = fakeFovead();
+  test("rejects a ready frame without a protocol version", async () => {
+    const fake = fakeFovead({
+      authReply(socket) {
+        socket.send(JSON.stringify({ type: "ready" }));
+      },
+    });
     const transport = transportFor({ url: fake.url, token: TOKEN });
     const recorder = record(transport);
-    transport.send(prompt("p-legacy"));
-    await waitFor(() => fake.state.frames.some((frame) => frame.id === "p-legacy"), "legacy prompt");
-    expect(transport.protocolVersion).toBe(0);
-    expect(transport.capabilities).toEqual([]);
-    expect(recorder.errorFor("p-legacy")).toBeUndefined();
+    transport.send(prompt("p-unversioned"));
+    const error = await waitFor(
+      () => recorder.errorFor("p-unversioned"),
+      "unversioned ready error",
+    );
+    expect(error.message).toContain("ready.protocolVersion must be a positive safe integer");
+    expect(fake.state.frames.filter((frame) => frame.type === "prompt")).toHaveLength(0);
   });
 
   test("negotiates the protocol version and capabilities in an extended ready", async () => {

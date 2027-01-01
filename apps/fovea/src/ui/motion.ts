@@ -325,8 +325,3 @@ export function originIntent(origin: "top" | "bottom" | "left" | "right" | "cent
     case "center": return "pop";
   }
 }
-
-/** Compact trigger treatment for contextual chips inside the composer. */
-export const controlStyles = {
-  compactTrigger: "h-[28px] px-[6px] rounded-(--radius-control) text-(--size-label) text-muted-foreground hover:bg-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40",
-} as const;

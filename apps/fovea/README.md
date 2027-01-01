@@ -59,9 +59,9 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - 每个 Home 自带 Projects / Agents 配置：在设置 →「工作区与 Agent」中维护项目目录与 ACP Agent（可执行文件、参数、默认项目、模型、权限）；从 `fovead.json` 迁入的 Agent 首次启动时写入 Home，之后由存储与 UI 管理。新建 Home 也能直接配置项目与 Agent、创建首条分支并发送。
 - ACP Agent 会话：流式回复、折叠的流式思考（`agent_thought_chunk`）、工具调用、Plan、权限请求/决策、Ask/Full access 策略、取消；多个 Agent 会话独立运行。权限请求携带工具 kind、命令/参数详情、文件位置与统一 Diff 预览。模型选择通过 ACP `session/set_config_option` 应用，`config` / `available_commands_update` 声明按 `home::agent` 持久化并在重启后恢复，`commands` 事件把斜杠命令送到输入区；`available_commands_update` 声明的斜杠命令在输入 `/` 时按前缀过滤并可点击填入；`configOptions` 中的非模型 select 项（如 Reasoning）与 ACP `modes` 会话模式显示为输入区选择器，按对话持久化并在 prompt 前通过 `session/set_config_option` / `session/set_mode` 应用。
 - 对话执行范围：Composer 可切换项目、独立 Git Worktree、模型与 Ask / Full Access；范围持久化到对话，Workspace / Git / Terminal 与 Agent 进程按绑定的 worktree → project → Agent 默认项目解析工作目录，未隔离时回到项目目录。
-- ACP 会话与 Run 历史：命令面板可确认重置当前 Agent 会话 id（保留对话记录，下一条消息启动新会话）；按 `(conversation, agent, cwd)` 持久化 ACP session id，新进程启动时支持 `session/load` 恢复；Run 的正文、工具调用、Plan、状态与错误落库并在转写中恢复；窗口重新加载可发现活动 Run 并通过 `resume` 重挂载；daemon 重启会把未结束 Run 标记为中断。
+- ACP 会话与 Run 历史：命令面板可确认重置当前 Agent 会话 id（保留对话记录，下一条消息启动新会话）；按 `(conversation, agent, cwd)` 持久化 ACP session id，新进程启动时支持 `session/load` 恢复；Run 的正文、工具调用、Plan、状态与错误落库并在转写中恢复。主对话保留轨道节点，Agent 图标位于执行摘要的折叠位置：默认显示图标，悬停或键盘聚焦时变为方向箭头，点击展开或收起过程。Plan 与工具调用作为同一条正文轨道的较淡子层展开，子层从运行节点分出并汇入回答节点，使用更细的线条与更小的节点；仍在上运行时子层线以竖向虚线继续向下；已结束且有回答节点时直接汇入回答节点，没有后续节点时才以 Git 原点收束。工具详情在原步骤下展开。历史 Plan 与工具调用默认折叠，摘要显示进度、调用次数及失败项；窗口重新加载可发现活动 Run 并通过 `resume` 重挂载；daemon 重启会把未结束 Run 标记为中断。
 - 对话拓扑、Markdown 阅读、快速分叉、右键分叉菜单、证据查看与复制；焦点在消息上或全局 `Shift+F10` 均可打开消息操作菜单（含复制消息、分叉与 Park）。
-- 右栏 Workspace 是可持久化的递归 Dock：`Overview` / `Files` / `Git` / `Terminal` / `Preview` 面板可在任意水平或垂直方向递归拆分，标签支持拖拽跨窗格移动、同窗格排序、关闭、添加与最大化；非焦点窗格自动 dim；对话始终是不可关闭的锚点，伴随面板切换保留上一上下文，关闭可返回；布局是用户可保存/切换/删除的文档（默认布局 + 自定义布局），窄窗格拒绝横向硬拆，支持一键重置为单窗格；默认 Overview，先看 Agent 运行、待处理决策、变更和 PR 检查；文件编辑器只在需要时打开。文件目录浏览、全工作区路径搜索与文本内容搜索、代码查看与编辑保存（`Editor`）、新建空文件、安全重命名与两步确认删除；Git 工作区状态、逐文件与全量 Diff（`DiffView`）、逐文件及全部暂存/取消暂存、commit、非强制 push、提交历史与 commit patch、本地分支切换（脏工作树或运行中 Agent 会拒绝）；数据来自当前对话绑定的 worktree / project（回退 Agent 默认项目）。路径限定在工作区内；文件读取与写入上限 512 KiB、Diff 512 KiB 截断；保存为原子替换并校验打开时的版本，文件被外部改动时拒绝覆盖；未跟踪文件也能查看新增内容 Diff。
+- 右栏 Workspace 是可持久化的递归 Dock：`Overview` / `Files` / `Git` / `Terminal` / `Preview` 面板可在任意水平或垂直方向递归拆分，标签支持拖拽跨窗格移动、拖入窗格边缘水平/垂直拆分、同窗格排序、关闭、添加与全窗口最大化；非焦点窗格自动 dim；对话始终是不可关闭的锚点，伴随面板切换保留上一上下文，关闭可返回；布局是用户可保存/切换/删除的文档（默认布局 + 自定义布局），窄窗格拒绝横向硬拆，支持一键重置为单窗格；默认 Overview，先看 Agent 运行、待处理决策、变更和 PR 检查；文件编辑器只在需要时打开。文件目录浏览、全工作区路径搜索与文本内容搜索、代码查看与编辑保存（`Editor`）、新建空文件、安全重命名与两步确认删除；Git 工作区状态、逐文件与全量 Diff（`DiffView`）、逐文件及全部暂存/取消暂存、commit、非强制 push、提交历史与 commit patch、本地分支切换（脏工作树或运行中 Agent 会拒绝）；数据来自当前对话绑定的 worktree / project（回退 Agent 默认项目）。路径限定在工作区内；文件读取与写入上限 512 KiB、Diff 512 KiB 截断；保存为原子替换并校验打开时的版本，文件被外部改动时拒绝覆盖；未跟踪文件也能查看新增内容 Diff。
 - 桌面工作区可以上下分屏。宽度足够时，可临时加宽工作区，再恢复拖拽设定的宽度。文件树在没有文档时占满窗格，打开文件后可从路径栏收起或恢复。点击工作区分支名进入 Git，选中文件后先查看差异和批注，再提交。文件标签支持固定、拖动、前进与后退。编辑器和 Git 批注可一起追加到当前草稿。
 - 用 Control 加反引号切换终端面板。收起面板保留终端。双击或 `F2` 重命名，拖动或 `Alt+←/→` 排序。关闭运行中的终端需要确认。
 - `Terminal`：通过 `portable-pty` 在对话绑定的工作目录启动原生 Shell，输出由 `nsh/base` 的 `Terminal` 仿真渲染；输入在客户端按终端 FIFO 合批串行发送，尺寸同步；终端由 daemon 保留有界输出缓冲，断线重连后 `terminal.attach` 重放快照并继续推流，显式关闭或进程退出才结束。
@@ -72,7 +72,9 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - 全屏设置页：Appearance（含对话宽度与按模式配色）、Conversation、Notifications、Keyboard shortcuts、Workspace & Agents（项目/Agent 配置、项目目录检查、可执行文件 `--version` 检查、PATH 上 ACP adapter 自动发现、会话声明的模型展示）、Connection & Home（含本机 daemon 自动启动状态与诊断）、Storage & data、About。
 - Park / Parked、Contemplate、原生系统菜单、命令面板（含按标题/ID 跳转分支、复制当前分支 Markdown 记录、重置 Agent 会话与留下"回来先看"交接备注，备注在分支对话上方显示并可清除）。
 - 全局快捷键：`F6` / `Shift+F6` 在可见工作区之间切换、`Mod+K` 命令面板、`Mod+P` 按路径快速打开工作区文件、`P` Park、`T` Contemplate、`F` Spotlight、`?` / `Ctrl+/` 快捷键说明、`Esc` 关闭（输入时不抢焦点）。
-- Worktree 总览：从顶栏或命令面板查看当前 Home 的分支来源、运行中会话、本机错误、Needs you / Parked 统计和已配置 Agent 权限。
+- Git 按面板实际宽度布局。Changes 列表独立滚动，文件名优先显示，悬停可查看完整路径。内容区达到 800 pt 且有变更和 Diff 时，两者并排显示。部分 Stage 的文件在 All 下同时提供 Stage 和 Unstage。
+- 对话正文使用多轨分支图：直接分支挂在选取的最后一条已加载消息下，后代按父子关系展开。仅有实际 Merge 记录时绘制回流线；若来源节点不在当前图中，只显示 Merge 节点。轨道按可见关系复用。分支标题打开子会话，标题旁的箭头在原位按页读取执行记录。每条有消息来源的分支在原消息上独立显示一个小标记，不额外占行。点击只展开这条分支。可见分支显示活动 Run，历史 Run 按需展开。计划、工具、待决权限、可用的 Run Diff 和结果各自占用轨道节点。顺序基于 Run 快照的语义分组，不代表精确事件时间线；没有分支标识的全局指令不归入任意分支。
+- Sidebar 直接呈现递归分支树：父子连线、折叠时的后代数量、运行/错误状态、Snooze 和双击内联重命名；不再使用独立 Worktree 页面。搜索结果保留父级标题，跳转会展开目标路径。新建分支从顶部直接创建空白对话并在标题处内联命名；Contemplate 也创建可自由对话的空白会话。
 - Spotlight：聚焦当前对话，淡化侧栏次要操作、后台活动、工作区和较早的对话。需要处理的决策保持可见，输入框内按 `F` 不触发。
 - 断线自动重连：非预期断线按有界退避重连，重连后只对活动 run 发送 `resume { id, after }` 续传，不重发 prompt，并重新附着仍存活的终端；凭据只保留内存。
 
@@ -81,7 +83,7 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - `App.tsx` — 加载本机偏好并挂载客户端；没有隐藏连接通道。
 - `src/ui/` — 原生界面；`Shell` 负责外壳与页面状态，`PageDialog` 承载全页表面，`Conversation`、`Composer`、`Attention`、`RightPanel`、`SettingsPage`、`WorkspacePanel` 等按职责组织。
 - `src/connection.ts` — 连接生命周期、内存凭据、有界重连与 run 游标/续传。
-- `src/store.ts` — 与视图兼容的应用门面，组合对话、执行和偏好状态。
+- `src/store.ts` — 与视图对接的应用门面，组合对话、执行和偏好状态。
 - `src/runtime/workspace.ts` — 工作区文件、文档冲突、索引与 Git 的独立所有者；
 - `src/runtime/terminal.ts` — PTY 会话、输入合批与断线重连；`runs.ts`、`prompt-queue.ts`、`capabilities.ts` 管理执行实例、冻结目标队列与范围能力。
 - `src/local-daemon.ts` — app-owned `fovead --local` 启动、内存握手与幂等停止（不落盘/不入环境）。

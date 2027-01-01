@@ -135,6 +135,8 @@ test("a reader at the live edge stays at the last reply when the column narrows"
 test("entering a branch reveals its parent reference and returning marks the parent fork", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
+  await app.waitFor("id:fork-toggle-line_dark");
+  await app.press("id:fork-toggle-line_dark");
   await app.waitFor("id:fork-line_dark");
   await app.press("id:fork-line_dark");
   await app.waitFor("id:origin-strip");
@@ -174,6 +176,8 @@ test("reduced motion keeps the branch origin reference visible without travel", 
     clock: {},
   });
   await connect(app);
+  await app.waitFor("id:fork-toggle-line_dark");
+  await app.press("id:fork-toggle-line_dark");
   await app.waitFor("id:fork-line_dark");
   const clock = app.clock;
   if (!clock) throw new Error("expected a manual clock");

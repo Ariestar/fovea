@@ -3,24 +3,27 @@ import { TextView } from "nsh/base";
 import { t } from "nsh/i18n";
 
 /** Reading typography of message bodies, built on the theme's semantic tokens. */
+const prose = "text-(--size-reading) leading-[1.6]";
+const section = "text-(--size-title) leading-[1.4] font-semibold text-ink";
+const minorHeading = "text-(--size-reading) leading-[1.4] font-semibold text-ink";
 const CLASSES = {
-  root: "text-(--size-body) leading-[1.7] text-ink",
-  paragraph: "text-(--size-body) leading-[1.7] text-ink",
-  heading: "text-(--size-title) font-semibold text-ink",
-  heading1: "text-(--size-heading) font-semibold text-ink",
-  heading2: "text-(--size-title) font-semibold text-ink",
-  heading3: "text-(--size-title) font-semibold text-ink",
-  heading4: "text-(--size-body) font-semibold text-ink",
-  heading5: "text-(--size-label) font-semibold text-muted-foreground",
-  heading6: "text-(--size-label) font-semibold text-muted-foreground",
-  blockquote: "text-(--size-body) text-muted-foreground",
-  alert: "text-(--size-body) leading-[1.6]",
-  list: "text-(--size-body) leading-[1.7]",
-  listItem: "text-(--size-body) leading-[1.7]",
+  root: `${prose} text-ink`,
+  paragraph: `${prose} text-ink`,
+  heading: section,
+  heading1: "text-(--size-heading) leading-[1.25] font-semibold text-ink",
+  heading2: section,
+  heading3: minorHeading,
+  heading4: minorHeading,
+  heading5: minorHeading,
+  heading6: minorHeading,
+  blockquote: `${prose} text-muted-foreground`,
+  alert: prose,
+  list: prose,
+  listItem: prose,
   listMarker: "text-subtle",
-  code: "rounded-(--radius-control) bg-surface px-[4px] font-mono text-(--size-caption) text-ink",
-  codeBlock: "rounded-(--radius-control) border border-rule bg-surface",
-  codeBlockCode: "font-mono text-(--size-caption) leading-[1.6] text-ink",
+  code: "rounded-(--radius-control) bg-surface px-1 font-mono text-(--size-label) text-ink",
+  codeBlock: "rounded-(--radius-control) border border-rule-soft bg-surface",
+  codeBlockCode: "font-mono text-(--size-label) leading-[1.5] text-ink",
   strong: "font-semibold text-ink",
   emphasis: "italic",
   link: "text-ink underline",

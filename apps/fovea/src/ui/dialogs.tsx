@@ -1,17 +1,14 @@
 import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { PageDialog } from "./PageDialog";
-import { Badge, Dot, Glyph, Press } from "./atoms";
+import { Badge, Glyph, Press } from "./atoms";
 import { enterMotion, transitionStyle } from "./motion";
-import {
-  dialogActionClass,
-  fieldClass,
-  Labeled,
-} from "./dialogParts";
+import { fieldClass, Labeled } from "./dialogParts";
 import { restoreParkedThought } from "./stash";
+import { SectionGroup } from "./system";
 import type { StashItem } from "../model";
 import type { FoveaStore } from "../store";
-import { Checkbox, Input, Tabs, TabsList, TabsTrigger, Textarea } from "nsh-ui";
+import { Input, Textarea } from "nsh-ui";
 
 export function ConnectDialog(props: {
   store: FoveaStore;
@@ -41,56 +38,60 @@ export function ConnectDialog(props: {
       open={props.open}
       onOpenChange={(event) => close(event.open)}
       title={t("dialog.connect.title")}
-      leading={<Dot tone={store.connection() === "online" ? "ok" : "idle"} />}
       class="max-w-[620px]"
     >
-      <Labeled label={t("dialog.connect.address")}>
-        <Input
-          testID="connect-url"
-          accessibilityLabel={t("dialog.connect.address")}
-          value={url()}
-          onChange={(event) => url.set(event.value)}
-          placeholder="ws://127.0.0.1:47831/ws"
-          autoFocus
-          autoCapitalize="none"
-          autoCorrect={false}
-          class={fieldClass}
-        />
-      </Labeled>
+      <View class="flex-col gap-4 rounded-(--radius-panel) border border-rule-soft bg-card p-4">
+        <Labeled label={t("dialog.connect.address")}>
+          <Input
+            testID="connect-url"
+            accessibilityLabel={t("dialog.connect.address")}
+            value={url()}
+            onChange={(event) => url.set(event.value)}
+            placeholder="ws://127.0.0.1:47831/ws"
+            autoFocus
+            autoCapitalize="none"
+            autoCorrect={false}
+            class={fieldClass}
+          />
+        </Labeled>
 
-      <Labeled label={t("dialog.connect.token")}>
-        <Input
-          testID="connect-token"
-          accessibilityLabel={t("dialog.connect.token")}
-          value={token()}
-          onChange={(event) => token.set(event.value)}
-          placeholder={t("dialog.connect.tokenPlaceholder")}
-          masked
-          autoCapitalize="none"
-          autoCorrect={false}
-          onSubmit={() => {
-            void connect();
-          }}
-          class={fieldClass}
-        />
-      </Labeled>
+        <Labeled label={t("dialog.connect.token")}>
+          <Input
+            testID="connect-token"
+            accessibilityLabel={t("dialog.connect.token")}
+            value={token()}
+            onChange={(event) => token.set(event.value)}
+            placeholder={t("dialog.connect.tokenPlaceholder")}
+            masked
+            autoCapitalize="none"
+            autoCorrect={false}
+            onSubmit={() => {
+              void connect();
+            }}
+            class={fieldClass}
+          />
+        </Labeled>
 
-      <If when={store.connectionError()}>
-        <Text accessibilityLiveRegion="assertive" class="text-(--size-label) text-danger leading-[1.6]">
-          {store.connectionError() ?? ""}
-        </Text>
-      </If>
-      <If when={store.localDaemon().state === "failed" && store.localDaemon().detail}>
-        <Text accessibilityLiveRegion="assertive" class="text-(--size-caption) text-danger leading-[1.55]">
-          {t("dialog.connect.localFailed", { detail: store.localDaemon().detail ?? "" })}
-        </Text>
-      </If>
+        <If when={store.connectionError()}>
+          <View class="flex-row items-start gap-2 rounded-(--radius-control) bg-danger-bg px-3 py-2">
+            <Glyph mark="bell" class="text-danger" />
+            <Text accessibilityLiveRegion="assertive" class="flex-1 text-(--size-caption) leading-relaxed text-danger">
+              {store.connectionError() ?? ""}
+            </Text>
+          </View>
+        </If>
+        <If when={store.localDaemon().state === "failed" && store.localDaemon().detail}>
+          <Text accessibilityLiveRegion="assertive" class="text-(--size-caption) leading-relaxed text-danger">
+            {t("dialog.connect.localFailed", { detail: store.localDaemon().detail ?? "" })}
+          </Text>
+        </If>
 
-      <If when={store.connection() === "online"}>
-        <Text class="text-(--size-caption) text-muted-foreground">{t("dialog.connect.connected", { endpoint: store.endpoint() })}</Text>
-      </If>
+        <If when={store.connection() === "online"}>
+          <Text class="text-(--size-caption) text-subtle">{t("dialog.connect.connected", { endpoint: store.endpoint() })}</Text>
+        </If>
+      </View>
 
-      <View class="flex-row items-center gap-[6px] pt-[2px]">
+      <View class="flex-row items-center gap-2">
         <If when={store.connection() === "online"}>
           <Press
             onPress={() => {
@@ -98,25 +99,24 @@ export function ConnectDialog(props: {
               props.onOpenChange(false);
             }}
             label={t("dialog.connect.disconnect")}
-            class={`${dialogActionClass} border border-rule-soft`}
+            variant="outline"
           >
-            <Text class="text-(--size-label) text-muted-foreground">{t("dialog.connect.disconnect")}</Text>
+            <Text class="text-(--size-label) text-ink">{t("dialog.connect.disconnect")}</Text>
           </Press>
         </If>
         <View class="flex-1" />
-        <Press onPress={() => close(false)} label={t("common.cancel")} class={dialogActionClass}>
+        <Press onPress={() => close(false)} label={t("common.cancel")} variant="ghost">
           <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
         </Press>
-        <Press primary
+        <Press variant="primary"
           onPress={() => {
             void connect();
           }}
           disabled={busy()}
           testID="connect-submit"
           label={t("dialog.connect.connect")}
-          class="h-[30px] px-[14px]"
         >
-          <Text class="text-(--size-label) text-background font-medium">
+          <Text class="text-(--size-label) font-medium">
             {busy() ? t("dialog.connect.connecting") : t("dialog.connect.connect")}
           </Text>
         </Press>
@@ -155,28 +155,31 @@ export function HomeDialog(props: {
       leading={<Glyph mark="⌂" />}
       class="max-w-[620px]"
     >
-      <Each of={store.homes()} key={(home) => home.id}>
-        {(home) => (
-          <Press
-            onPress={() => {
-              void store.selectHome(home().id);
-              props.onOpenChange(false);
-            }}
-            label={`切换到 Home：${home().name}`}
-            class={`min-h-[38px] px-[9px] justify-start ${store.homeId() === home().id ? "bg-surface" : ""}`}
-          >
-            <Dot tone={store.homeId() === home().id ? "ok" : "idle"} />
-            <Text class="ml-[8px] text-(--size-label) text-ink flex-1" style={{ numberOfLines: 1 }}>
-              {home().name}
-            </Text>
-            <If when={home().isDefault}>
-              <Badge text={t("dialog.home.default")} />
-            </If>
-          </Press>
-        )}
-      </Each>
-
-      <View class="h-px bg-rule-soft" />
+      <SectionGroup title="Homes" count={String(store.homes().length)}>
+        <Each of={store.homes()} key={(home) => home.id}>
+          {(home) => (
+            <Press
+              row
+              selected={store.homeId() === home().id}
+              onPress={() => {
+                void store.selectHome(home().id);
+                props.onOpenChange(false);
+              }}
+              label={`切换到 Home：${home().name}`}
+              class={`min-h-12 shrink-0 justify-start gap-2 rounded-none border-b border-rule-soft px-4 last:border-b-0 ${
+                store.homeId() === home().id ? "bg-selection" : ""
+              }`}
+            >
+              <Text class="text-(--size-label) text-ink flex-1" style={{ numberOfLines: 1 }}>
+                {home().name}
+              </Text>
+              <If when={home().isDefault}>
+                <Badge text={t("dialog.home.default")} />
+              </If>
+            </Press>
+          )}
+        </Each>
+      </SectionGroup>
 
       <If
         when={creating()}
@@ -186,13 +189,15 @@ export function HomeDialog(props: {
             onPress={() => creating.set(true)}
             disabled={!online()}
             label={t("dialog.home.new")}
-            class="h-[30px] px-[8px] justify-start border border-rule-soft"
+            variant="outline"
+            class="self-start gap-1.5"
           >
-            <Text class="text-(--size-label) text-muted-foreground">{`＋ ${t("dialog.home.new")}`}</Text>
+            <Glyph mark="＋" />
+            <Text class="text-(--size-label) text-ink">{t("dialog.home.new")}</Text>
           </Press>
         }
       >
-        <View class="flex-row items-center gap-[6px]">
+        <View class="flex-row items-center gap-2 rounded-(--radius-control) border border-rule-soft bg-card p-2">
           <Input
             testID="home-name"
             accessibilityLabel={t("a11y.homeName")}
@@ -205,256 +210,21 @@ export function HomeDialog(props: {
             }}
             class={`${fieldClass} flex-1`}
           />
-          <Press primary
+          <Press variant="primary"
             testID="home-create-submit"
             onPress={() => {
               void create();
             }}
             label={t("dialog.home.new")}
-            class="h-[34px] px-[11px]"
           >
-            <Text class="text-(--size-label) text-background">{t("common.create")}</Text>
+            <Text class="text-(--size-label) font-medium">{t("common.create")}</Text>
           </Press>
-          <Press onPress={() => creating.set(false)} label={t("common.cancel")} class="h-[34px] px-[6px]">
+          <Press onPress={() => creating.set(false)} label={t("common.cancel")} variant="ghost" size="sm">
             <Glyph mark="×" />
           </Press>
         </View>
       </If>
     </PageDialog>
-  );
-}
-
-export interface BranchSeed {
-  messageId?: string;
-}
-
-export function BranchDialog(props: {
-  store: FoveaStore;
-  open: boolean;
-  seed: BranchSeed | null;
-  onOpenChange: (open: boolean) => void;
-}) {
-  const store = props.store;
-  const current = () => store.conversation();
-  const seedId = props.seed?.messageId ?? "";
-  const seeded = () => {
-    const message = store.currentMessages().find((item) => item.id === seedId);
-    return message ? short(message.text) : "";
-  };
-  const title = signal(seedId ? seeded() || t("dialog.branch.newDefault") : t("dialog.branch.untitled"));
-  const mode = signal<"blank" | "fork">(seedId ? "fork" : "blank");
-  const chosen = signal<string[]>(seedId ? [seedId] : []);
-  const online = () => store.connection() === "online";
-
-  const toggle = (id: string) => {
-    chosen.update((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]));
-  };
-
-  const create = async () => {
-    const conversation = current();
-    const fork = mode() === "fork" && conversation !== null;
-    const created = await store.createConversation({
-      title: title(),
-      parentId: fork ? conversation.id : null,
-      messageIds: fork ? chosen() : [],
-    });
-    if (created) props.onOpenChange(false);
-  };
-
-  return (
-    <PageDialog
-      open={props.open}
-      onOpenChange={(event) => props.onOpenChange(event.open)}
-      title={t("dialog.branch.title")}
-      leading={<Glyph mark="⑂" />}
-      class="max-w-[640px]"
-    >
-      <Labeled label={t("dialog.branch.name")}>
-        <Input
-          testID="branch-title"
-          accessibilityLabel={t("a11y.branchName")}
-          value={title()}
-          onChange={(event) => title.set(event.value)}
-          placeholder={t("dialog.branch.namePlaceholder")}
-          autoFocus
-          onSubmit={() => {
-            void create();
-          }}
-          class={fieldClass}
-        />
-      </Labeled>
-
-      <Tabs value={mode()} onChange={({ value }) => mode.set(value as "blank" | "fork")}>
-        <TabsList accessibilityLabel={t("a11y.branchMode")} class="w-full">
-          <TabsTrigger value="blank" testID="branch-mode-blank" class="flex-1">{t("dialog.branch.blank")}</TabsTrigger>
-          <TabsTrigger value="fork" testID="branch-mode-fork" disabled={!current()} class="flex-1">
-            {t("dialog.branch.fork")}
-          </TabsTrigger>
-        </TabsList>
-      </Tabs>
-
-      <If when={mode() === "fork"}>
-        <View class="flex-col gap-[6px]">
-          <View class="flex-col gap-[3px]">
-            <Each of={store.currentMessages()} key={(message) => message.id}>
-              {(message) => (
-                <Checkbox
-                  checked={chosen().includes(message().id)}
-                  onChange={() => toggle(message().id)}
-                  size="sm"
-                  class="min-h-[30px] px-[8px] flex-row items-center gap-[6px]"
-                >
-                  <View class="flex-1 min-w-0">
-                    <Text
-                      class="text-(--size-label) text-muted-foreground"
-                      style={{ numberOfLines: 2 }}
-                    >
-                      {message().role === "user" ? `${t("common.you")}：` : `${t("common.agent")}：`}
-                      {message().text}
-                    </Text>
-                  </View>
-                </Checkbox>
-              )}
-            </Each>
-          </View>
-          <If when={chosen().length > 0}>
-            <Text class="text-(--size-caption) font-mono text-subtle">{t("dialog.branch.selected", { count: chosen().length })}</Text>
-          </If>
-        </View>
-      </If>
-
-      <View class="flex-row items-center gap-[6px] pt-[2px]">
-        <View class="flex-1" />
-        <Press onPress={() => props.onOpenChange(false)} label={t("common.cancel")} class={dialogActionClass}>
-          <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
-        </Press>
-        <Press primary
-          onPress={() => {
-            void create();
-          }}
-          disabled={!online() || !title().trim() || (mode() === "fork" && !current())}
-          testID="branch-create"
-          label={t("common.create")}
-          class="h-[30px] px-[13px]"
-        >
-          <Text class="text-(--size-label) text-background font-medium">{t("common.create")}</Text>
-        </Press>
-      </View>
-    </PageDialog>
-  );
-}
-
-export function ThinkDialog(props: {
-  store: FoveaStore;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
-  const store = props.store;
-  const messages = signal<{ id: string; text: string }[]>([]);
-  const draft = signal("");
-  const confirming = signal(false);
-
-  const add = (text?: string) => {
-    const value = (text ?? draft()).trim();
-    if (!value) return;
-    messages.update((list) => [...list, { id: `think-${list.length}-${Date.now()}`, text: value }]);
-    draft.set("");
-  };
-
-  const sendToDraft = (text: string) => {
-    const key = store.draftKey();
-    if (!key) return;
-    const existing = store.drafts()[key] ?? "";
-    store.setDraft(key, existing ? `${existing}\n${text}` : text);
-    store.showNotice(t("notice.sentToComposer"));
-  };
-
-  return (
-    <PageDialog
-      open={props.open}
-      onOpenChange={(event) => props.onOpenChange(event.open)}
-      accessibilityLabel={t("dialog.think.title")}
-      title={t("dialog.think.title")}
-      leading={<Glyph mark="✳" />}
-      trailing={
-        <If when={messages().length > 0}>
-          <Press
-            onPress={() => {
-              if (confirming()) {
-                messages.set([]);
-                confirming.set(false);
-              } else {
-                confirming.set(true);
-              }
-            }}
-            label={t("dialog.think.clear")}
-            class="h-[28px] px-[8px]"
-          >
-            <Text class="text-(--size-caption) font-mono text-subtle">
-              {confirming() ? t("dialog.think.confirmClear") : t("dialog.think.clear")}
-            </Text>
-          </Press>
-        </If>
-      }
-      class="max-w-[680px]"
-    >
-      <View class="flex-col gap-[10px] py-[4px]">
-          <Each of={messages()} key={(message) => message.id}>
-            {(message) => (
-              <ContemplateNote
-                message={message}
-                onPark={() => store.addStash(message().text, "Contemplate")}
-                onDraft={() => sendToDraft(message().text)}
-              />
-            )}
-          </Each>
-      </View>
-
-      <View class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[6px]">
-        <Textarea
-          testID="think-input"
-          autoFocus
-          accessibilityLabel={t("a11y.contemplateContent")}
-          value={draft()}
-          onChange={(event) => draft.set(event.value)}
-          onSubmit={(event) => add(event.value)}
-          placeholder={t("dialog.think.placeholder")}
-          submitBehavior="submit"
-          variant="unstyled"
-          class="w-full min-h-[34px] max-h-[120px] text-(--size-body) text-ink"
-          style={{ backgroundColor: "transparent" }}
-        />
-        <View class="flex-row items-center">
-          <View class="flex-1" />
-          <Press primary onPress={() => add()} label={t("dialog.think.note")} class="h-[24px] px-[10px]">
-            <Text class="text-(--size-label) text-background">{t("dialog.think.note")}</Text>
-          </Press>
-        </View>
-      </View>
-    </PageDialog>
-  );
-}
-
-function ContemplateNote(props: {
-  message: () => { id: string; text: string };
-  onPark: () => void;
-  onDraft: () => void;
-}) {
-  const motion = enterMotion("rise", "fast");
-  return (
-    <View class="flex-col gap-[3px]" style={motion.style}>
-      <View selectable>
-        <Text class="text-(--size-body) leading-[1.7] text-ink">{props.message().text}</Text>
-      </View>
-      <View class="flex-row items-center gap-[8px]">
-        <Press onPress={props.onPark} testID="think-park" label={t("dialog.think.park")} class="h-[28px] px-[6px]">
-          <Text class="text-(--size-caption) font-mono text-subtle">{t("dialog.think.park")}</Text>
-        </Press>
-        <Press onPress={props.onDraft} label={t("a11y.toComposer")} class="h-[28px] px-[6px]">
-          <Text class="text-(--size-caption) font-mono text-subtle">{t("dialog.think.toDraft")}</Text>
-        </Press>
-      </View>
-    </View>
   );
 }
 
@@ -488,7 +258,7 @@ export function StashDialog(props: {
       leading={<Glyph mark="bookmark" />}
       class="max-w-[640px]"
     >
-      <View class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[6px]">
+      <View class="gap-3 rounded-(--radius-panel) border border-rule-soft bg-card p-3">
         <Textarea
           testID="park-input"
           accessibilityLabel={t("a11y.parkContent")}
@@ -499,23 +269,22 @@ export function StashDialog(props: {
           submitBehavior="submit"
           autoFocus
           variant="unstyled"
-          class="w-full min-h-[40px] max-h-[120px] text-(--size-body) text-ink"
-          style={{ backgroundColor: "transparent" }}
+          class="w-full min-h-10 max-h-28 bg-transparent text-(--size-body) text-ink"
         />
-        <View class="flex-row items-center gap-[8px]">
+        <View class="flex-row items-center gap-2">
           <View class="flex-1" />
-          <Press primary
+          <Press variant="primary"
             onPress={() => park()}
             disabled={!draft().trim()}
             testID="park-save"
             label={t("dialog.think.park")}
-            class="h-[24px] px-[10px]"
+            size="sm"
           >
-            <Text class="text-(--size-label) text-background">{t("dialog.think.park")}</Text>
+            <Text class="text-(--size-label) font-medium">{t("dialog.think.park")}</Text>
           </Press>
         </View>
       </View>
-      <View class="flex-col gap-[6px] py-[2px]">
+      <View class="flex-col gap-2">
           <Each of={store.stash()} key={(item) => item.id}>
             {(item) => (
               <ParkedDialogItem
@@ -529,7 +298,7 @@ export function StashDialog(props: {
             )}
           </Each>
           <If when={store.stash().length === 0}>
-            <Text class="text-(--size-caption) text-subtle py-[12px] text-center">
+            <Text class="text-(--size-caption) text-subtle py-3 text-center">
               {t("dialog.stash.empty")}
             </Text>
           </If>
@@ -579,7 +348,7 @@ export function ReturnNoteDialog(props: {
       leading={<Glyph mark="◷" />}
       class="max-w-[640px]"
     >
-      <View class="flex-col gap-[8px]">
+      <View class="flex-col gap-2">
         <Textarea
           testID="return-note-input"
           accessibilityLabel={t("a11y.returnNoteInput")}
@@ -589,26 +358,26 @@ export function ReturnNoteDialog(props: {
           placeholder={t("dialog.returnNote.placeholder")}
           submitBehavior="submit"
           autoFocus
-          class="w-full min-h-[64px] max-h-[140px]"
+          class="w-full min-h-16 max-h-36"
         />
-        <View class="flex-row items-center gap-[8px]">
+        <View class="flex-row items-center gap-2">
           <View class="flex-1" />
           <Press
             testID="return-note-clear-draft"
             onPress={() => draft.set("")}
             disabled={!draft().trim()}
             label={t("a11y.clearDraft")}
-            class="h-[26px] px-[8px]"
+            variant="ghost"
+            size="sm"
           >
-            <Text class="text-(--size-caption) text-muted-foreground">{t("common.clear")}</Text>
+            <Text class="text-(--size-label) text-muted-foreground">{t("common.clear")}</Text>
           </Press>
-          <Press primary
+          <Press variant="primary"
             testID="return-note-save"
             onPress={() => save()}
             label={t("a11y.saveReturnNote")}
-            class={dialogActionClass}
           >
-            <Text class="text-(--size-label) text-background font-medium">{t("common.save")}</Text>
+            <Text class="text-(--size-label) font-medium">{t("common.save")}</Text>
           </Press>
         </View>
       </View>
@@ -659,31 +428,31 @@ export function ResetSessionDialog(props: {
       leading={<Glyph mark="↻" />}
       class="max-w-[600px]"
     >
-      <View class="flex-col gap-[10px]">
+      <View class="flex-col gap-2.5">
         <If when={running()}>
           <Text class="text-(--size-caption) text-warn">
             {t("dialog.reset.running")}
           </Text>
         </If>
-        <View class="flex-row items-center gap-[8px]">
+        <View class="flex-row items-center gap-2">
           <View class="flex-1" />
           <Press
             testID="reset-session-cancel"
             onPress={close}
             disabled={busy()}
             label={t("a11y.cancelReset")}
-            class="h-[28px] px-[10px] border border-rule-soft rounded-(--radius-control)"
+            variant="outline"
           >
-            <Text class="text-(--size-label) text-muted-foreground">{t("common.cancel")}</Text>
+            <Text class="text-(--size-label) text-ink">{t("common.cancel")}</Text>
           </Press>
-          <Press primary
+          <Press
             testID="reset-session-confirm"
             onPress={() => void reset()}
             disabled={busy() || !target()?.agentId || running()}
             label={t("a11y.confirmReset")}
-            class={dialogActionClass}
+            variant="danger"
           >
-            <Text class="text-(--size-label) text-background font-medium">
+            <Text class="text-(--size-label) font-medium">
               {busy() ? t("dialog.reset.confirming") : t("dialog.reset.confirm")}
             </Text>
           </Press>
@@ -702,7 +471,7 @@ function ParkedDialogItem(props: {
   const motion = enterMotion("fade", "instant");
   return (
     <View
-      class="rounded-(--radius-control) border border-rule-soft bg-background px-[9px] py-[7px] gap-[5px]"
+      class="gap-2 rounded-(--radius-panel) border border-rule-soft bg-card p-3"
       style={{ ...motion.style, ...transitionStyle("background-color, border-color", "normal") }}
     >
       <View selectable>
@@ -710,20 +479,15 @@ function ParkedDialogItem(props: {
           {props.item().text}
         </Text>
       </View>
-      <View class="flex-row items-center gap-[8px]">
+      <View class="flex-row items-center gap-2">
         <Text class="text-(--size-caption) font-mono text-subtle flex-1">{props.item().source}</Text>
-        <Press onPress={props.onUse} label={t("a11y.toComposer")} class="h-[22px] px-[5px]">
-          <Text class="text-(--size-caption) text-muted-foreground">{t("dialog.think.toDraft")}</Text>
+        <Press onPress={props.onUse} label={t("a11y.toComposer")} variant="outline" size="xs">
+          <Text class="text-(--size-caption) text-ink">{t("dialog.think.toDraft")}</Text>
         </Press>
-        <Press onPress={props.onRemove} label={t("common.delete")} class="h-[22px] px-[4px]">
-          <Text class="text-(--size-caption) text-subtle">×</Text>
+        <Press onPress={props.onRemove} label={t("common.delete")} variant="ghost" size="xs">
+          <Glyph mark="trash" />
         </Press>
       </View>
     </View>
   );
-}
-
-function short(text: string): string {
-  const line = text.trim().split(/\r?\n/, 1)[0] ?? "";
-  return line.length > 36 ? `${line.slice(0, 35)}…` : line;
 }

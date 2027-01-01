@@ -6,6 +6,27 @@ settings.title:
 settings.group.preferences:
   en: PREFERENCES
   zh-CN: 偏好
+settings.appearance.interface:
+  en: Interface
+  zh-CN: 界面
+settings.appearance.reading:
+  en: Reading
+  zh-CN: 阅读
+settings.connection.runtime:
+  en: Runtime
+  zh-CN: 运行状态
+settings.connection.homesGroup:
+  en: Homes
+  zh-CN: Home
+settings.storage.summary:
+  en: Stored data
+  zh-CN: 本地数据
+settings.storage.backup:
+  en: Backup
+  zh-CN: 备份
+settings.storage.cleanup:
+  en: Cleanup
+  zh-CN: 清理
 settings.group.workspace:
   en: WORKSPACE
   zh-CN: 工作区
@@ -1178,46 +1199,46 @@ workspace.notesAttached:
   zh-CN: Review notes 已附到输入框
 workspace.push:
   en: Push branch
-  zh-CN: 推送当前分支到上游
+  zh-CN: Push branch
 workspace.pushing:
   en: Pushing…
-  zh-CN: 推送中…
+  zh-CN: Pushing…
 workspace.refreshGit:
   en: Refresh Git status
-  zh-CN: 刷新 Git 状态
+  zh-CN: Refresh Git status
 workspace.readingGit:
   en: Reading Git status…
-  zh-CN: 正在读取 Git 状态…
+  zh-CN: Reading Git status…
 workspace.readingFiles:
   en: Reading workspace…
   zh-CN: 正在读取工作区…
 workspace.notGit:
   en: Not a Git repository
-  zh-CN: 当前工作区不是 Git 仓库。
+  zh-CN: Not a Git repository
 workspace.clean:
   en: Working tree clean
-  zh-CN: 工作区干净。
+  zh-CN: Working tree clean
 workspace.switchBranch:
   en: Switch Git branch
-  zh-CN: 切换 Git 分支
+  zh-CN: Switch Git branch
 workspace.stageAll:
   en: Stage all changes
-  zh-CN: 暂存全部修改
+  zh-CN: Stage all changes
 workspace.unstageAll:
   en: Unstage all changes
-  zh-CN: 取消暂存全部修改
+  zh-CN: Unstage all changes
 workspace.commitMessage:
   en: Commit message
-  zh-CN: 提交信息
+  zh-CN: Commit message
 workspace.commitStaged:
   en: Commit staged changes
-  zh-CN: 提交已暂存修改
+  zh-CN: Commit staged changes
 workspace.committing:
   en: Committing…
-  zh-CN: 提交中…
+  zh-CN: Committing…
 workspace.commit:
   en: Commit staged
-  zh-CN: 提交已暂存修改
+  zh-CN: Commit staged
 workspace.allChanges:
   en: All changes
   zh-CN: 全部改动
@@ -1229,28 +1250,28 @@ workspace.open:
   zh-CN: 打开
 workspace.copyDiff:
   en: Copy diff
-  zh-CN: 复制当前 Diff
+  zh-CN: Copy diff
 workspace.diffCopied:
   en: Diff copied
-  zh-CN: 已复制当前 Diff
+  zh-CN: Diff copied
 workspace.allDiff:
   en: All diff
-  zh-CN: 查看全部差异
+  zh-CN: All diff
 workspace.all:
   en: All
   zh-CN: 全部
 workspace.noTextDiff:
   en: No text diff to show
-  zh-CN: 没有可显示的文本差异
+  zh-CN: No text diff to show
 workspace.reviewPlaceholder:
   en: Write feedback on this diff…
-  zh-CN: 写下针对当前 Diff 的反馈…
+  zh-CN: Write feedback on this diff…
 workspace.addReview:
   en: Add review note
-  zh-CN: 添加 review note
+  zh-CN: Add review note
 workspace.removeReview:
   en: Remove review note
-  zh-CN: 移除 review note
+  zh-CN: Remove review note
 workspace.attachNotes:
   en: Attach review notes to composer
   zh-CN: 把 review notes 附到输入框
@@ -1268,10 +1289,10 @@ workspace.lineRange:
   zh-CN: "%{side}行 %{start}–%{end}"
 workspace.noCommits:
   en: No commits yet
-  zh-CN: 还没有提交记录
+  zh-CN: No commits yet
 workspace.noCommitDiff:
   en: This commit has no text diff
-  zh-CN: 该提交没有文本差异
+  zh-CN: This commit has no text diff
 workspace.copyFailed:
   en: Copy failed
   zh-CN: 复制失败
@@ -1289,16 +1310,16 @@ workspace.openContentMatch:
   zh-CN: "打开内容匹配 %{path} 第 %{line} 行"
 workspace.viewDiff:
   en: "View diff %{path}"
-  zh-CN: "查看差异 %{path}"
+  zh-CN: "View diff %{path}"
 workspace.stageFile:
   en: "Stage %{path}"
-  zh-CN: "暂存 %{path}"
+  zh-CN: "Stage %{path}"
 workspace.unstageFile:
   en: "Unstage %{path}"
-  zh-CN: "取消暂存 %{path}"
+  zh-CN: "Unstage %{path}"
 workspace.viewCommit:
   en: "View commit %{short}"
-  zh-CN: "查看提交 %{short}"
+  zh-CN: "View commit %{short}"
 
 branch.searchPlaceholder:
   en: Search branches
@@ -1632,6 +1653,12 @@ store.failed.addProject:
 store.failed.deleteProject:
   en: "Could not delete project: %{message}"
   zh-CN: "删除项目失败：%{message}"
+store.failed.discoverAgents:
+  en: "Failed to discover Agents: %{message}"
+  zh-CN: "读取 Agent 失败：%{message}"
+store.failed.loadMerges:
+  en: "Failed to load merge records: %{message}"
+  zh-CN: "读取汇合记录失败：%{message}"
 store.failed.saveAgent:
   en: "Could not save Agent: %{message}"
   zh-CN: "保存 Agent 失败：%{message}"
@@ -1731,13 +1758,13 @@ workspace.showSource:
   zh-CN: 源码
 workspace.toggleDiffLayout:
   en: Switch diff layout
-  zh-CN: 切换 Diff 布局
+  zh-CN: Switch diff layout
 workspace.diffSplit:
   en: Split
-  zh-CN: 分栏
+  zh-CN: Split
 workspace.diffUnified:
   en: Unified
-  zh-CN: 统一
+  zh-CN: Unified
 workspace.toggleWhitespace:
   en: Ignore whitespace changes
   zh-CN: 忽略空白修改
@@ -1758,10 +1785,10 @@ store.noTuiCommand:
   zh-CN: "%{name} 没有交互式 CLI 映射，可在工作区终端中运行"
 workspace.reviewStorageError:
   en: Review notes could not be saved locally
-  zh-CN: 审阅批注无法保存到本机
+  zh-CN: Review notes could not be saved locally
 workspace.searchCommits:
   en: Filter commits
-  zh-CN: 筛选提交
+  zh-CN: Filter commits
 workspace.find:
   en: Find
   zh-CN: 查找
@@ -1779,37 +1806,37 @@ workspace.replaceAll:
   zh-CN: 全部替换
 workspace.createPr:
   en: Create PR
-  zh-CN: 创建 PR
+  zh-CN: Create PR
 workspace.prTitle:
   en: Pull request title
-  zh-CN: PR 标题
+  zh-CN: Pull request title
 workspace.prBody:
   en: Description
-  zh-CN: PR 描述
+  zh-CN: Description
 workspace.prBase:
   en: Base branch (optional)
-  zh-CN: 目标分支（可选）
+  zh-CN: Base branch (optional)
 workspace.prDraft:
   en: Draft
-  zh-CN: 草稿
+  zh-CN: Draft
 workspace.prCreated:
   en: "Pull request created: %{url}"
-  zh-CN: "已创建 PR：%{url}"
+  zh-CN: "Pull request created: %{url}"
 workspace.prCreatedNoUrl:
   en: Pull request created
-  zh-CN: 已创建 PR
+  zh-CN: Pull request created
 workspace.stageShort:
   en: Stage file
-  zh-CN: 暂存文件
+  zh-CN: Stage file
 workspace.unstageShort:
   en: Unstage file
-  zh-CN: 取消暂存文件
+  zh-CN: Unstage file
 workbench.openTui:
   en: Open Agent TUI
   zh-CN: 打开 Agent TUI
 workspace.searchBranches:
   en: Filter branches
-  zh-CN: 筛选分支
+  zh-CN: Filter branches
 settings.shortcuts.workspaceFind:
   en: Find in workspace editor
   zh-CN: 在工作区编辑器中查找
@@ -1821,19 +1848,19 @@ settings.shortcuts.agentTui:
   zh-CN: 从命令面板打开 Agent TUI
 workspace.newBranch:
   en: New branch
-  zh-CN: 新建分支
+  zh-CN: New branch
 workspace.stagedCount:
   en: "%{count} staged"
-  zh-CN: "%{count} 已暂存"
+  zh-CN: "%{count} staged"
 workspace.changes:
   en: Changes
-  zh-CN: 变更
+  zh-CN: Changes
 workspace.commitHeading:
   en: Commit
-  zh-CN: 提交
+  zh-CN: Commit
 workspace.reviewNote:
   en: Review note
-  zh-CN: 审阅批注
+  zh-CN: Review note
 workspace.addNote:
   en: Add note
   zh-CN: 添加批注
@@ -1845,7 +1872,7 @@ workspace.history:
   zh-CN: 历史
 workspace.commitCount:
   en: "%{count} commit"
-  zh-CN: "%{count} 个提交"
+  zh-CN: "%{count} commits"
 workspace.tabFiles:
   en: Files
   zh-CN: 文件
@@ -1857,13 +1884,13 @@ workspace.tabTerminal:
   zh-CN: 终端
 workspace.pushShort:
   en: Push
-  zh-CN: 推送
+  zh-CN: Push
 workspace.stage:
   en: Stage
-  zh-CN: 暂存
+  zh-CN: Stage
 workspace.unstage:
   en: Unstage
-  zh-CN: 取消暂存
+  zh-CN: Unstage
 sidebar.commands:
   en: Search commands
   zh-CN: 搜索命令
@@ -1906,9 +1933,21 @@ topbar.focus:
 topbar.exitFocus:
   en: Exit focus
   zh-CN: 退出专注
-run.plan:
-  en: Plan
-  zh-CN: 执行计划
+run.branchActivity:
+  en: "Execution history · %{title}"
+  zh-CN: "执行记录 · %{title}"
+run.historyLoading:
+  en: Loading runs…
+  zh-CN: 正在读取执行记录…
+run.historyEmpty:
+  en: No runs
+  zh-CN: 暂无执行记录
+run.historyOlder:
+  en: Earlier runs
+  zh-CN: 更早的执行记录
+run.calls:
+  en: "Tool calls · %{count}"
+  zh-CN: "工具调用 · %{count}"
 command.blank:
   en: New blank branch
   zh-CN: 新建空白分支
@@ -1965,19 +2004,19 @@ workspace.moreFiles:
   zh-CN: 加载更多文件
 workspace.renameBranch:
   en: Rename branch
-  zh-CN: 重命名分支
+  zh-CN: Rename branch
 workspace.branchNewName:
   en: New branch name
-  zh-CN: 新分支名
+  zh-CN: New branch name
 workspace.deleteBranch:
   en: Delete
-  zh-CN: 删除
+  zh-CN: Delete
 workspace.confirmDeleteBranch:
   en: Confirm delete
-  zh-CN: 确认删除
+  zh-CN: Confirm delete
 workspace.manageBranches:
   en: Manage branches
-  zh-CN: 管理分支
+  zh-CN: Manage branches
 command.openFile:
   en: Open file
   zh-CN: 打开文件
@@ -1986,19 +2025,19 @@ workspace.worktrees:
   zh-CN: Worktrees
 workspace.pruneWorktrees:
   en: Prune stale
-  zh-CN: 清理失效项
+  zh-CN: Prune stale
 workspace.prStatus:
   en: Pull request
   zh-CN: Pull request
 workspace.prRefresh:
   en: Refresh PR status
-  zh-CN: 刷新 PR 状态
+  zh-CN: Refresh PR status
 workspace.prChecks:
   en: "%{successful}/%{total} checks passed · %{pending} pending · %{failing} failing"
-  zh-CN: "%{successful}/%{total} 项检查通过 · %{pending} 待运行 · %{failing} 失败"
+  zh-CN: "%{successful}/%{total} checks passed · %{pending} pending · %{failing} failing"
 workspace.prNoPr:
   en: No pull request status available
-  zh-CN: 暂无 PR 状态
+  zh-CN: No pull request status available
 workbench.ledger.acp:
   en: ACP
   zh-CN: ACP
@@ -2106,19 +2145,19 @@ preview.invalidUrl:
   zh-CN: 请输入有效的 http 或 https 地址
 workspace.stageHunk:
   en: Stage hunk
-  zh-CN: 暂存该 hunk
+  zh-CN: Stage hunk
 workspace.revertHunk:
   en: Revert hunk
-  zh-CN: 还原该 hunk
+  zh-CN: Revert hunk
 workspace.confirmRevertHunk:
   en: Confirm revert
-  zh-CN: 确认还原
+  zh-CN: Confirm revert
 workspace.compareWorking:
   en: Compare working tree
   zh-CN: 对比工作区
 workspace.showCommit:
   en: Show commit
-  zh-CN: 查看提交
+  zh-CN: Show commit
 store.failed.gitDiff:
   en: "Could not read Git diff: %{message}"
   zh-CN: "读取 Git Diff 失败：%{message}"
@@ -2184,22 +2223,22 @@ terminalTabs.stop:
   zh-CN: 终止并关闭
 review.attachAll:
   en: "Attach all (%{count})"
-  zh-CN: "全部附加 (%{count})"
+  zh-CN: "Attach all (%{count})"
 review.searchFiles:
   en: Filter changed files
-  zh-CN: 筛选变更文件
+  zh-CN: Filter changed files
 review.all:
   en: All
-  zh-CN: 全部
+  zh-CN: All
 review.staged:
   en: Staged
-  zh-CN: 已暂存
+  zh-CN: Staged
 review.unstaged:
   en: Unstaged
-  zh-CN: 未暂存
+  zh-CN: Unstaged
 review.noMatches:
   en: No matching changes
-  zh-CN: 没有匹配的变更
+  zh-CN: No matching changes
 focus.navigation:
   en: Threads and decisions
   zh-CN: 对话与决策
@@ -2220,19 +2259,19 @@ files.forward:
   zh-CN: 前进到下一文件
 sync.fetch:
   en: Fetch
-  zh-CN: 获取远端
+  zh-CN: Fetch
 sync.pull:
   en: Pull (fast-forward)
-  zh-CN: 快进拉取
+  zh-CN: Pull (fast-forward)
 sync.stash.save:
   en: Stash including new files
-  zh-CN: 贮藏含新文件
+  zh-CN: Stash including new files
 sync.stash.apply:
   en: Apply latest stash
-  zh-CN: 应用最新贮藏
+  zh-CN: Apply latest stash
 sync.confirm:
   en: "Confirm %{action}"
-  zh-CN: "确认%{action}"
+  zh-CN: "Confirm %{action}"
 settings.search:
   en: Search settings
   zh-CN: 搜索设置
@@ -2251,9 +2290,6 @@ overview.title:
 overview.idle:
   en: Ready
   zh-CN: 就绪
-overview.defaultModel:
-  en: Agent default
-  zh-CN: Agent 默认
 overview.openTerminal:
   en: Open terminal
   zh-CN: 打开终端
@@ -2269,78 +2305,66 @@ overview.files:
 overview.attention:
   en: Needs your attention
   zh-CN: 待你处理
-overview.clear:
-  en: Nothing needs you right now
-  zh-CN: 当前没有需要你处理的事
 overview.changes:
   en: Changes
-  zh-CN: 变更
+  zh-CN: Changes
 overview.clean:
   en: Working tree clean
-  zh-CN: 工作树干净
+  zh-CN: Working tree clean
 overview.checks:
   en: Pull request checks
-  zh-CN: PR 检查
-overview.noPr:
-  en: No open pull request
-  zh-CN: 没有打开的 PR
+  zh-CN: Pull request checks
 overview.plan:
   en: "Plan · %{done}/%{total} complete"
   zh-CN: "计划 · 已完成 %{done}/%{total}"
 pullRequest.title:
   en: Pull request
-  zh-CN: Pull Request
+  zh-CN: Pull request
 pullRequest.copyLink:
   en: Copy link
-  zh-CN: 复制链接
+  zh-CN: Copy link
 pullRequest.linkCopied:
   en: Link copied
-  zh-CN: 链接已复制
+  zh-CN: Link copied
 pullRequest.files:
   en: "%{count} files"
-  zh-CN: "%{count} 个文件"
+  zh-CN: "%{count} files"
 pullRequest.commits:
   en: "%{count} commits"
-  zh-CN: "%{count} 个提交"
+  zh-CN: "%{count} commits"
 pullRequest.description:
   en: Description
-  zh-CN: 描述
+  zh-CN: Description
 pullRequest.noDescription:
   en: No description
-  zh-CN: 没有描述
+  zh-CN: No description
 pullRequest.checks:
   en: Checks
-  zh-CN: 检查
+  zh-CN: Checks
 pullRequest.noChecks:
   en: No checks reported
-  zh-CN: 没有检查结果
+  zh-CN: No checks reported
 pullRequest.view:
   en: View
-  zh-CN: 查看
+  zh-CN: View
 pullRequest.askAgent:
   en: Ask agent to review
-  zh-CN: 让 Agent 审查
+  zh-CN: Ask agent to review
 pullRequest.readyForAgent:
   en: Review request added to the composer
-  zh-CN: 审查请求已加入输入框
+  zh-CN: Review request added to the composer
 pullRequest.noComposer:
   en: Open a conversation before asking the agent
-  zh-CN: 请先打开一个对话再交给 Agent
+  zh-CN: Open a conversation before asking the agent
 pullRequest.changedFiles:
   en: Files changed
-  zh-CN: 变更文件
+  zh-CN: Files changed
 pullRequest.commitList:
   en: Commits
-  zh-CN: 提交
+  zh-CN: Commits
 dock.add:
   en: Add panel
   zh-CN: 添加面板
-dock.splitRight:
-  en: Split right
-  zh-CN: 向右拆分
-dock.splitDown:
-  en: Split down
-  zh-CN: 向下拆分
 dock.maximize:
   en: Toggle maximize
   zh-CN: 切换最大化
@@ -2374,3 +2398,12 @@ dock.save:
 dock.deleteLayout:
   en: Delete layout
   zh-CN: 删除布局
+dock.restore:
+  en: Restore
+  zh-CN: 返回工作区
+sidebar.expandBranch:
+  en: Expand branch
+  zh-CN: 展开分支
+sidebar.collapseBranch:
+  en: Collapse branch
+  zh-CN: 收起分支

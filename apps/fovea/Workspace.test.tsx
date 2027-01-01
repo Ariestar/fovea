@@ -18,23 +18,14 @@ async function connect(app: App): Promise<void> {
   await app.waitUntil(() => joined(app).includes("Studio"));
 }
 
-test("Worktree overview lists real branches and selects one", async () => {
+test("Sidebar renders the branch hierarchy and selects a child branch", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
   await app.waitUntil(() => joined(app).includes("Attention shell"));
-
-  await app.press("id:open-worktree");
-  await app.waitFor("id:worktree-overlay");
-  expect(joined(app)).toContain("Worktree");
-  expect(joined(app)).toContain("Attention shell");
-  expect(joined(app)).toContain("深色模式的想法");
-  expect(app.texts("id:worktree-stat-branches").join(" ")).toContain("分支");
-  expect(app.texts("id:worktree-stat-branches").join(" ")).toContain("2");
-  expect(app.texts("id:worktree-stat-needs").join(" ")).toContain("待处理");
-  expect(app.texts("id:worktree-row-line_dark").join(" ")).toContain("深色模式的想法");
-
-  await app.press("id:worktree-row-line_dark");
-  await app.waitUntil(() => !app.shows("id:worktree-overlay"));
+  await app.waitFor("id:branch-tree");
+  expect(app.shows("id:branch-open-line_attention")).toBe(true);
+  expect(app.shows("id:branch-open-line_dark")).toBe(true);
+  await app.press("id:branch-open-line_dark");
   await app.waitUntil(() => joined(app).includes("深色模式的想法"));
 });
 
@@ -96,18 +87,6 @@ test("Spotlight dims peripheral panels and restores them without stealing typing
   await app.keyboard.press("escape");
 });
 
-test("Spotlight dims non-focal worktree branches", async () => {
-  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
-  await connect(app);
-  await app.waitFor("id:sidebar-panel");
-  await app.press("id:toggle-spotlight");
-  await app.press("id:open-worktree");
-  await app.waitFor("id:worktree-overlay");
-  await app.wait(250);
-  expect(app.viewStyle("id:worktree-row-line_attention")?.opacity).toBe(1);
-  expect(app.viewStyle("id:worktree-row-line_dark")?.opacity).toBeCloseTo(0.2, 5);
-});
-
 test("closing directive details clears the source marker without changing the draft", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", reducedMotion: true });
   await connect(app);
@@ -156,25 +135,19 @@ test("Sidebar search finds message content and jumps to the branch", async () =>
   await app.waitFor("id:search-content-matches", { state: "gone" });
 });
 
-test("Sidebar uses flat Working / Snoozed / Quiet layers instead of a directory tree", async () => {
+test("Sidebar expands and collapses nested branch children", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
   await app.waitUntil(() => joined(app).includes("Attention shell"));
-
-  await app.waitFor("id:layer-working");
-  expect(app.texts("id:layer-working").join(" ")).toContain("Attention shell");
-  expect(app.texts("id:layer-working").join(" ")).not.toContain("深色模式的想法");
-  expect(app.texts("id:layer-quiet").join(" ")).toContain("深色模式的想法");
-  expect(app.shows("id:layer-snoozed")).toBe(false);
-  expect(app.shows("id:branch-fold-line_attention")).toBe(false);
-
+  await app.waitFor("id:branch-toggle-line_attention");
+  expect(app.shows("id:branch-open-line_dark")).toBe(true);
+  await app.press("id:branch-toggle-line_attention");
+  await app.waitFor("id:branch-open-line_dark", { state: "gone" });
+  expect(app.texts("id:branch-hidden-line_attention").join("")).toBe("1");
+  await app.press("id:branch-toggle-line_attention");
+  await app.waitFor("id:branch-open-line_dark");
   await app.press("id:branch-snooze-line_dark");
-  await app.waitUntil(() => app.texts("id:layer-snoozed").join(" ").includes("深色模式的想法"));
-  expect(app.shows("id:layer-quiet")).toBe(false);
-
-  await app.press("id:branch-snooze-line_dark");
-  await app.waitUntil(() => app.texts("id:layer-quiet").join(" ").includes("深色模式的想法"));
-  expect(app.shows("id:layer-snoozed")).toBe(false);
+  expect(app.shows("id:branch-open-line_dark")).toBe(true);
 });
 
 test("Right panel splits into two resizable panes and collapses back", async () => {
@@ -182,8 +155,8 @@ test("Right panel splits into two resizable panes and collapses back", async () 
   await connect(app);
   await app.waitUntil(() => joined(app).includes("Attention shell"));
   await app.press("id:toggle-right");
-  await app.waitFor("id:dock-split-v-dock-main");
-  await app.press("id:dock-split-v-dock-main");
+  await app.waitFor("id:dock-drop-bottom-dock-main");
+  await app.drag("id:right-tab-git", "id:dock-drop-bottom-dock-main");
   await app.waitFor("id:workspace-dock-split");
   await app.press("id:right-tab-terminal");
   await app.waitFor("id:terminal-open");
@@ -329,6 +302,8 @@ test("tool detail reveals settle to the latest state during rapid reversals", as
       width: 1200, height: 840, platform: "windows", reducedMotion, clock: {},
     });
     await connect(app);
+    await app.waitFor("id:run-activity-run-history-1");
+    await app.press("id:run-activity-run-history-1");
     await app.waitFor("id:tool-hist-tool-1");
     const clock = app.clock;
     if (!clock) throw new Error("expected a manual clock");
@@ -356,8 +331,19 @@ test("Persisted run tools and plan are restored in the transcript", async () => 
   await connect(app);
   await app.waitUntil(() => joined(app).includes("Attention shell"));
   await app.waitFor("id:persisted-run-meta-run-history-1");
+  expect(app.shows("id:tool-hist-tool-1")).toBe(false);
+  await app.press("id:run-activity-run-history-1");
+  await app.waitFor("id:tool-hist-tool-1");
   expect(joined(app)).toContain("Inspect repo");
   expect(joined(app)).toContain("Run tests");
+  await app.waitFor("id:tool-icon-hist-read");
+  await app.waitFor("id:tool-icon-hist-search");
+  await app.waitFor("id:tool-icon-hist-tool-1");
+  const step = app.layout("id:tool-icon-hist-tool-1")!;
+  expect(step.x > app.layout("id:run-activity-run-history-1")!.x).toBe(true);
+  expect(Math.abs(step.x - app.layout("id:tool-icon-hist-read")!.x) < 1).toBe(true);
+  await app.press("id:run-activity-run-history-1");
+  await app.waitFor("id:tool-step-hist-tool-1", { state: "gone" });
 });
 
 test("Permission requests show command details, locations, and diffs", async () => {
@@ -546,8 +532,8 @@ test("Git tab stages, unstages, commits and attaches review notes to reply", asy
 
   await app.type("id:git-commit-message", "fix: verify git review flow");
   await app.press("id:git-commit");
-  await app.waitUntil(() => joined(app).includes("工作区干净"));
-  expect(joined(app)).toContain("0 已暂存");
+  await app.waitUntil(() => joined(app).includes("Working tree clean"));
+  expect(joined(app)).toContain("0 staged");
   await app.waitFor("id:git-push");
   await app.press("id:git-push");
   await app.waitFor("id:git-push", { state: "gone" });
@@ -574,7 +560,7 @@ test("Git branch menu blocks switching a dirty tree and switches after committin
   await app.waitFor("id:git-unstage-src/main.ts");
   await app.type("id:git-commit-message", "chore: clean before switch");
   await app.press("id:git-commit");
-  await app.waitUntil(() => joined(app).includes("工作区干净"));
+  await app.waitUntil(() => joined(app).includes("Working tree clean"));
   await app.press("id:git-branch-menu");
   await app.waitFor("id:git-branch-option-main");
   await app.press("id:git-branch-option-main");
@@ -736,12 +722,15 @@ test("Workbench settings adds a project and an agent", async () => {
   await app.waitFor("id:workbench-tab-projects");
   expect(joined(app)).toContain("/workspace/fovea-demo");
 
+  expect(app.shows("id:project-name-input")).toBe(false);
+  await app.press("id:project-new-toggle");
   await app.type("id:project-name-input", "new-proj");
   await app.type("id:project-path-input", "/workspace/new-proj");
   await app.press("id:project-add");
   await app.waitUntil(() => joined(app).includes("/workspace/new-proj"));
 
   await app.press("id:workbench-tab-agents");
+  await app.press("id:agent-new-toggle");
   await app.waitFor("id:agent-name-input");
   await app.type("id:agent-name-input", "Added Agent");
   await app.type("id:agent-executable-input", "/usr/local/bin/added-agent");
@@ -771,11 +760,14 @@ test("A new Home can add a project and agent, create a branch, and send", async 
   await app.waitFor("id:open-workbench");
   await app.press("id:open-workbench");
   await app.waitFor("id:workbench-tab-projects");
+  expect(app.shows("id:project-name-input")).toBe(false);
+  await app.press("id:project-new-toggle");
   await app.type("id:project-name-input", "fresh-project");
   await app.type("id:project-path-input", "/workspace/fresh-project");
   await app.press("id:project-add");
   await app.waitUntil(() => joined(app).includes("/workspace/fresh-project"));
   await app.press("id:workbench-tab-agents");
+  await app.press("id:agent-new-toggle");
   await app.waitFor("id:agent-name-input");
   await app.type("id:agent-name-input", "Fresh Agent");
   await app.type("id:agent-executable-input", "/usr/local/bin/fresh-agent");
@@ -787,9 +779,12 @@ test("A new Home can add a project and agent, create a branch, and send", async 
   await app.waitUntil(() => !app.shows("id:workbench-tab-projects"));
 
   await app.press("id:new-branch-top");
-  await app.waitFor("id:branch-title");
-  await app.type("id:branch-title", "First branch");
-  await app.press("id:branch-create");
+  await app.waitFor("id:blank-line");
+  await app.press("id:rename-branch-title");
+  await app.waitFor("id:rename-branch-input");
+  await app.clear("id:rename-branch-input");
+  await app.type("id:rename-branch-input", "First branch");
+  await app.submit("id:rename-branch-input");
   await app.waitUntil(() => joined(app).includes("First branch"));
   await app.waitFor("id:composer");
   await app.type("id:composer", "开始执行");
@@ -953,15 +948,18 @@ test("Pull request page shows body, authorship and native checks", async () => {
   expect(app.value("id:composer")).toContain("Review PR demo/fovea #12");
 });
 
-test("Dock splits recursively in both directions and moves tabs", async () => {
-  const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows", reducedMotion: true });
+test("Dock splits recursively by dragging a tab to pane edges", async () => {
+  const app = await open(ENTRY, { width: 1600, height: 840, platform: "windows", reducedMotion: true });
   await connect(app);
   await app.press("id:toggle-right");
-  await app.waitFor("id:dock-split-h-dock-main");
-  await app.press("id:dock-split-v-dock-main");
+  await app.waitFor("id:right-wide-toggle");
+  await app.press("id:right-wide-toggle");
+  await app.waitUntil(() => (app.layout("id:right-panel")?.width ?? 0) > 640);
+  await app.waitFor("id:dock-drop-bottom-dock-main");
+  await app.drag("id:right-tab-terminal", "id:dock-drop-bottom-dock-main");
   await app.waitFor("id:workspace-dock-split");
-  await app.press("id:right-tab-terminal");
-  await app.press("id:dock-split-h-dock-main");
+  await app.waitFor("id:dock-drop-right-dock-main");
+  await app.drag("id:right-tab-git", "id:dock-drop-right-dock-main");
   expect(app.shows("id:right-tab-terminal")).toBe(true);
   expect(app.shows("id:right-tab-git")).toBe(true);
   await app.press("id:right-layout-reset");
@@ -973,15 +971,15 @@ test("Dock tabs move between leaves by drag", async () => {
   const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows", reducedMotion: true });
   await connect(app);
   await app.press("id:toggle-right");
-  await app.waitFor("id:dock-split-v-dock-main");
-  await app.press("id:dock-split-v-dock-main");
+  await app.waitFor("id:dock-drop-bottom-dock-main");
+  await app.drag("id:right-tab-terminal", "id:dock-drop-bottom-dock-main");
   await app.waitFor("id:workspace-dock-split");
   const ids = findTestIds(app.layoutTree()[0], "dock-leaf-");
   const target = ids.find((id) => id !== "dock-leaf-dock-main");
   if (!target) throw new Error("missing second dock leaf");
-  await app.drag("id:right-tab-terminal", "id:" + target);
-  await app.waitFor("id:right-tab-terminal");
-  expect(app.texts("id:" + target).join(" ")).toContain("终端");
+  await app.drag("id:right-tab-git", "id:" + target);
+  await app.waitFor("id:right-tab-git");
+  expect(app.texts("id:" + target).join(" ")).toContain("Git");
 });
 
 test("Saved layout documents switch without hardcoded work modes", async () => {
@@ -993,7 +991,7 @@ test("Saved layout documents switch without hardcoded work modes", async () => {
   await app.type("id:dock-layout-name", "Review layout");
   await app.press("id:dock-layout-save");
   await app.waitFor("id:dock-layout-save", { state: "gone" });
-  await app.press("id:dock-split-v-dock-main");
+  await app.drag("id:right-tab-git", "id:dock-drop-bottom-dock-main");
   await app.waitFor("id:workspace-dock-split");
   await app.press("id:right-layout-menu");
   await app.press("id:dock-layout-default");
@@ -1008,10 +1006,10 @@ test("Narrow workspace disables horizontal splits instead of creating tiny panes
   const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows", reducedMotion: true });
   await connect(app);
   await app.press("id:toggle-right");
-  await app.waitFor("id:dock-split-h-dock-main");
-  await app.press("id:dock-split-h-dock-main");
+  await app.waitFor("id:dock-drop-right-dock-main");
+  await app.drag("id:right-tab-git", "id:dock-drop-right-dock-main");
   expect(app.shows("id:workspace-dock-split")).toBe(false);
-  await app.press("id:dock-split-v-dock-main");
+  await app.drag("id:right-tab-git", "id:dock-drop-bottom-dock-main");
   await app.waitFor("id:workspace-dock-split");
 });
 
@@ -1026,4 +1024,99 @@ test("Closing a companion panel returns to the previous context", async () => {
   await app.press("id:dock-close-terminal");
   await app.waitFor("id:right-tab-git");
   expect(app.accessibility("id:right-tab-git")?.selected).toBe(true);
+});
+
+test("Maximizing a dock panel covers the main window and restores the layout", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:dock-max-dock-main");
+  await app.press("id:dock-max-dock-main");
+  await app.waitFor("id:dock-maximized-page");
+  expect((app.layout("id:dock-maximized-page")?.width ?? 0) >= 1200).toBe(true);
+  await app.press("id:dock-maximize-close");
+  await app.waitFor("id:dock-maximized-page", { state: "gone" });
+  await app.waitFor("id:workspace-dock");
+});
+
+
+test("Compact workspace preserves title controls and routes decisions back to the anchor", async () => {
+  const app = await open(ENTRY, { width: 600, height: 760, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:overview-attention");
+  const toggle = app.layout("id:toggle-right")!;
+  expect(app.layout("id:compact-workspace-page")!.y >= toggle.y + toggle.height).toBe(true);
+  await app.press("id:toggle-sidebar");
+  await app.waitFor("id:compact-nav-page");
+  expect(app.shows("id:compact-workspace-page")).toBe(false);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:overview-attention");
+  expect(app.shows("id:compact-nav-page")).toBe(false);
+  await app.press("id:overview-decision-instr_docs");
+  await app.waitFor("id:instruction-detail-title");
+  expect(app.shows("id:compact-workspace-page")).toBe(false);
+});
+
+test("Overview opens a specific file without repeating the sidebar decision", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:overview-file-src/main.ts");
+  expect(app.shows("id:overview-attention")).toBe(false);
+  await app.press("id:overview-file-src/main.ts");
+  await app.waitFor("id:git-diff-path");
+  expect(app.texts("id:git-diff-path").join("")).toContain("src/main.ts");
+});
+
+
+test("Search reveals a nested conversation inside a collapsed branch", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  if (!app.shows("id:branch-tree")) await app.press("id:toggle-sidebar");
+  await app.waitFor("id:branch-toggle-line_attention");
+  await app.press("id:branch-toggle-line_attention");
+  await app.type("id:branch-search", "深色");
+  await app.waitFor("id:branch-open-line_dark");
+  expect(app.texts("id:branch-open-line_dark").join("")).toContain("Attention shell");
+  await app.press("id:branch-open-line_dark");
+  if (!app.shows("id:branch-tree")) await app.press("id:toggle-sidebar");
+  await app.waitFor("id:branch-toggle-line_attention");
+  expect(app.accessibility("id:branch-open-line_dark")?.selected).toBe(true);
+});
+
+test("Git review moves next to Changes when maximized", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.setViewport(600, 760);
+  await app.press("id:toggle-right");
+  await app.press("id:right-tab-git");
+  await app.waitFor("id:git-change-src/main.ts");
+  await app.press("id:git-change-src/main.ts");
+  await app.waitFor("id:git-review");
+  expect(app.layout("id:git-review")!.y > app.layout("id:git-changes")!.y).toBe(true);
+  await app.press("id:dock-max-dock-main");
+  await app.waitFor("id:dock-maximized-page");
+  await app.setViewport(1280, 840);
+  await app.waitFor("id:git-review");
+  await app.waitUntil(() => app.layout("id:git-review")!.x > app.layout("id:git-changes")!.x);
+  await app.press("id:git-filter-staged");
+  await app.waitFor("id:git-change-src/main.ts", { state: "gone" });
+  await app.press("id:git-filter-unstaged");
+  await app.waitFor("id:git-stage-src/main.ts");
+});
+
+
+test("Branch history opens in the transcript without navigating away from the composer", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.waitFor("id:fork-toggle-line_dark");
+  await app.press("id:fork-toggle-line_dark");
+  await app.waitFor("id:branch-activity-line_dark");
+  await app.type("id:composer", "Keep this draft");
+  await app.press("id:branch-activity-line_dark");
+  await app.waitUntil(() => joined(app).includes("暂无执行记录"));
+  expect(app.value("id:composer")).toBe("Keep this draft");
+  await app.press("id:branch-activity-line_dark");
+  await app.waitUntil(() => !joined(app).includes("暂无执行记录"));
 });

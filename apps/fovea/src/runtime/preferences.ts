@@ -8,7 +8,7 @@ import { frameId } from "../client";
 import type { ReadingPosition, StashItem } from "../model";
 import { NotificationPolicy } from "../store/notification-policy";
 import { messageOf } from "../store/parse";
-import { collapseDock, defaultDockLayouts, defaultDockTree, normalizeDockLayouts, type DockLayoutDocument, type DockNode } from "./dock";
+import { collapseDock, defaultDockLayouts, defaultDockTree, type DockLayoutDocument, type DockNode } from "./dock";
 
 /** Durable appearance, drafts, local stash and notification preferences. */
 export class PreferencesRuntime {
@@ -48,14 +48,15 @@ export class PreferencesRuntime {
     this.readingPositionCount.set(Object.keys(prefs.readingPositions).length);
     this.sidebarWidth.set(prefs.sidebarWidth);
     this.rightWidth.set(prefs.rightWidth);
-    this.workspaceTreeHeight.set(prefs.workspaceTreeHeight ?? 240);
-    this.gitDiffLayout.set(prefs.gitDiffLayout ?? "unified");
-    const layouts = normalizeDockLayouts(prefs.workspaceLayouts);
-    const active = layouts.find((layout) => layout.id === prefs.activeWorkspaceLayoutId) ?? layouts[0];
+    this.workspaceTreeHeight.set(prefs.workspaceTreeHeight);
+    this.gitDiffLayout.set(prefs.gitDiffLayout);
+    const layouts = prefs.workspaceLayouts;
+    const active = layouts.find((layout) => layout.id === prefs.activeWorkspaceLayoutId);
+    if (!active) throw new Error(`Unknown active workspace layout: ${prefs.activeWorkspaceLayoutId}`);
     this.layouts.set(layouts);
     this.activeLayoutId.set(active.id);
     this.dockLayout.set(active.tree);
-    this.gitIgnoreWhitespace.set(prefs.gitIgnoreWhitespace === true);
+    this.gitIgnoreWhitespace.set(prefs.gitIgnoreWhitespace);
     this.drafts.set({ ...prefs.drafts });
     this.stash.set(prefs.stash.slice());
   }
@@ -177,7 +178,8 @@ export class PreferencesRuntime {
     this.activeLayoutId.set(activeId);
     this.prefs.workspaceLayouts = layouts;
     this.prefs.activeWorkspaceLayoutId = activeId;
-    const active = layouts.find((layout) => layout.id === activeId) ?? layouts[0];
+    const active = layouts.find((layout) => layout.id === activeId);
+    if (!active) throw new Error(`Unknown active workspace layout: ${activeId}`);
     this.dockLayout.set(active.tree);
     this.touch();
   }

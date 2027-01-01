@@ -1,4 +1,4 @@
-// @ts-nocheck
+import type { FoveaStore } from "../store";
 import { chatWidths, selectedStyles, type ChatWidth, type Scheme } from "../theme";
 import { Notifications, batch, signal } from "nsh";
 import { currentWindow, isAvailable as hasDesktop } from "nsh/desktop";
@@ -17,7 +17,6 @@ import {
   conversationKey,
   conversationTree,
   findInstruction,
-  isAncestor,
   mergeWithPending,
   newestFirst,
   titleFromText,
@@ -119,40 +118,178 @@ import type {
   StoreOptions,
 } from "../store/types";
 
-export * from "../store/types";
-export interface FoveaStore extends StoreOperations {}
 
 
 // Conversation, execution, catalog and history operations composed by FoveaStore.
-export const storeOperations = {
+export interface StoreOperations {
+  home(this: FoveaStore): HomeInfo | null;
+  conversation(this: FoveaStore): Conversation | null;
+  key(this: FoveaStore, homeId?: string | null, conversationId?: string | null): string | null;
+  currentMessages(this: FoveaStore): ChatMessage[];
+  messagesFor(this: FoveaStore, homeId: string, conversationId: string): ChatMessage[];
+  currentRun(this: FoveaStore): Run | null;
+  runById(this: FoveaStore, runId: string): Run | null;
+  runsFor(this: FoveaStore, conversationId?: string | null): Run[];
+  runFor(this: FoveaStore, conversationId: string): Run | null;
+  pendingPermissions(this: FoveaStore): PendingPermissionRequest[];
+  notesFor(this: FoveaStore, conversationId?: string): RunNote[];
+  agent(this: FoveaStore): AgentInfo | null;
+  selectedAgentId(this: FoveaStore): string | null;
+  agentKey(this: FoveaStore): string | null;
+  resolveStoredAgent(this: FoveaStore, homeId: string | null, key: string | null): string | null;
+  restoreAgentSelection(this: FoveaStore, homeId: string | null, key: string | null): void;
+  effectivePermissionMode(this: FoveaStore): PermissionMode | undefined;
+  commandsForAgent(this: FoveaStore, agentId?: string | null): AgentCommand[];
+  configOptionsForAgent(this: FoveaStore, agentId?: string | null): AgentConfigOption[];
+  agentConfigOverrides(this: FoveaStore): Record<string, string>;
+  returnNote(this: FoveaStore): string | null;
+  setReturnNote(this: FoveaStore, text: string): void;
+  clearReturnNote(this: FoveaStore): void;
+  setSidebarWidth(this: FoveaStore, width: number): void;
+  setRightWidth(this: FoveaStore, width: number): void;
+  clearReturnNotes(this: FoveaStore): void;
+  agentModesForAgent(this: FoveaStore, agentId?: string | null): AgentModeOption[];
+  agentModeOverride(this: FoveaStore): string | null;
+  agentModeValue(this: FoveaStore, agentId?: string | null): string | null;
+  setAgentMode(this: FoveaStore, modeId: string | null): void;
+  agentConfigValue(this: FoveaStore, option: AgentConfigOption): string;
+  setAgentConfig(this: FoveaStore, id: string, value: string | null): void;
+  promptConfigValues(this: FoveaStore, agentId: string, key: string | null, optionsOverride?: AgentConfigOption[], ): { id: string; value: string }[];
+  capabilityScopeFor(this: FoveaStore, agentId?: string | null): CapabilityScope | null;
+  currentCapabilityKey(this: FoveaStore, agentId?: string | null): string | null;
+  capabilityConfigForConversation(this: FoveaStore, homeId: string, conversation: Conversation, agentId: string, ): AgentModelConfig | null;
+  capabilityKeyForRun(this: FoveaStore, homeId: string, conversationId: string, agentId: string, scope: WorkspaceScope, ): string;
+  currentAgentIdForConversation(this: FoveaStore, homeId: string, conversation: Conversation, ): string | null;
+  agentModelConfig(this: FoveaStore, agentId?: string | null): AgentModelConfig | null;
+  effectiveModel(this: FoveaStore): string | null;
+  effectiveProject(this: FoveaStore): ProjectInfo | null;
+  effectiveIsolate(this: FoveaStore): boolean;
+  tree(this: FoveaStore): ReturnType<typeof conversationTree>;
+  unseenCount(this: FoveaStore, conversation: Conversation): number;
+  draftKey(this: FoveaStore): string | null;
+  draft(this: FoveaStore): string;
+  readingPosition(this: FoveaStore, conversationId?: string | null): ReadingPosition | null;
+  connect(this: FoveaStore, url: string, token: string): Promise<boolean>;
+  failConnection(this: FoveaStore, message: string): void;
+  applyConnectionState(this: FoveaStore, state: ConnectionState, error: string | null): void;
+  disconnect(this: FoveaStore): void;
+  teardownRuns(this: FoveaStore): void;
+  initialLoad(this: FoveaStore, client: FoveaClient, session: number, config: TransportConfig, ): Promise<void>;
+  reconnectLoad(this: FoveaStore, client: FoveaClient, session: number): Promise<void>;
+  reloadMessages(this: FoveaStore, client: FoveaClient, homeId: string, conversationId: string, session: number, ): Promise<void>;
+  fetchMessagePage(this: FoveaStore, client: FoveaClient, homeId: string, conversationId: string, before?: string | null, ): Promise<RawHistoryPage>;
+  fetchRunPage(this: FoveaStore, client: FoveaClient, homeId: string, conversationId: string, before?: string | null, ): Promise<RawHistoryPage>;
+  parseMessageItems(this: FoveaStore, items: unknown[]): { messages: ChatMessage[]; refs: MessageContentRef[] };
+  parseRunItems(this: FoveaStore, items: unknown[]): { runs: PersistedRun[]; refs: RunContentRef[] };
+  fetchMessageContent(this: FoveaStore, client: FoveaClient, homeId: string, conversationId: string, messageId: string, ): Promise<string>;
+  fetchRunContent(this: FoveaStore, client: FoveaClient, homeId: string, conversationId: string, runId: string, ): Promise<string>;
+  requestMessageContent(this: FoveaStore, homeId: string, conversationId: string, messageId: string, ): void;
+  requestRunContent(this: FoveaStore, homeId: string, conversationId: string, runId: string, ): void;
+  applyLatestMessages(this: FoveaStore, key: string, homeId: string, conversationId: string, page: RawHistoryPage, ): void;
+  applyLatestRuns(this: FoveaStore, key: string, homeId: string, conversationId: string, page: RawHistoryPage, ): void;
+  selectHome(this: FoveaStore, homeId: string): Promise<void>;
+  loadHome(this: FoveaStore, homeId: string, session: number): Promise<void>;
+  createHome(this: FoveaStore, name: string): Promise<HomeInfo | null>;
+  selectAgent(this: FoveaStore, agentId: string | null): boolean;
+  applyScope(this: FoveaStore, conversationId: string, raw: unknown): void;
+  bindAgentScope(this: FoveaStore, conversationId: string, fields: { agentId?: string; model?: string | null; permissionMode?: PermissionMode | null }): Promise<boolean>;
+  setProject(this: FoveaStore, projectId: string | null, isolate?: boolean): Promise<boolean>;
+  setPermissionMode(this: FoveaStore, mode: PermissionMode | null): Promise<boolean>;
+  setModel(this: FoveaStore, model: string | null): Promise<boolean>;
+  createProject(this: FoveaStore, name: string, path: string): Promise<ProjectInfo | null>;
+  deleteProject(this: FoveaStore, projectId: string): Promise<boolean>;
+  saveAgent(this: FoveaStore, input: { id?: string; name: string; executable: string; args: string[]; projectId: string | null; model: string | null; permissionMode: PermissionMode }): Promise<AgentInfo | null>;
+  deleteAgent(this: FoveaStore, agentId: string): Promise<boolean>;
+  discoverAgents(this: FoveaStore): Promise<void>;
+  discoveryKey(this: FoveaStore, homeId: string, name: string, executable: string): string;
+  autoProvisionAgents(this: FoveaStore, client: FoveaClient, homeId: string, session: number, ): Promise<void>;
+  probeProject(this: FoveaStore, projectId: string): Promise<ProjectProbe | null>;
+  probeAgent(this: FoveaStore, agentId: string): Promise<AgentProbe | null>;
+  loadAgentIntegrations(this: FoveaStore, agentId: string): Promise<AgentIntegrations | null>;
+  renameConversation(this: FoveaStore, conversationId: string, title: string): Promise<boolean>;
+  selectConversation(this: FoveaStore, conversationId: string): Promise<void>;
+  openConversation(this: FoveaStore, targetId: string | null, options: { initial: boolean; session?: number }, ): Promise<void>;
+  markSeen(this: FoveaStore, key: string): void;
+  clearReentry(this: FoveaStore): void;
+  loadRuns(this: FoveaStore, homeId: string, conversationId: string, session?: number, ): Promise<void>;
+  loadOlderHistory(this: FoveaStore): Promise<boolean>;
+  hasOlderMessages(this: FoveaStore, conversationId?: string | null): boolean;
+  hasOlderRuns(this: FoveaStore, conversationId?: string | null): boolean;
+  loadOlderMessages(this: FoveaStore, homeId?: string | null, conversationId?: string | null, session?: number, ): Promise<boolean>;
+  loadOlderRuns(this: FoveaStore, homeId?: string | null, conversationId?: string | null, session?: number, ): Promise<boolean>;
+  ensureMessageLoaded(this: FoveaStore, homeId: string, conversationId: string, messageId: string, session?: number, ): Promise<boolean>;
+  attachActiveRuns(this: FoveaStore, homeId: string, conversationId: string, session?: number, ): Promise<void>;
+  refreshMessages(this: FoveaStore, homeId: string, conversationId: string, session?: number, ): Promise<void>;
+  createConversation(this: FoveaStore, input: { title: string; parentId?: string | null; messageIds?: string[]; scope?: { agentId: string; projectId: string | null; isolate: boolean; model: string | null; permissionMode: PermissionMode | null } }): Promise<Conversation | null>;
+  beginBranch(this: FoveaStore, messageId?: string | null): void;
+  parentOf(this: FoveaStore, conversationId?: string): Conversation | null;
+  loadBranchContext(this: FoveaStore, conversation: Conversation, session: number): Promise<void>;
+  refreshAttention(this: FoveaStore, homeId?: string | null, session?: number): Promise<boolean>;
+  findInstruction(this: FoveaStore, instructionId: string): InstructionView | null;
+  createInstruction(this: FoveaStore, input: InstructionCreateInput): Promise<InstructionResult>;
+  cancelInstruction(this: FoveaStore, instructionId: string, reason?: string): Promise<InstructionResult>;
+  applyInstruction(this: FoveaStore, homeId: string, instruction: InstructionView): void;
+  latestAssistant(this: FoveaStore, conversationId?: string | null): ChatMessage | null;
+  persistedRunsFor(this: FoveaStore, conversationId?: string | null): PersistedRun[];
+  mergesFor(this: FoveaStore, conversationId?: string | null): ConversationMerge[];
+  loadMerges(this: FoveaStore, homeId: string, conversationId: string, session?: number, ): Promise<void>;
+  mergeConversation(this: FoveaStore, input: { sourceId: string; targetId: string; summary: string; messageIds?: string[] }): Promise<MergeResult>;
+  persistCapabilities(this: FoveaStore): void;
+  handleRunEvent(this: FoveaStore, event: RunEvent): void;
+  finishRun(this: FoveaStore, run: Run, error: string | null): void;
+  queuedTarget(this: FoveaStore, item: QueuedPrompt, options?: { allowDrift?: boolean }, ): { ok: true; target: QueuedPromptTarget } | { ok: false; reason: string };
+  pauseStaleQueued(this: FoveaStore, homeId?: string | null, conversationId?: string | null, ): void;
+  queuedFor(this: FoveaStore, conversationId?: string | null): QueuedPrompt[];
+  removeQueued(this: FoveaStore, id: string): void;
+  sendQueued(this: FoveaStore, id: string): Promise<SendOutcome>;
+  queueRpcParams(this: FoveaStore, item: QueuedPrompt): Record<string, unknown>;
+  enqueueOnDaemon(this: FoveaStore, item: QueuedPrompt): void;
+  refreshDaemonQueue(this: FoveaStore, homeId: string, conversationId?: string | null): Promise<void>;
+  watchDaemonQueue(this: FoveaStore, homeId: string, conversationId: string, attempts?: number): void;
+  settleRejectedRun(this: FoveaStore, runId: string, message: string): void;
+  addNote(this: FoveaStore, key: string, kind: RunNote["kind"], message: string): void;
+  dismissNotes(this: FoveaStore, conversationId?: string): void;
+  decidePermission(this: FoveaStore, requestId: string, optionId: string | null, runId?: string, ): boolean;
+  buildPromptTarget(this: FoveaStore, input: { homeId: string; conversation: Conversation; agentId: string; agentName?: string; capability?: AgentModelConfig | null; optionsOverride?: AgentConfigOption[]; modesOverride?: AgentModeOption[]; frozenConfig?: { id: string; value: string }[]; frozenMode?: string | null }): QueuedPromptTarget;
+  launchPrompt(this: FoveaStore, target: QueuedPromptTarget, text: string, snapshot?: { rev: string; params: Record<string, unknown> } | null): boolean;
+  send(this: FoveaStore, text: string): Promise<SendOutcome>;
+  applyNewScope(this: FoveaStore, conversationId: string, agentId: string, scope: { projectId: string | null; isolate: boolean; model: string | null; permissionMode: PermissionMode | null }): Promise<boolean>;
+  createConversationForText(this: FoveaStore, text: string, scope: { agentId: string; projectId: string | null; isolate: boolean; model: string | null; permissionMode: PermissionMode | null }): Promise<Conversation | null>;
+  cancelRun(this: FoveaStore, runId?: string): void;
+  snoozeKey(this: FoveaStore, conversationId?: string | null): string | null;
+  isSnoozed(this: FoveaStore, conversationId?: string | null): boolean;
+  setSnoozed(this: FoveaStore, conversationId: string, snoozed: boolean): void;
+}
+
+export const storeOperations: StoreOperations = {
   // ---------------------------------------------------------------- derived
-  home(this: any): HomeInfo | null {
+  home(this: FoveaStore): HomeInfo | null {
     const id = this.homeId();
     return id ? this.homes().find((home) => home.id === id) ?? null : null;
   }
 
 ,
-  conversation(this: any): Conversation | null {
+  conversation(this: FoveaStore): Conversation | null {
     const id = this.conversationId();
     return id ? this.conversations().find((item) => item.id === id) ?? null : null;
   }
 
 ,
-  key(this: any, homeId?: string | null, conversationId?: string | null): string | null {
+  key(this: FoveaStore, homeId?: string | null, conversationId?: string | null): string | null {
     const home = homeId ?? this.homeId();
     const conversation = conversationId ?? this.conversationId();
     return home && conversation ? conversationKey(home, conversation) : null;
   }
 
 ,
-  currentMessages(this: any): ChatMessage[] {
+  currentMessages(this: FoveaStore): ChatMessage[] {
     const key = this.key();
     return key ? this.messages()[key] ?? [] : [];
   }
 
   /** Server messages plus unconfirmed local echoes for a conversation. */
 ,
-  messagesFor(this: any, homeId: string, conversationId: string): ChatMessage[] {
+  messagesFor(this: FoveaStore, homeId: string, conversationId: string): ChatMessage[] {
     const key = conversationKey(homeId, conversationId);
     const server = this.messages()[key] ?? [];
     const pending = this.pendingMessages()[key] ?? [];
@@ -160,23 +297,17 @@ export const storeOperations = {
   }
 
 ,
-  currentRun(this: any): Run | null {
+  currentRun(this: FoveaStore): Run | null {
     return this.runsFor()[0] ?? null;
   }
 
-  /** Every active run of the open conversation, in start order. */
 ,
-  currentRuns(this: any): Run[] {
-    return this.runsFor();
-  }
-
-,
-  runById(this: any, runId: string): Run | null {
+  runById(this: FoveaStore, runId: string): Run | null {
     return this.runRuntime.get(runId);
   }
 
 ,
-  runsFor(this: any, conversationId?: string | null): Run[] {
+  runsFor(this: FoveaStore, conversationId?: string | null): Run[] {
     const home = this.homeId();
     const id = conversationId === undefined ? this.conversationId() : conversationId;
     if (!home || !id) return [];
@@ -184,13 +315,13 @@ export const storeOperations = {
   }
 
 ,
-  runFor(this: any, conversationId: string): Run | null {
+  runFor(this: FoveaStore, conversationId: string): Run | null {
     return this.runsFor(conversationId)[0] ?? null;
   }
 
   /** Permission requests awaiting a human in the open Home only. */
 ,
-  pendingPermissions(this: any): PendingPermissionRequest[] {
+  pendingPermissions(this: FoveaStore): PendingPermissionRequest[] {
     const homeId = this.homeId();
     if (!homeId) return [];
     const pending: PendingPermissionRequest[] = [];
@@ -215,19 +346,19 @@ export const storeOperations = {
   }
 
 ,
-  notesFor(this: any, conversationId?: string): RunNote[] {
+  notesFor(this: FoveaStore, conversationId?: string): RunNote[] {
     const key = this.key(null, conversationId);
     return key ? this.notes()[key] ?? [] : [];
   }
 
 ,
-  agent(this: any): AgentInfo | null {
+  agent(this: FoveaStore): AgentInfo | null {
     const id = this.selectedAgentId();
     return id ? this.agents().find((agent) => agent.id === id) ?? null : null;
   }
 
 ,
-  selectedAgentId(this: any): string | null {
+  selectedAgentId(this: FoveaStore): string | null {
     const agents = this.agents();
     if (agents.length === 0) return null;
     const chosen = this.agentSelection();
@@ -235,23 +366,21 @@ export const storeOperations = {
     return this.resolveStoredAgent(this.homeId(), this.agentKey());
   }
 ,
-  agentKey(this: any): string | null {
+  agentKey(this: FoveaStore): string | null {
     return this.key() ?? this.draftKey();
   }
 ,
-  resolveStoredAgent(this: any, homeId: string | null, key: string | null): string | null {
+  resolveStoredAgent(this: FoveaStore, homeId: string | null, key: string | null): string | null {
     const agents = this.agents();
     if (agents.length === 0) return null;
     if (homeId) {
       const saved = key ? this.prefs.agentByConversation[key] : undefined;
       if (saved && agents.some((agent) => agent.id === saved)) return saved;
-      const legacy = this.prefs.agentByHome[homeId];
-      if (legacy && agents.some((agent) => agent.id === legacy)) return legacy;
     }
     return agents[0].id;
   }
 ,
-  restoreAgentSelection(this: any, homeId: string | null, key: string | null): void {
+  restoreAgentSelection(this: FoveaStore, homeId: string | null, key: string | null): void {
     const conversation =
       homeId && key
         ? this.conversations().find(
@@ -270,7 +399,7 @@ export const storeOperations = {
 
   /** Effective permission mode: conversation override, draft override, then Agent. */
 ,
-  effectivePermissionMode(this: any): PermissionMode | undefined {
+  effectivePermissionMode(this: FoveaStore): PermissionMode | undefined {
     const conversation = this.conversation();
     if (conversation?.permissionMode) return conversation.permissionMode;
     if (this.conversationId() === null) {
@@ -282,38 +411,38 @@ export const storeOperations = {
 
   /** Slash commands advertised by the active session/scope, if any. */
 ,
-  commandsForAgent(this: any, agentId?: string | null): AgentCommand[] {
+  commandsForAgent(this: FoveaStore, agentId?: string | null): AgentCommand[] {
     const key = this.currentCapabilityKey(agentId);
     const home = this.homeId();
     const id = agentId ?? this.agent()?.id;
     if (!home || !id) return [];
     if (key && this.capabilities.commands()[key] !== undefined) return this.capabilities.commandsFor(key);
-    return this.agentIntegrations()[id]?.commands ?? (key ? [] : this.capabilities.latestCommandsForAgent(home, id));
+    return this.agentIntegrations()[id]?.commands ?? [];
   }
 
   /** Non-model select config options advertised by the active agent. */
 ,
-  configOptionsForAgent(this: any, agentId?: string | null): AgentConfigOption[] {
+  configOptionsForAgent(this: FoveaStore, agentId?: string | null): AgentConfigOption[] {
     return this.agentModelConfig(agentId)?.options ?? [];
   }
 
   /** Saved non-model config selections for the open conversation or draft. */
 ,
-  agentConfigOverrides(this: any): Record<string, string> {
+  agentConfigOverrides(this: FoveaStore): Record<string, string> {
     const key = this.key() ?? this.draftKey();
     return key ? this.agentConfig()[key] ?? {} : {};
   }
 
   /** Reentry note for the open conversation, if the user left one. */
 ,
-  returnNote(this: any): string | null {
+  returnNote(this: FoveaStore): string | null {
     const key = this.key();
     return key ? this.returnNotes()[key] ?? null : null;
   }
 
   /** Stores or clears the open conversation's reentry note. */
 ,
-  setReturnNote(this: any, text: string): void {
+  setReturnNote(this: FoveaStore, text: string): void {
     const key = this.key();
     if (!key) return;
     const clean = text.trim().slice(0, 500);
@@ -328,12 +457,12 @@ export const storeOperations = {
   }
 
 ,
-  clearReturnNote(this: any): void {
+  clearReturnNote(this: FoveaStore): void {
     this.setReturnNote("");
   }
 
 ,
-  setSidebarWidth(this: any, width: number): void {
+  setSidebarWidth(this: FoveaStore, width: number): void {
     const next = Math.min(340, Math.max(200, Math.round(width)));
     this.sidebarWidth.set(next);
     this.prefs.sidebarWidth = next;
@@ -341,7 +470,7 @@ export const storeOperations = {
   }
 
 ,
-  setRightWidth(this: any, width: number): void {
+  setRightWidth(this: FoveaStore, width: number): void {
     const next = Math.min(560, Math.max(300, Math.round(width)));
     this.rightWidth.set(next);
     this.prefs.rightWidth = next;
@@ -349,7 +478,7 @@ export const storeOperations = {
   }
 
 ,
-  clearReturnNotes(this: any): void {
+  clearReturnNotes(this: FoveaStore): void {
     this.returnNotes.set({});
     this.prefs.returnNotes = {};
     this.touch();
@@ -357,20 +486,20 @@ export const storeOperations = {
 
   /** ACP session modes advertised by the active agent. */
 ,
-  agentModesForAgent(this: any, agentId?: string | null): AgentModeOption[] {
+  agentModesForAgent(this: FoveaStore, agentId?: string | null): AgentModeOption[] {
     return this.agentModelConfig(agentId)?.modes ?? [];
   }
 
   /** Saved mode override for the open conversation or draft. */
 ,
-  agentModeOverride(this: any): string | null {
+  agentModeOverride(this: FoveaStore): string | null {
     const key = this.key() ?? this.draftKey();
     return key ? this.agentMode()[key] ?? null : null;
   }
 
   /** Effective ACP session mode: saved override or agent-reported current. */
 ,
-  agentModeValue(this: any, agentId?: string | null): string | null {
+  agentModeValue(this: FoveaStore, agentId?: string | null): string | null {
     const config = this.agentModelConfig(agentId);
     const modes = config?.modes ?? [];
     if (modes.length === 0) return null;
@@ -382,7 +511,7 @@ export const storeOperations = {
 
   /** Stores or clears the per-conversation ACP session mode selection. */
 ,
-  setAgentMode(this: any, modeId: string | null): void {
+  setAgentMode(this: FoveaStore, modeId: string | null): void {
     const key = this.key() ?? this.draftKey();
     if (!key) return;
     this.agentMode.update((all) => {
@@ -398,7 +527,7 @@ export const storeOperations = {
 
   /** Effective value of one advertised config option: override or agent current. */
 ,
-  agentConfigValue(this: any, option: AgentConfigOption): string {
+  agentConfigValue(this: FoveaStore, option: AgentConfigOption): string {
     const override = this.agentConfigOverrides()[option.id];
     if (override && option.values.some((choice) => choice.value === override)) return override;
     if (option.current && option.values.some((choice) => choice.value === option.current)) {
@@ -409,7 +538,7 @@ export const storeOperations = {
 
   /** Stores or clears a per-conversation non-model config selection. */
 ,
-  setAgentConfig(this: any, id: string, value: string | null): void {
+  setAgentConfig(this: FoveaStore, id: string, value: string | null): void {
     const key = this.key() ?? this.draftKey();
     if (!key || !id) return;
     this.agentConfig.update((all) => {
@@ -427,15 +556,14 @@ export const storeOperations = {
   }
 
 ,
-  promptConfigValues(this: any, 
+  promptConfigValues(this: FoveaStore,
     agentId: string,
     key: string | null,
-    fallback?: Record<string, string>,
     optionsOverride?: AgentConfigOption[],
   ): { id: string; value: string }[] {
     const options = optionsOverride ?? this.configOptionsForAgent(agentId);
     if (options.length === 0) return [];
-    const selected = (key ? this.agentConfig()[key] : undefined) ?? fallback ?? {};
+    const selected = key ? this.agentConfig()[key] ?? {} : {};
     const values: { id: string; value: string }[] = [];
     for (const option of options) {
       const value = selected[option.id];
@@ -447,7 +575,7 @@ export const storeOperations = {
   }
 
 ,
-  capabilityScopeFor(this: any, agentId?: string | null): CapabilityScope | null {
+  capabilityScopeFor(this: FoveaStore, agentId?: string | null): CapabilityScope | null {
     const home = this.homeId();
     const id = agentId ?? this.agent()?.id;
     if (!home || !id) return null;
@@ -476,13 +604,13 @@ export const storeOperations = {
   }
 
 ,
-  currentCapabilityKey(this: any, agentId?: string | null): string | null {
+  currentCapabilityKey(this: FoveaStore, agentId?: string | null): string | null {
     const scope = this.capabilityScopeFor(agentId);
     return scope ? capabilityScopeKey(scope) : null;
   }
 
 ,
-  capabilityConfigForConversation(this: any, 
+  capabilityConfigForConversation(this: FoveaStore,
     homeId: string,
     conversation: Conversation,
     agentId: string,
@@ -498,7 +626,7 @@ export const storeOperations = {
   }
 
 ,
-  capabilityKeyForRun(this: any, 
+  capabilityKeyForRun(this: FoveaStore,
     homeId: string,
     conversationId: string,
     agentId: string,
@@ -512,13 +640,12 @@ export const storeOperations = {
     });
   }
 
-  /** Effective Agent bound to a conversation right now, falling back to a frozen id. */
+  /** Effective Agent bound to a conversation right now. */
 ,
-  currentAgentIdForConversation(this: any, 
+  currentAgentIdForConversation(this: FoveaStore,
     homeId: string,
     conversation: Conversation,
-    fallback: string,
-  ): string {
+  ): string | null {
     if (this.homeId() === homeId && this.conversationId() === conversation.id) {
       const selected = this.selectedAgentId();
       if (selected && this.agents().some((agent) => agent.id === selected)) return selected;
@@ -529,21 +656,18 @@ export const storeOperations = {
       const stored = this.prefs.agentByConversation[key];
       if (stored && this.agents().some((agent) => agent.id === stored)) return stored;
     }
-    return fallback;
+    return null;
   }
 
   /** Model selector advertised by the active session/scope, if any. */
 ,
-  agentModelConfig(this: any, agentId?: string | null): AgentModelConfig | null {
+  agentModelConfig(this: FoveaStore, agentId?: string | null): AgentModelConfig | null {
     const key = this.currentCapabilityKey(agentId);
-    if (key) return this.capabilities.configFor(key);
-    const home = this.homeId();
-    const id = agentId ?? this.agent()?.id;
-    return home && id ? this.capabilities.latestConfigForAgent(home, id) : null;
+    return key ? this.capabilities.configFor(key) : null;
   }
 
 ,
-  effectiveModel(this: any): string | null {
+  effectiveModel(this: FoveaStore): string | null {
     const conversation = this.conversation();
     if (conversation?.model) return conversation.model;
     if (this.conversationId() === null) {
@@ -555,7 +679,7 @@ export const storeOperations = {
 
   /** Project bound to the open conversation/draft, falling back to the Agent default. */
 ,
-  effectiveProject(this: any): ProjectInfo | null {
+  effectiveProject(this: FoveaStore): ProjectInfo | null {
     const projects = this.projects();
     const conversation = this.conversation();
     const id =
@@ -567,19 +691,19 @@ export const storeOperations = {
   }
 
 ,
-  effectiveIsolate(this: any): boolean {
+  effectiveIsolate(this: FoveaStore): boolean {
     const conversation = this.conversation();
     if (conversation) return Boolean(conversation.worktreePath);
     return this.draftIsolateWorktree();
   }
 
 ,
-  tree(this: any) {
+  tree(this: FoveaStore) {
     return conversationTree(this.conversations());
   }
 
 ,
-  unseenCount(this: any, conversation: Conversation): number {
+  unseenCount(this: FoveaStore, conversation: Conversation): number {
     const home = this.homeId();
     if (!home) return 0;
     const key = conversationKey(home, conversation.id);
@@ -592,7 +716,7 @@ export const storeOperations = {
 
   /** Where an unsent draft lives: the open conversation, or a local slot. */
 ,
-  draftKey(this: any): string | null {
+  draftKey(this: FoveaStore): string | null {
     const key = this.key();
     if (key) return key;
     const home = this.homeId();
@@ -602,13 +726,13 @@ export const storeOperations = {
   }
 
 ,
-  draft(this: any): string {
+  draft(this: FoveaStore): string {
     const key = this.draftKey();
     return key ? this.drafts()[key] ?? "" : "";
   }
 
 ,
-  readingPosition(this: any, conversationId?: string | null): ReadingPosition | null {
+  readingPosition(this: FoveaStore, conversationId?: string | null): ReadingPosition | null {
     const key = this.key(null, conversationId);
     return key ? this.prefs.readingPositions[key] ?? null : null;
   }
@@ -616,7 +740,7 @@ export const storeOperations = {
   // ------------------------------------------------------------- connection
 
 ,
-  async connect(this: any, url: string, token: string): Promise<boolean> {
+  async connect(this: FoveaStore, url: string, token: string): Promise<boolean> {
     const cleanUrl = url.trim();
     const cleanToken = token.trim();
     if (!cleanUrl) {
@@ -632,13 +756,13 @@ export const storeOperations = {
   }
 
 ,
-  failConnection(this: any, message: string): void {
+  failConnection(this: FoveaStore, message: string): void {
     this.connection.set("error");
     this.connectionError.set(message);
   }
 
 ,
-  applyConnectionState(this: any, state: ConnectionState, error: string | null): void {
+  applyConnectionState(this: FoveaStore, state: ConnectionState, error: string | null): void {
     if (error !== null) {
       this.failConnection(error);
       return;
@@ -652,7 +776,7 @@ export const storeOperations = {
   }
 
 ,
-  disconnect(this: any): void {
+  disconnect(this: FoveaStore): void {
     this.runtime.disconnect();
     this.workbench.clearWorkspace();
     this.teardownRuns();
@@ -663,7 +787,7 @@ export const storeOperations = {
 
   /** Manual teardown: active runs can no longer be resumed, so settle them as unknown. */
 ,
-  teardownRuns(this: any): void {
+  teardownRuns(this: FoveaStore): void {
     const active = this.runRuntime.clear();
     this.runCapabilityKeys.clear();
     if (active.length === 0) return;
@@ -686,7 +810,7 @@ export const storeOperations = {
   }
 
 ,
-  async initialLoad(this: any, 
+  async initialLoad(this: FoveaStore,
     client: FoveaClient,
     session: number,
     config: TransportConfig,
@@ -715,7 +839,7 @@ export const storeOperations = {
    * merges catch up.
    */
 ,
-  async reconnectLoad(this: any, client: FoveaClient, session: number): Promise<void> {
+  async reconnectLoad(this: FoveaStore, client: FoveaClient, session: number): Promise<void> {
     const rawHomes = await client.rpc<unknown[]>("homes.list");
     if (session !== this.session) return;
     const homes = parseHomes(rawHomes);
@@ -779,7 +903,7 @@ export const storeOperations = {
   }
 
 ,
-  async reloadMessages(this: any, 
+  async reloadMessages(this: FoveaStore,
     client: FoveaClient,
     homeId: string,
     conversationId: string,
@@ -795,7 +919,7 @@ export const storeOperations = {
   }
 
 ,
-  async fetchMessagePage(this: any, 
+  async fetchMessagePage(this: FoveaStore,
     client: FoveaClient,
     homeId: string,
     conversationId: string,
@@ -807,7 +931,7 @@ export const storeOperations = {
   }
 
 ,
-  async fetchRunPage(this: any, 
+  async fetchRunPage(this: FoveaStore,
     client: FoveaClient,
     homeId: string,
     conversationId: string,
@@ -819,7 +943,7 @@ export const storeOperations = {
   }
 
 ,
-  parseMessageItems(this: any, items: unknown[]): {
+  parseMessageItems(this: FoveaStore, items: unknown[]): {
     messages: ChatMessage[];
     refs: MessageContentRef[];
   } {
@@ -835,7 +959,7 @@ export const storeOperations = {
   }
 
 ,
-  parseRunItems(this: any, items: unknown[]): {
+  parseRunItems(this: FoveaStore, items: unknown[]): {
     runs: PersistedRun[];
     refs: RunContentRef[];
   } {
@@ -851,7 +975,7 @@ export const storeOperations = {
   }
 
 ,
-  async fetchMessageContent(this: any, 
+  async fetchMessageContent(this: FoveaStore,
     client: FoveaClient,
     homeId: string,
     conversationId: string,
@@ -876,7 +1000,7 @@ export const storeOperations = {
   }
 
 ,
-  async fetchRunContent(this: any, 
+  async fetchRunContent(this: FoveaStore,
     client: FoveaClient,
     homeId: string,
     conversationId: string,
@@ -901,7 +1025,7 @@ export const storeOperations = {
   }
 
 ,
-  requestMessageContent(this: any, 
+  requestMessageContent(this: FoveaStore,
     homeId: string,
     conversationId: string,
     messageId: string,
@@ -954,7 +1078,7 @@ export const storeOperations = {
   }
 
 ,
-  requestRunContent(this: any, 
+  requestRunContent(this: FoveaStore,
     homeId: string,
     conversationId: string,
     runId: string,
@@ -993,7 +1117,7 @@ export const storeOperations = {
   }
 
 ,
-  applyLatestMessages(this: any, 
+  applyLatestMessages(this: FoveaStore,
     key: string,
     homeId: string,
     conversationId: string,
@@ -1032,7 +1156,7 @@ export const storeOperations = {
   }
 
 ,
-  applyLatestRuns(this: any, 
+  applyLatestRuns(this: FoveaStore,
     key: string,
     homeId: string,
     conversationId: string,
@@ -1058,7 +1182,7 @@ export const storeOperations = {
   // ------------------------------------------------------------------ homes
 
 ,
-  async selectHome(this: any, homeId: string): Promise<void> {
+  async selectHome(this: FoveaStore, homeId: string): Promise<void> {
     if (!this.client || homeId === this.homeId()) return;
     try {
       await this.loadHome(homeId, this.session);
@@ -1068,7 +1192,7 @@ export const storeOperations = {
   }
 
 ,
-  async loadHome(this: any, homeId: string, session: number): Promise<void> {
+  async loadHome(this: FoveaStore, homeId: string, session: number): Promise<void> {
     const client = this.client;
     if (!client) throw new Error(t("store.notConnected"));
     const version = ++this.homeVersion;
@@ -1091,6 +1215,7 @@ export const storeOperations = {
       this.persistedRuns.set({});
       this.messageHistory.set({});
       this.runHistory.set({});
+      this.branchHistoryErrors.set({});
       this.attention.set(null);
       this.attentionError.set(null);
       this.merges.set({});
@@ -1118,7 +1243,7 @@ export const storeOperations = {
   }
 
 ,
-  async createHome(this: any, name: string): Promise<HomeInfo | null> {
+  async createHome(this: FoveaStore, name: string): Promise<HomeInfo | null> {
     const client = this.client;
     const clean = name.trim();
     if (!client || !clean) return null;
@@ -1145,7 +1270,7 @@ export const storeOperations = {
    * mode. Returns false when the Agent does not exist.
    */
 ,
-  selectAgent(this: any, agentId: string | null): boolean {
+  selectAgent(this: FoveaStore, agentId: string | null): boolean {
     const home = this.homeId();
     const agents = this.agents();
     if (!home || agents.length === 0) return false;
@@ -1167,7 +1292,7 @@ export const storeOperations = {
   }
 
 ,
-  applyScope(this: any, conversationId: string, raw: unknown): void {
+  applyScope(this: FoveaStore, conversationId: string, raw: unknown): void {
     const scope = toScopeFields(raw);
     this.conversations.update((list) =>
       list.map((conversation) =>
@@ -1189,7 +1314,7 @@ export const storeOperations = {
   }
 
 ,
-  async bindAgentScope(this: any, 
+  async bindAgentScope(this: FoveaStore,
     conversationId: string,
     fields: {
       agentId?: string;
@@ -1217,7 +1342,7 @@ export const storeOperations = {
 
   /** Binds a project (and optionally an isolated Git worktree) to the draft/open conversation. */
 ,
-  async setProject(this: any, projectId: string | null, isolate = false): Promise<boolean> {
+  async setProject(this: FoveaStore, projectId: string | null, isolate = false): Promise<boolean> {
     if (this.workbench.workspaceDirty()) {
       this.showNotice(t("workspace.unsavedBlock"));
       return false;
@@ -1255,7 +1380,7 @@ export const storeOperations = {
   }
 
 ,
-  async setPermissionMode(this: any, mode: PermissionMode | null): Promise<boolean> {
+  async setPermissionMode(this: FoveaStore, mode: PermissionMode | null): Promise<boolean> {
     const conversationId = this.conversationId();
     if (!conversationId) {
       this.draftPermissionMode.set(mode);
@@ -1265,7 +1390,7 @@ export const storeOperations = {
   }
 
 ,
-  async setModel(this: any, model: string | null): Promise<boolean> {
+  async setModel(this: FoveaStore, model: string | null): Promise<boolean> {
     const clean = model?.trim() ? model.trim() : null;
     const conversationId = this.conversationId();
     if (!conversationId) {
@@ -1278,7 +1403,7 @@ export const storeOperations = {
   // ------------------------------------------------------------ projects/agents
 
 ,
-  async createProject(this: any, name: string, path: string): Promise<ProjectInfo | null> {
+  async createProject(this: FoveaStore, name: string, path: string): Promise<ProjectInfo | null> {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home) return null;
@@ -1299,7 +1424,7 @@ export const storeOperations = {
   }
 
 ,
-  async deleteProject(this: any, projectId: string): Promise<boolean> {
+  async deleteProject(this: FoveaStore, projectId: string): Promise<boolean> {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home) return false;
@@ -1321,7 +1446,7 @@ export const storeOperations = {
   }
 
 ,
-  async saveAgent(this: any, input: {
+  async saveAgent(this: FoveaStore, input: {
     id?: string;
     name: string;
     executable: string;
@@ -1378,7 +1503,7 @@ export const storeOperations = {
   }
 
 ,
-  async deleteAgent(this: any, agentId: string): Promise<boolean> {
+  async deleteAgent(this: FoveaStore, agentId: string): Promise<boolean> {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home) return false;
@@ -1420,7 +1545,7 @@ export const storeOperations = {
 
   /** Scans PATH for known ACP adapters the user can add as Agents. */
 ,
-  async discoverAgents(this: any): Promise<void> {
+  async discoverAgents(this: FoveaStore): Promise<void> {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home || this.detectingAgents()) return;
@@ -1430,8 +1555,10 @@ export const storeOperations = {
       if (client !== this.client) return;
       if (!Array.isArray(raw)) throw new Error("agents.discover response invalid");
       this.detectedAgents.set(parseDetectedAgents(raw));
-    } catch {
-      if (client === this.client) this.detectedAgents.set([]);
+    } catch (error) {
+      if (client === this.client) {
+        this.showNotice(t("store.failed.discoverAgents", { message: messageOf(error) }));
+      }
     } finally {
       if (client === this.client) this.detectingAgents.set(false);
     }
@@ -1442,26 +1569,29 @@ export const storeOperations = {
    * Home automatically, so a fresh install is ready to prompt without setup.
    */
 ,
-  discoveryKey(this: any, homeId: string, name: string, executable: string): string {
+  discoveryKey(this: FoveaStore, homeId: string, name: string, executable: string): string {
     return `${homeId}::${name.trim().toLowerCase()}::${executable.replace(/\\/g, "/").trim().toLowerCase()}`;
   }
 
 ,
-  async autoProvisionAgents(this: any, 
+  async autoProvisionAgents(this: FoveaStore,
     client: FoveaClient,
     homeId: string,
     session: number,
   ): Promise<void> {
-    let raw: unknown;
+    let found: DetectedAgent[];
     try {
-      raw = await client.rpc<unknown>("agents.discover", { homeId });
-    } catch {
+      const raw = await client.rpc<unknown>("agents.discover", { homeId });
+      found = parseDetectedAgents(raw);
+    } catch (error) {
+      if (session === this.session && client === this.client && homeId === this.homeId()) {
+        this.showNotice(t("store.failed.discoverAgents", { message: messageOf(error) }));
+      }
       return;
     }
     const current = () =>
       session === this.session && client === this.client && homeId === this.homeId();
     if (!current()) return;
-    const found = parseDetectedAgents(raw);
     this.detectedAgents.set(found);
     const normalize = (value: string) => value.replace(/\\/g, "/").trim().toLowerCase();
     for (const item of found) {
@@ -1502,7 +1632,7 @@ export const storeOperations = {
 
   /** Checks that a configured Project directory still exists. */
 ,
-  async probeProject(this: any, projectId: string): Promise<ProjectProbe | null> {
+  async probeProject(this: FoveaStore, projectId: string): Promise<ProjectProbe | null> {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home) return null;
@@ -1536,7 +1666,7 @@ export const storeOperations = {
 
   /** Checks the configured Agent executable and asks it for its version. */
 ,
-  async probeAgent(this: any, agentId: string): Promise<AgentProbe | null> {
+  async probeAgent(this: FoveaStore, agentId: string): Promise<AgentProbe | null> {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home) return null;
@@ -1560,7 +1690,7 @@ export const storeOperations = {
   }
 
 ,
-  async loadAgentIntegrations(this: any, agentId: string): Promise<AgentIntegrations | null> {
+  async loadAgentIntegrations(this: FoveaStore, agentId: string): Promise<AgentIntegrations | null> {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home) return null;
@@ -1584,7 +1714,7 @@ export const storeOperations = {
 
   /** Renames a branch; the server validates title bounds and updates storage. */
 ,
-  async renameConversation(this: any, conversationId: string, title: string): Promise<boolean> {
+  async renameConversation(this: FoveaStore, conversationId: string, title: string): Promise<boolean> {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home) return false;
@@ -1615,13 +1745,13 @@ export const storeOperations = {
   }
 
 ,
-  async selectConversation(this: any, conversationId: string): Promise<void> {
+  async selectConversation(this: FoveaStore, conversationId: string): Promise<void> {
     if (conversationId === this.conversationId()) return;
     await this.openConversation(conversationId, { initial: false });
   }
 
 ,
-  async openConversation(this: any, 
+  async openConversation(this: FoveaStore,
     targetId: string | null,
     options: { initial: boolean; session?: number },
   ): Promise<void> {
@@ -1664,13 +1794,13 @@ export const storeOperations = {
   }
 
 ,
-  markSeen(this: any, key: string): void {
+  markSeen(this: FoveaStore, key: string): void {
     const count = this.messages()[key]?.length ?? 0;
     this.prefs.seenCounts[key] = count;
   }
 
 ,
-  clearReentry(this: any): void {
+  clearReentry(this: FoveaStore): void {
     const current = this.reentry();
     if (!current) return;
     const total = this.messages()[current.key]?.length ?? current.total;
@@ -1680,7 +1810,7 @@ export const storeOperations = {
   }
 
 ,
-  async loadRuns(this: any, 
+  async loadRuns(this: FoveaStore,
     homeId: string,
     conversationId: string,
     session = this.session,
@@ -1699,14 +1829,24 @@ export const storeOperations = {
       ) {
         return;
       }
+      if (this.homeId() !== homeId) return;
       this.applyLatestRuns(key, homeId, conversationId, page);
-    } catch {
-      // Older daemons without run history still render message history.
+      if (this.branchHistoryErrors()[key]) {
+        const errors = { ...this.branchHistoryErrors() };
+        delete errors[key];
+        this.branchHistoryErrors.set(errors);
+      }
+    } catch (error) {
+      if (session !== this.session || client !== this.client || this.homeId() !== homeId ||
+          this.runHistoryVersion[key] !== version) return;
+      const message = messageOf(error);
+      this.branchHistoryErrors.set({ ...this.branchHistoryErrors(), [key]: message });
+      if (this.conversationId() === conversationId) this.showNotice(message);
     }
   }
 
 ,
-  async loadOlderHistory(this: any): Promise<boolean> {
+  async loadOlderHistory(this: FoveaStore): Promise<boolean> {
     const home = this.homeId();
     const conversation = this.conversationId();
     if (!home || !conversation) return false;
@@ -1718,7 +1858,7 @@ export const storeOperations = {
   }
 
 ,
-  hasOlderMessages(this: any, conversationId?: string | null): boolean {
+  hasOlderMessages(this: FoveaStore, conversationId?: string | null): boolean {
     const key = this.key(null, conversationId);
     if (!key) return false;
     const state = this.messageHistory()[key];
@@ -1726,7 +1866,7 @@ export const storeOperations = {
   }
 
 ,
-  hasOlderRuns(this: any, conversationId?: string | null): boolean {
+  hasOlderRuns(this: FoveaStore, conversationId?: string | null): boolean {
     const key = this.key(null, conversationId);
     if (!key) return false;
     const state = this.runHistory()[key];
@@ -1734,7 +1874,7 @@ export const storeOperations = {
   }
 
 ,
-  async loadOlderMessages(this: any, 
+  async loadOlderMessages(this: FoveaStore,
     homeId?: string | null,
     conversationId?: string | null,
     session = this.session,
@@ -1793,7 +1933,7 @@ export const storeOperations = {
   }
 
 ,
-  async loadOlderRuns(this: any, 
+  async loadOlderRuns(this: FoveaStore,
     homeId?: string | null,
     conversationId?: string | null,
     session = this.session,
@@ -1850,7 +1990,7 @@ export const storeOperations = {
   }
 
 ,
-  async ensureMessageLoaded(this: any, 
+  async ensureMessageLoaded(this: FoveaStore,
     homeId: string,
     conversationId: string,
     messageId: string,
@@ -1876,7 +2016,7 @@ export const storeOperations = {
 
   /** Reattaches to every active run in the daemon after a window/app reload. */
 ,
-  async attachActiveRuns(this: any, 
+  async attachActiveRuns(this: FoveaStore,
     homeId: string,
     conversationId: string,
     session = this.session,
@@ -1894,7 +2034,6 @@ export const storeOperations = {
     for (const item of list) {
       const parsed = parseActiveRun(item, {
         homeId,
-        conversationId,
         agentName: (agentId) =>
           this.agents().find((agent) => agent.id === agentId)?.name ?? agentId,
         now: this.now(),
@@ -1918,7 +2057,7 @@ export const storeOperations = {
   }
 
 ,
-  async refreshMessages(this: any, 
+  async refreshMessages(this: FoveaStore,
     homeId: string,
     conversationId: string,
     session = this.session,
@@ -1942,7 +2081,7 @@ export const storeOperations = {
 
   /** Creates a blank line or a fork; `null` when the request failed. */
 ,
-  async createConversation(this: any, input: {
+  async createConversation(this: FoveaStore, input: {
     title: string;
     parentId?: string | null;
     messageIds?: string[];
@@ -2009,7 +2148,7 @@ export const storeOperations = {
    * conversation, its draft and returned draft each keep their own slot.
    */
 ,
-  beginBranch(this: any, messageId?: string | null): void {
+  beginBranch(this: FoveaStore, messageId?: string | null): void {
     const parent = this.conversationId();
     const home = this.homeId();
     if (!parent || !home || this.connection() !== "online") return;
@@ -2049,7 +2188,7 @@ export const storeOperations = {
   }
 
 ,
-  parentOf(this: any, conversationId?: string): Conversation | null {
+  parentOf(this: FoveaStore, conversationId?: string): Conversation | null {
     const conversation = conversationId
       ? this.conversations().find((item) => item.id === conversationId) ?? null
       : this.conversation();
@@ -2058,14 +2197,7 @@ export const storeOperations = {
   }
 
 ,
-  isBelow(this: any, targetId: string): boolean {
-    const current = this.conversationId();
-    if (!current) return false;
-    return isAncestor(this.conversations(), current, targetId);
-  }
-
-,
-  async loadBranchContext(this: any, conversation: Conversation, session: number): Promise<void> {
+  async loadBranchContext(this: FoveaStore, conversation: Conversation, session: number): Promise<void> {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home || !conversation.parentId) return;
@@ -2124,7 +2256,7 @@ export const storeOperations = {
 
   /** Explicit, event-driven refresh of `attention.list`; failures stay quiet and non-fatal. */
 ,
-  async refreshAttention(this: any, homeId?: string | null, session = this.session): Promise<boolean> {
+  async refreshAttention(this: FoveaStore, homeId?: string | null, session = this.session): Promise<boolean> {
     const client = this.client;
     const home = homeId ?? this.homeId();
     if (!client || !home || session !== this.session) return false;
@@ -2133,7 +2265,7 @@ export const storeOperations = {
       const raw = await client.rpc<unknown>("attention.list", { homeId: home });
       if (session !== this.session || version !== this.attentionVersion) return false;
       if (this.homeId() !== home) return false;
-      const snapshot = toAttention(raw, home);
+      const snapshot = toAttention(raw);
       if (!snapshot) throw new Error(t("store.invalidAttention"));
       batch(() => {
         this.attention.set(snapshot);
@@ -2149,13 +2281,13 @@ export const storeOperations = {
   }
 
 ,
-  findInstruction(this: any, instructionId: string): InstructionView | null {
+  findInstruction(this: FoveaStore, instructionId: string): InstructionView | null {
     return findInstruction(this.attention(), instructionId);
   }
 
   /** Creates a conditional directive through fovead; authority and acceptance stay server-side. */
 ,
-  async createInstruction(this: any, input: InstructionCreateInput): Promise<InstructionResult> {
+  async createInstruction(this: FoveaStore, input: InstructionCreateInput): Promise<InstructionResult> {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home) return { instruction: null, error: t("store.connectToCreateDirective") };
@@ -2189,7 +2321,7 @@ export const storeOperations = {
       const raw = await client.rpc<unknown>("instructions.create", params);
       const rawInstruction =
         raw && typeof raw === "object" ? (raw as Record<string, unknown>).instruction : null;
-      const instruction = toInstruction(rawInstruction, home);
+      const instruction = toInstruction(rawInstruction);
       if (!instruction) throw new Error(t("store.invalidDirective"));
       this.applyInstruction(home, instruction);
       await this.refreshAttention(home);
@@ -2201,7 +2333,7 @@ export const storeOperations = {
 
   /** Cancels an active directive only when fovead lists `cancel` as an available action. */
 ,
-  async cancelInstruction(this: any, instructionId: string, reason?: string): Promise<InstructionResult> {
+  async cancelInstruction(this: FoveaStore, instructionId: string, reason?: string): Promise<InstructionResult> {
     const client = this.client;
     const home = this.homeId();
     if (!client || !home) return { instruction: null, error: t("store.connectToCancelDirective") };
@@ -2212,7 +2344,7 @@ export const storeOperations = {
       const raw = await client.rpc<unknown>("instructions.cancel", params);
       const rawInstruction =
         raw && typeof raw === "object" ? (raw as Record<string, unknown>).instruction : null;
-      const instruction = toInstruction(rawInstruction, home);
+      const instruction = toInstruction(rawInstruction);
       if (!instruction) throw new Error(t("store.invalidDirective"));
       this.applyInstruction(home, instruction);
       void client
@@ -2232,7 +2364,7 @@ export const storeOperations = {
   }
 
 ,
-  applyInstruction(this: any, homeId: string, instruction: InstructionView): void {
+  applyInstruction(this: FoveaStore, homeId: string, instruction: InstructionView): void {
     const current = this.attention();
     if (!current || current.homeId !== homeId) return;
     this.attention.set(withInstruction(current, instruction));
@@ -2241,7 +2373,7 @@ export const storeOperations = {
   // -------------------------------------------------------- branch merges
 
 ,
-  latestAssistant(this: any, conversationId?: string | null): ChatMessage | null {
+  latestAssistant(this: FoveaStore, conversationId?: string | null): ChatMessage | null {
     const id = conversationId ?? this.conversationId();
     const home = this.homeId();
     if (!home || !id) return null;
@@ -2255,14 +2387,14 @@ export const storeOperations = {
 
   /** Persisted run snapshots for a conversation (tool/plan history). */
 ,
-  persistedRunsFor(this: any, conversationId?: string | null): PersistedRun[] {
+  persistedRunsFor(this: FoveaStore, conversationId?: string | null): PersistedRun[] {
     const key = this.key(null, conversationId);
     return key ? this.persistedRuns()[key] ?? [] : [];
   }
 
   /** Persisted merges into this conversation (never merges made by other branches). */
 ,
-  mergesFor(this: any, conversationId?: string | null): ConversationMerge[] {
+  mergesFor(this: FoveaStore, conversationId?: string | null): ConversationMerge[] {
     const id = conversationId ?? this.conversationId();
     const key = this.key(null, id);
     if (!key || !id) return [];
@@ -2270,7 +2402,7 @@ export const storeOperations = {
   }
 
 ,
-  async loadMerges(this: any, 
+  async loadMerges(this: FoveaStore,
     homeId: string,
     conversationId: string,
     session = this.session,
@@ -2284,16 +2416,18 @@ export const storeOperations = {
       const raw = await client.rpc<unknown>("conversations.merges", { homeId, conversationId });
       if (session !== this.session || this.mergeVersion[key] !== version) return;
       const list = toMergeList(raw);
-      if (!list) return;
+      if (!list) throw new Error("Invalid merge list");
       this.merges.update((all) => ({ ...all, [key]: list }));
-    } catch {
-      // Merge history is optional; an older fovead may not implement this RPC yet.
+    } catch (error) {
+      if (session === this.session && this.mergeVersion[key] === version && this.homeId() === homeId) {
+        this.showNotice(t("store.failed.loadMerges", { message: messageOf(error) }));
+      }
     }
   }
 
   /** Records a branch merge through fovead; failures are returned verbatim, never faked. */
 ,
-  async mergeConversation(this: any, input: {
+  async mergeConversation(this: FoveaStore, input: {
     sourceId: string;
     targetId: string;
     summary: string;
@@ -2334,13 +2468,13 @@ export const storeOperations = {
   // ------------------------------------------------------------------ events
 
 ,
-  persistCapabilities(this: any): void {
+  persistCapabilities(this: FoveaStore): void {
     this.prefs.agentCapabilities = this.capabilities.toCache();
     this.touch();
   }
 
 ,
-  handleRunEvent(this: any, event: RunEvent): void {
+  handleRunEvent(this: FoveaStore, event: RunEvent): void {
     const outcome = this.runRuntime.applyEvent(event);
     if (!outcome || outcome.kind === "updated") return;
     if (outcome.kind === "commands") {
@@ -2393,7 +2527,7 @@ export const storeOperations = {
   }
 
 ,
-  finishRun(this: any, run: Run, error: string | null): void {
+  finishRun(this: FoveaStore, run: Run, error: string | null): void {
     this.runCapabilityKeys.delete(run.id);
     const key = conversationKey(run.homeId, run.conversationId);
     if (error) {
@@ -2428,7 +2562,7 @@ export const storeOperations = {
   }
 
 ,
-  queuedTarget(this: any, 
+  queuedTarget(this: FoveaStore,
     item: QueuedPrompt,
     options: { allowDrift?: boolean } = {},
   ): { ok: true; target: QueuedPromptTarget } | { ok: false; reason: string } {
@@ -2438,11 +2572,8 @@ export const storeOperations = {
       (entry) => entry.id === item.target.conversationId,
     );
     if (!conversation) return { ok: false, reason: "conversation-missing" };
-    const agentId = this.currentAgentIdForConversation(
-      homeId,
-      conversation,
-      item.target.agentId,
-    );
+    const agentId = this.currentAgentIdForConversation(homeId, conversation);
+    if (!agentId) return { ok: false, reason: "agent-missing" };
     const agent = this.agents().find((entry) => entry.id === agentId);
     if (!agent) return { ok: false, reason: "agent-missing" };
     const capability = this.capabilityConfigForConversation(
@@ -2467,7 +2598,7 @@ export const storeOperations = {
   }
 
 ,
-  pauseStaleQueued(this: any, 
+  pauseStaleQueued(this: FoveaStore,
     homeId: string | null = this.homeId(),
     conversationId?: string | null,
   ): void {
@@ -2485,13 +2616,13 @@ export const storeOperations = {
   }
 
 ,
-  queuedFor(this: any, conversationId?: string | null): QueuedPrompt[] {
+  queuedFor(this: FoveaStore, conversationId?: string | null): QueuedPrompt[] {
     const key = this.key(null, conversationId);
     return key ? this.promptQueue.items(key) : [];
   }
 
 ,
-  removeQueued(this: any, id: string): void {
+  removeQueued(this: FoveaStore, id: string): void {
     const removed = this.promptQueue.remove(id);
     const client = this.client;
     if (!removed || !client) return;
@@ -2504,7 +2635,7 @@ export const storeOperations = {
 
   /** Explicit resume re-freezes the target in the daemon; automatic dispatch never changes it. */
 ,
-  async sendQueued(this: any, id: string): Promise<SendOutcome> {
+  async sendQueued(this: FoveaStore, id: string): Promise<SendOutcome> {
     const found = this.promptQueue.find(id);
     const client = this.client;
     if (!found || !client) return "ignored";
@@ -2532,14 +2663,14 @@ export const storeOperations = {
   }
 
 ,
-  queueRpcParams(this: any, item: QueuedPrompt): Record<string, unknown> {
+  queueRpcParams(this: FoveaStore, item: QueuedPrompt): Record<string, unknown> {
     const request = buildPromptRequest(item.id, item.target, item.text);
     const { type: _type, ...params } = request;
     return params as unknown as Record<string, unknown>;
   }
 
 ,
-  enqueueOnDaemon(this: any, item: QueuedPrompt): void {
+  enqueueOnDaemon(this: FoveaStore, item: QueuedPrompt): void {
     const client = this.client;
     if (!client) return;
     this.pendingQueueAcks.add(item.id);
@@ -2562,7 +2693,7 @@ export const storeOperations = {
 
   /** Reconciles displayed pending work with durable daemon ownership. */
 ,
-  async refreshDaemonQueue(this: any, homeId: string, conversationId?: string | null): Promise<void> {
+  async refreshDaemonQueue(this: FoveaStore, homeId: string, conversationId?: string | null): Promise<void> {
     const client = this.client;
     if (!client) return;
     try {
@@ -2644,7 +2775,7 @@ export const storeOperations = {
   }
 
 ,
-  watchDaemonQueue(this: any, homeId: string, conversationId: string, attempts = 0): void {
+  watchDaemonQueue(this: FoveaStore, homeId: string, conversationId: string, attempts = 0): void {
     if (attempts > 60) return;
     setTimeout(() => {
       if (!this.client) return;
@@ -2657,20 +2788,20 @@ export const storeOperations = {
   }
 
 ,
-  settleRejectedRun(this: any, runId: string, message: string): void {
+  settleRejectedRun(this: FoveaStore, runId: string, message: string): void {
     const run = this.runRuntime.remove(runId);
     if (!run) return;
     this.finishRun(run, t("run.interruptedUnrecoverable", { message }));
   }
 
 ,
-  addNote(this: any, key: string, kind: RunNote["kind"], message: string): void {
+  addNote(this: FoveaStore, key: string, kind: RunNote["kind"], message: string): void {
     const note: RunNote = { id: frameId("note"), kind, message, at: this.now() };
     this.notes.update((all) => ({ ...all, [key]: [...(all[key] ?? []), note] }));
   }
 
 ,
-  dismissNotes(this: any, conversationId?: string): void {
+  dismissNotes(this: FoveaStore, conversationId?: string): void {
     const key = this.key(null, conversationId);
     if (!key) return;
     this.notes.update((all) => ({ ...all, [key]: [] }));
@@ -2680,7 +2811,7 @@ export const storeOperations = {
    * it targets a run of the open conversation; cross-Home runs are rejected.
    */
 ,
-  decidePermission(this: any, 
+  decidePermission(this: FoveaStore,
     requestId: string,
     optionId: string | null,
     runId?: string,
@@ -2705,7 +2836,7 @@ export const storeOperations = {
   // ---------------------------------------------------------------- sending
 
 ,
-  buildPromptTarget(this: any, input: {
+  buildPromptTarget(this: FoveaStore, input: {
     homeId: string;
     conversation: Conversation;
     agentId: string;
@@ -2713,8 +2844,6 @@ export const storeOperations = {
     capability?: AgentModelConfig | null;
     optionsOverride?: AgentConfigOption[];
     modesOverride?: AgentModeOption[];
-    configFallback?: Record<string, string>;
-    modeFallback?: string | null;
     frozenConfig?: { id: string; value: string }[];
     frozenMode?: string | null;
   }): QueuedPromptTarget {
@@ -2734,10 +2863,9 @@ export const storeOperations = {
         : this.promptConfigValues(
             input.agentId,
             key,
-            input.configFallback,
             options,
           );
-    const requestedMode = this.agentMode()[key] ?? input.modeFallback ?? null;
+    const requestedMode = this.agentMode()[key] ?? null;
     const mode =
       input.frozenMode !== undefined && modes.length === 0
         ? input.frozenMode
@@ -2761,7 +2889,7 @@ export const storeOperations = {
   }
 
 ,
-  launchPrompt(this: any, target: QueuedPromptTarget, text: string, snapshot?: { rev: string; params: Record<string, unknown> } | null): boolean {
+  launchPrompt(this: FoveaStore, target: QueuedPromptTarget, text: string, snapshot?: { rev: string; params: Record<string, unknown> } | null): boolean {
     const client = this.client;
     if (!client) return false;
     const key = conversationKey(target.homeId, target.conversationId);
@@ -2810,7 +2938,7 @@ export const storeOperations = {
   }
 
 ,
-  async send(this: any, text: string): Promise<SendOutcome> {
+  async send(this: FoveaStore, text: string): Promise<SendOutcome> {
     const trimmed = text.trim();
     if (!trimmed) return "ignored";
     const home = this.homeId();
@@ -2876,8 +3004,6 @@ export const storeOperations = {
       agentName: agent.name,
       optionsOverride: draftOptions,
       modesOverride: draftModes,
-      configFallback: scratchConfig,
-      modeFallback: scratchMode,
     });
     if (this.runRuntime.hasConversation(home, conversationId)) {
       const item = createQueuedPrompt(frameId("queued"), trimmed, target);
@@ -2896,7 +3022,7 @@ export const storeOperations = {
     return this.launchPrompt(target, trimmed, snapshot) ? "prompted" : "ignored";
   }
 ,
-  async applyNewScope(this: any, 
+  async applyNewScope(this: FoveaStore,
     conversationId: string,
     agentId: string,
     scope: {
@@ -2943,7 +3069,7 @@ export const storeOperations = {
   }
 
 ,
-  async createConversationForText(this: any, 
+  async createConversationForText(this: FoveaStore,
     text: string,
     scope: {
       agentId: string;
@@ -2962,7 +3088,7 @@ export const storeOperations = {
     });
   }
 ,
-  cancelRun(this: any, runId?: string): void {
+  cancelRun(this: FoveaStore, runId?: string): void {
     const run = runId ? this.runRuntime.get(runId) : this.currentRun();
     if (!run || !this.client || run.status === "cancelling") return;
     if (!this.runRuntime.markCancelling(run.id)) return;
@@ -2972,20 +3098,20 @@ export const storeOperations = {
   // ------------------------------------------------------------------ prefs
 
 ,
-  snoozeKey(this: any, conversationId?: string | null): string | null {
+  snoozeKey(this: FoveaStore, conversationId?: string | null): string | null {
     const home = this.homeId();
     const id = conversationId ?? this.conversationId();
     return home && id ? conversationKey(home, id) : null;
   }
 
 ,
-  isSnoozed(this: any, conversationId?: string | null): boolean {
+  isSnoozed(this: FoveaStore, conversationId?: string | null): boolean {
     const key = this.snoozeKey(conversationId);
     return key ? this.snoozed().includes(key) : false;
   }
 
 ,
-  setSnoozed(this: any, conversationId: string, snoozed: boolean): void {
+  setSnoozed(this: FoveaStore, conversationId: string, snoozed: boolean): void {
     const key = this.snoozeKey(conversationId);
     if (!key) return;
     this.snoozed.update((keys) => {

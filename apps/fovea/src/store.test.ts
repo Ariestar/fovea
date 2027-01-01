@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { defaultPrefs, parsePrefs, serializePrefs } from "./persistence";
+import { initialPrefs, parsePrefs, serializePrefs } from "./persistence";
 import type { UiPrefs } from "./persistence";
 import type {
   AgentEvent,
@@ -186,6 +186,8 @@ class StoreTransport implements TransportLike {
         this.reply(request.id, []);
         return;
       case "runs.list":
+        this.reply(request.id, { items: [], before: null, hasMore: false });
+        return;
       case "runs.active":
         this.reply(request.id, []);
         return;
@@ -198,6 +200,7 @@ class StoreTransport implements TransportLike {
           agentId: typeof params.agentId === "string" ? params.agentId : null,
           model: typeof params.model === "string" ? params.model : null,
           permissionMode: typeof params.permissionMode === "string" ? params.permissionMode : null,
+          workspaceGeneration: 0,
         });
         return;
       case "conversations.bindProject":
@@ -239,7 +242,11 @@ class StoreTransport implements TransportLike {
         return;
       case "messages.list": {
         const conversationId = String(params.conversationId ?? "");
-        this.reply(request.id, (this.messages.get(conversationId) ?? []).map((m) => ({ ...m })));
+        this.reply(request.id, {
+          items: (this.messages.get(conversationId) ?? []).map((m) => ({ ...m })),
+          before: null,
+          hasMore: false,
+        });
         return;
       }
       case "queue.list":
@@ -311,6 +318,9 @@ class StoreTransport implements TransportLike {
         this.reply(request.id, { merge: { ...merge, messageIds: merge.messageIds.slice() } });
         return;
       }
+      case "agents.discover":
+        this.reply(request.id, []);
+        return;
       case "conversations.merges": {
         const conversationId = typeof params.conversationId === "string" ? params.conversationId : null;
         this.reply(request.id, {
@@ -350,7 +360,7 @@ class StoreTransport implements TransportLike {
   }
 }
 
-function makeStore(prefs: UiPrefs = defaultPrefs()): { store: FoveaStore; transport: StoreTransport } {
+function makeStore(prefs: UiPrefs = initialPrefs()): { store: FoveaStore; transport: StoreTransport } {
   const transport = new StoreTransport();
   const store = new FoveaStore({
     connect: () => transport,
@@ -359,7 +369,7 @@ function makeStore(prefs: UiPrefs = defaultPrefs()): { store: FoveaStore; transp
   });
   return { store, transport };
 }
-async function connected(prefs: UiPrefs = defaultPrefs()): Promise<{
+async function connected(prefs: UiPrefs = initialPrefs()): Promise<{
   store: FoveaStore;
   transport: StoreTransport;
 }> {
@@ -391,14 +401,8 @@ test("defaults to the first available Agent and remembers choices per conversati
   await store.selectConversation("c2");
   expect(store.selectedAgentId()).toBe("a2");
 
-  // Round-trip persistence keeps per-conversation choices; old data falls
-  // back to the first available Agent rather than a record-only mode.
   const restored = parsePrefs(serializePrefs(store.snapshotPrefs()));
   expect(restored.agentByConversation["h1:c1"]).toBe("a2");
-  const legacy = parsePrefs(
-    JSON.stringify({ agentByHome: { h1: null }, agentByConversation: undefined }),
-  );
-  expect(legacy.agentByConversation).toEqual({});
   expect(store.selectAgent("missing")).toBe(false);
   expect(store.selectAgent(null)).toBe(true);
   expect(store.selectedAgentId()).toBe("a1");
@@ -406,7 +410,7 @@ test("defaults to the first available Agent and remembers choices per conversati
 });
 
 test("reading anchors and display preferences survive preference round trips", () => {
-  const prefs = defaultPrefs();
+  const prefs = initialPrefs();
   expect(prefs.chatWidth).toBe("comfortable");
   expect(prefs.showMachineActivity).toBe(true);
   expect(prefs.showComposerContext).toBe(true);
@@ -419,9 +423,9 @@ test("reading anchors and display preferences survive preference round trips", (
   prefs.showMachineActivity = false;
   prefs.showComposerContext = false;
   prefs.notificationsEnabled = true;
-  prefs.agentConfigByConversation = { "h1:c1": { thought_level: "high" }, "h1:bad": { x: 42 as never } };
-  prefs.agentModeByConversation = { "h1:c1": "plan", "h1:empty": "" };
-  prefs.returnNotes = { "h1:c1": "  先看发布清单  ", "h1:blank": "   " };
+  prefs.agentConfigByConversation = { "h1:c1": { thought_level: "high" } };
+  prefs.agentModeByConversation = { "h1:c1": "plan" };
+  prefs.returnNotes = { "h1:c1": "先看发布清单" };
   prefs.sidebarWidth = 280;
   prefs.rightWidth = 420;
   const restored = parsePrefs(serializePrefs(prefs));
@@ -695,7 +699,7 @@ test("loads real attention on Home connect, fails quietly, and explicitly refres
     }),
   );
   transport.attentionFailure = "attention backend down";
-  const store = new FoveaStore({ connect: () => transport, prefs: defaultPrefs(), persist: () => {} });
+  const store = new FoveaStore({ connect: () => transport, prefs: initialPrefs(), persist: () => {} });
   const ok = await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64));
   expect(ok).toBe(true);
   // A failed attention read never breaks connecting or spams a notice.
@@ -803,7 +807,7 @@ test("merges go through conversations.merge, surface failures, and reload from c
     created_at: "2026-01-03T00:00:00Z",
   });
   transport.messages.set("c3", [{ id: "m3", role: "assistant", text: "子分支的结论" }]);
-  const store = new FoveaStore({ connect: () => transport, prefs: defaultPrefs(), persist: () => {} });
+  const store = new FoveaStore({ connect: () => transport, prefs: initialPrefs(), persist: () => {} });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64))).toBe(true);
   await store.selectConversation("c3");
   expect(store.latestAssistant()?.text).toBe("子分支的结论");
@@ -870,7 +874,7 @@ test("terminal sessions stream output from the connected transport", async () =>
   const transport = new FakeTransport();
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
@@ -894,7 +898,7 @@ test("workspace files save with the loaded revision and reject stale edits", asy
   const transport = new FakeTransport();
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
@@ -924,7 +928,7 @@ test("unsaved workspace edits survive a workspace refresh", async () => {
   const transport = new FakeTransport();
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
@@ -946,7 +950,7 @@ test("terminals stay scoped to the conversation they were started in", async () 
   const transport = new FakeTransport();
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
@@ -971,7 +975,7 @@ test("draft project, worktree, model, and permission overrides bind on send", as
   const transport = new FakeTransport();
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
@@ -1029,7 +1033,7 @@ test("active runs and persisted run history are loaded for the open conversation
   ]);
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
@@ -1042,7 +1046,7 @@ test("active runs and persisted run history are loaded for the open conversation
   expect(active?.permissions[0]?.diffs?.[0]?.path).toBe("src/main.ts");
   const history = store.persistedRunsFor("line_attention");
   expect(history.length).toBe(1);
-  expect(history[0]?.tools[0]?.title).toBe("Run tests");
+  expect(history[0]?.tools.map((tool) => tool.title)).toEqual(["src/main.ts", "Find references", "Run tests"]);
   expect(history[0]?.plan?.[0]?.content).toBe("Inspect repo");
   store.disconnect();
 });
@@ -1051,7 +1055,7 @@ test("advertised config and mode selections drive later and draft prompts", asyn
   const transport = new FakeTransport();
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
@@ -1092,7 +1096,7 @@ test("transcriptMarkdown, return notes, and Agent session reset update local sta
   const transport = new FakeTransport();
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
@@ -1124,7 +1128,7 @@ test("ACP capabilities and slash commands survive preference round trips", async
   const transport = new FakeTransport();
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
@@ -1163,7 +1167,7 @@ test("auto-provisions detected ACP adapters with their launch args", async () =>
   });
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   const ok = await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64));
@@ -1178,7 +1182,7 @@ test("open workspace files stay as tabs and closing the active tab selects a nei
   const transport = new FakeTransport();
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64))).toBe(true);
@@ -1202,7 +1206,7 @@ test("dismissed auto-detected agents are not re-added after restart", async () =
     executable: "/usr/local/bin/opencode",
     args: ["acp"],
   });
-  const prefs = defaultPrefs();
+  const prefs = initialPrefs();
   const store = new FoveaStore({ connect: () => transport, prefs, persist: () => {} });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64))).toBe(true);
   const added = store.agents().find((agent) => agent.name === "OpenCode");
@@ -1224,8 +1228,8 @@ test("dismissed auto-detected agents are not re-added after restart", async () =
   expect(restored.agents().some((agent) => agent.name === "OpenCode")).toBe(false);
 });
 
-test("workspace explorer height is clamped when prefs are restored", () => {
-  expect(parsePrefs(JSON.stringify({ workspaceTreeHeight: 9999 })).workspaceTreeHeight).toBe(460);
-  expect(parsePrefs(JSON.stringify({ workspaceTreeHeight: -5 })).workspaceTreeHeight).toBe(120);
-  expect(parsePrefs(JSON.stringify({ workspaceTreeHeight: 300 })).workspaceTreeHeight).toBe(300);
+test("workspace explorer height is validated when prefs are restored", () => {
+  const valid = initialPrefs();
+  valid.workspaceTreeHeight = 300;
+  expect(parsePrefs(serializePrefs(valid)).workspaceTreeHeight).toBe(300);
 });

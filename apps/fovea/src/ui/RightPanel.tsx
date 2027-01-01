@@ -21,7 +21,6 @@ export interface RightPanelProps {
 export function RightPanel(props: RightPanelProps) {
   const store = props.store;
   const tab = () => store.rightTab();
-  const width = signal(0);
   const layoutOpen = signal(false);
   const layoutName = signal("");
   const visible = () => props.open !== false;
@@ -29,7 +28,7 @@ export function RightPanel(props: RightPanelProps) {
   const usesWorkspace = () =>
     leaves(store.dockLayout()).some((leaf) => leaf.active === "overview" || leaf.active === "files" || leaf.active === "git");
   effect(() => {
-    if (!visible() || store.connection() !== "online" || !usesWorkspace()) return;
+    if (!visible() || store.connection() !== "online" || !usesWorkspace() || store.maximizedDock()) return;
     const scope = store.terminalScopeKey();
     if (!scope) return;
     let disposed = false;
@@ -56,15 +55,15 @@ export function RightPanel(props: RightPanelProps) {
       class="flex-1 min-h-0 flex-col bg-canvas"
       style={transitionStyle("background-color, border-color", "normal")}
     >
-      <View class="h-[40px] shrink-0 flex-row items-center gap-[4px] px-(--space-panel) border-b border-rule-soft">
-        <Text class="text-(--size-label) font-semibold text-ink">{t("workspace.title")}</Text>
-        <View class="flex-1 min-w-0 flex-row items-center gap-[5px] justify-end">
-          <If when={!split() && tab() !== "git" && store.workbench.gitStatus()?.isGit}>
+      <View class="h-11 shrink-0 flex-row items-center gap-1 border-b border-rule-soft px-3">
+        <Text class="text-(--size-body) font-semibold text-ink">{t("workspace.title")}</Text>
+        <View class="flex-1 min-w-0 flex-row items-center gap-1.5 justify-end">
+          <If when={!split() && tab() !== "git" && store.workbench.gitStatus()?.isGit && store.workbench.gitStatus()?.branch}>
             <Press testID="right-open-git" label={t("workspace.tabGit")} tooltip={hint(t("workspace.tabGit"))}
-              class="min-w-0 shrink h-[26px] px-[4px] gap-[4px]" onPress={() => store.rightTab.set("git")}>
+              class="min-w-0 shrink h-7 px-2 gap-1.5 rounded-(--radius-control) bg-surface" onPress={() => store.rightTab.set("git")}>
               <Glyph mark="⑂" />
               <Text testID="right-branch" class="shrink min-w-0 text-(--size-caption) font-mono text-muted-foreground" style={{ numberOfLines: 1 }}>
-                {store.workbench.gitStatus()?.branch ?? "HEAD"}
+                {store.workbench.gitStatus()?.branch ?? ""}
               </Text>
             </Press>
           </If>
@@ -74,32 +73,34 @@ export function RightPanel(props: RightPanelProps) {
           onOpenChange={(event) => layoutOpen.set(event.open)}
           placement="bottom"
           align="end"
-          class="w-[248px] p-[8px]"
+          class="w-[260px] p-3"
           trigger={
             <Press testID="right-layout-menu" label={t("dock.layout")} expanded={layoutOpen()}
-              onPress={() => layoutOpen.set(!layoutOpen())} class="h-[26px] px-[6px] gap-[4px]">
+              onPress={() => layoutOpen.set(!layoutOpen())} class="h-7 px-2 gap-1.5 rounded-(--radius-control)">
               <Glyph mark="◫" />
               <Text class="text-(--size-caption) text-muted-foreground">{t("dock.layout")}</Text>
             </Press>
           }
         >
-          <View class="flex-col gap-[4px]">
-            <Text class="px-[6px] py-[2px] text-(--size-caption) font-medium text-subtle">{t("dock.layouts")}</Text>
+          <View class="flex-col gap-1">
+            <Text class="px-2 py-1 text-(--size-caption) font-semibold text-subtle">{t("dock.layouts")}</Text>
             <Each of={store.dockLayouts()} key={(layout) => layout.id}>
               {(layout) => (
-                <View class="flex-row items-center gap-[2px]">
+                <View class="flex-row items-center gap-1">
                   <Press row testID={`dock-layout-${layout().id}`} selected={store.activeDockLayoutId() === layout().id}
                     label={layout().id === "default" ? t("dock.defaultLayout") : layout().name}
                     onPress={() => {
                       if (store.switchDockLayout(layout().id)) {
                         const next = store.dockLayout();
-                        const active = leaves(next).flatMap((leaf) => leaf.active).find((panel) => panel !== null) ?? "overview";
-                        store.rightTab.set(active);
+                        const active = leaves(next).flatMap((leaf) => leaf.active).find((panel) => panel !== null);
+                        if (active) store.rightTab.set(active);
                       }
                       layoutOpen.set(false);
                     }}
-                    class="flex-1 min-w-0 min-h-[30px] px-[7px] gap-[6px] justify-start rounded-(--radius-control)">
-                    <Glyph mark={store.activeDockLayoutId() === layout().id ? "check" : "file"} />
+                    class={`flex-1 min-w-0 min-h-8 px-2 gap-2 justify-start rounded-(--radius-control) ${
+                      store.activeDockLayoutId() === layout().id ? "bg-selection" : ""
+                    }`}>
+                    <Glyph mark={store.activeDockLayoutId() === layout().id ? "check" : "file"} class={store.activeDockLayoutId() === layout().id ? "text-primary" : ""} />
                     <Text class="flex-1 min-w-0 text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
                       {layout().id === "default" ? t("dock.defaultLayout") : layout().name}
                     </Text>
@@ -111,18 +112,18 @@ export function RightPanel(props: RightPanelProps) {
                 </View>
               )}
             </Each>
-            <View class="h-px bg-rule-soft my-[4px]" />
-            <Text class="px-[6px] text-(--size-caption) font-medium text-subtle">{t("dock.saveLayout")}</Text>
-            <View class="flex-row items-center gap-[4px]">
+            <View class="h-px bg-rule-soft my-1" />
+            <Text class="px-2 pt-1 text-(--size-caption) font-semibold text-subtle">{t("dock.saveLayout")}</Text>
+            <View class="flex-row items-center gap-2">
               <Input testID="dock-layout-name" size="sm" value={layoutName()} accessibilityLabel={t("dock.layoutName")}
                 placeholder={t("dock.layoutName")} onChange={(event) => layoutName.set(event.value)} class="flex-1 min-w-0" />
-              <Press primary row testID="dock-layout-save" label={t("dock.saveLayout")} disabled={!layoutName().trim()}
+              <Press variant="primary" row testID="dock-layout-save" label={t("dock.saveLayout")} disabled={!layoutName().trim()}
                 onPress={() => {
                   if (!store.saveDockLayout(layoutName())) return;
                   layoutName.set("");
                   layoutOpen.set(false);
-                }} class="h-[28px] px-[8px]">
-                <Text class="text-(--size-caption) text-background">{t("dock.save")}</Text>
+                }} class="shrink-0">
+                <Text class="text-(--size-label) font-medium">{t("dock.save")}</Text>
               </Press>
             </View>
           </View>
@@ -133,9 +134,11 @@ export function RightPanel(props: RightPanelProps) {
           <IconButton small testID="right-wide-toggle" mark={props.wide ? "shrink" : "expand"}
             label={props.wide ? t("workspace.restoreWidth") : t("workspace.expandWidth")} onPress={() => props.onToggleWide?.()} />
         </If>
-        <IconButton small onPress={props.onClose} label={t("common.close")} mark="×" />
+        <IconButton small testID="workspace-close" onPress={props.onClose} label={t("common.close")} mark="×" />
       </View>
-      <DockWorkspace store={store} visible={visible()} width={() => width()} onOpenInstruction={props.onOpenInstruction} />
+      <If when={!store.maximizedDock()} else={<View class="flex-1 min-h-0" />}>
+        <DockWorkspace store={store} visible={visible()} onOpenInstruction={props.onOpenInstruction} />
+      </If>
     </View>
   );
 }

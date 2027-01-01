@@ -220,6 +220,18 @@ export class FakeTransport implements TransportLike {
         text: "",
         tools: [
           {
+            callId: "hist-read",
+            title: "src/main.ts",
+            kind: "read",
+            status: "completed",
+          },
+          {
+            callId: "hist-search",
+            title: "Find references",
+            kind: "search",
+            status: "completed",
+          },
+          {
             callId: "hist-tool-1",
             title: "Run tests",
             kind: "execute",
@@ -832,7 +844,11 @@ export class FakeTransport implements TransportLike {
       case "runs.list": {
         this.requireHome(homeId);
         const conversationId = String(params.conversationId ?? "");
-        return (this.persistedRuns[conversationId] ?? []).map((run) => JSON.parse(JSON.stringify(run)) as unknown);
+        return {
+          items: (this.persistedRuns[conversationId] ?? []).map((run) => JSON.parse(JSON.stringify(run)) as unknown),
+          before: null,
+          hasMore: false,
+        };
       }
       case "runs.active": {
         this.requireHome(homeId);
@@ -886,7 +902,11 @@ export class FakeTransport implements TransportLike {
       case "messages.list": {
         const conversationId = String(params.conversationId ?? "");
         if (!this.line(conversationId)) throw new Error("line not found");
-        return (this.messages.get(conversationId) ?? []).map((message) => ({ ...message }));
+        return {
+          items: (this.messages.get(conversationId) ?? []).map((message) => ({ ...message })),
+          before: null,
+          hasMore: false,
+        };
       }
       case "messages.add": {
         const conversationId = String(params.conversationId ?? "");

@@ -2,7 +2,7 @@ import { signal, Text, View, WebView } from "nsh";
 import type { WebViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { Input } from "nsh-ui";
-import { Glyph, Press } from "../atoms";
+import { Glyph, IconButton, Press } from "../atoms";
 
 /** Local browser preview for a development server chosen by the user. */
 export function PreviewTab() {
@@ -30,7 +30,7 @@ export function PreviewTab() {
   };
   return (
     <View testID="preview-tab" class="flex-1 min-h-0 flex-col">
-      <View class="flex-row items-center gap-[6px] px-(--space-panel) py-[8px] border-b border-rule-soft">
+      <View class="flex-row items-center gap-1.5 px-(--space-panel) py-2 border-b border-rule-soft">
         <Glyph mark="▣" class="text-muted-foreground" />
         <Input
           testID="preview-url"
@@ -44,33 +44,32 @@ export function PreviewTab() {
           size="sm"
           class="flex-1 min-w-0 font-mono"
         />
-        <Press primary
+        <Press variant="primary"
+          size="xs"
           testID="preview-open"
           label={t("preview.open")}
           onPress={open}
-          class="h-[26px] px-[8px] rounded-(--radius-control)"
         >
-          <Text class="text-(--size-caption) text-background font-medium">{t("preview.open")}</Text>
+          <Text class="text-(--size-caption) font-medium">{t("preview.open")}</Text>
         </Press>
-        <Press
+        <IconButton
+          small
           testID="preview-reload"
+          mark="refresh"
           label={t("preview.reload")}
           disabled={!src() || loading()}
           onPress={reload}
-          class="w-[26px] h-[26px]"
-        >
-          <Glyph mark="↻" />
-        </Press>
+        />
       </View>
       <If when={error()}>
-        <Text testID="preview-error" class="px-(--space-panel) py-[6px] text-(--size-caption) text-danger" style={{ numberOfLines: 3 }}>
+        <Text testID="preview-error" class="px-(--space-panel) py-1.5 text-(--size-caption) text-danger" style={{ numberOfLines: 3 }}>
           {error() ?? ""}
         </Text>
       </If>
       <If
         when={src()}
         else={
-          <View class="flex-1 items-center justify-center px-[20px]">
+          <View class="flex-1 items-center justify-center px-5">
             <Text class="text-(--size-caption) text-subtle">{t("preview.empty")}</Text>
           </View>
         }

@@ -113,7 +113,7 @@ export function normalizeDockLayouts(value: unknown): DockLayoutDocument[] {
       documents.push({ id: raw.id, name, tree });
     }
   }
-  return documents.length > 0 ? documents : defaultDockLayouts();
+  return documents;
 }
 
 export function leaves(node: DockNode): DockLeaf[] {
@@ -242,6 +242,51 @@ export function splitLeaf(tree: DockNode, leafId: string, direction: DockSplit["
     return { ...node, children, sizes: [] };
   };
   return split(tree);
+}
+
+/** Removes a panel from its leaf and tiles a new leaf beside `targetLeafId`. */
+export function movePanelToSplit(
+  tree: DockNode,
+  panel: DockPanel,
+  fromLeafId: string,
+  targetLeafId: string,
+  direction: DockSplit["direction"],
+  before: boolean,
+): DockNode {
+  const source = findLeaf(tree, fromLeafId);
+  const target = findLeaf(tree, targetLeafId);
+  if (!source || !target || !source.panels.includes(panel)) return tree;
+  if (fromLeafId === targetLeafId && source.panels.length < 2) return tree;
+  const without = mapLeaves(tree, (leaf) => {
+    if (leaf.id !== fromLeafId) return leaf;
+    const panels = leaf.panels.filter((item) => item !== panel);
+    return { ...leaf, panels, active: leaf.active === panel ? (panels[0] ?? null) : leaf.active };
+  });
+  const targetNow = findLeaf(without, targetLeafId);
+  if (!targetNow || targetNow.panels.length === 0) return tree;
+  const fresh: DockLeaf = { kind: "leaf", id: dockId("dock-leaf"), panels: [panel], active: panel };
+  const insert = (node: DockNode): DockNode => {
+    if (node.kind === "leaf") {
+      if (node.id !== targetLeafId) return node;
+      return {
+        kind: "split",
+        id: dockId("dock-split"),
+        direction,
+        children: before ? [fresh, node] : [node, fresh],
+        sizes: [],
+      };
+    }
+    if (node.direction === direction) {
+      const index = node.children.findIndex((child) => findLeaf(child, targetLeafId) !== null);
+      if (index >= 0) {
+        const children = [...node.children];
+        children.splice(before ? index : index + 1, 0, fresh);
+        return { ...node, children, sizes: [] };
+      }
+    }
+    return { ...node, children: node.children.map(insert) };
+  };
+  return pruneEmpty(insert(without)) ?? fresh;
 }
 
 export function closePanel(tree: DockNode, panel: DockPanel): DockNode {

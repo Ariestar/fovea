@@ -16,9 +16,6 @@ use crate::model::{
 pub const BUNDLE_FORMAT: &str = "fovea.home.bundle";
 /// Bundle schema version written by this build (execution configuration and history).
 pub const BUNDLE_FORMAT_VERSION: u32 = 3;
-/// Older bundle schema versions still accepted on import.
-const LEGACY_BUNDLE_FORMAT_VERSION: u32 = 1;
-const PREVIOUS_BUNDLE_FORMAT_VERSION: u32 = 2;
 /// Hard size limit for one bundle file (64 MiB) on both export and import.
 pub const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -36,33 +33,10 @@ pub(crate) struct BundlePayload {
     pub lines: Vec<Line>,
     pub messages: Vec<Message>,
     pub merges: Vec<MergeRecord>,
-    #[serde(default)]
     pub projects: Vec<Project>,
-    #[serde(default)]
     pub agents: Vec<AgentProfile>,
-    #[serde(default)]
     pub scopes: Vec<ConversationScope>,
-    #[serde(default)]
     pub runs: Vec<RunRecord>,
-}
-
-/// Logical payload of a legacy version 1 bundle (before merge records existed).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BundlePayloadV1 {
-    home: Home,
-    lines: Vec<Line>,
-    messages: Vec<Message>,
-}
-
-/// Logical payload of a version 2 bundle (before projects/agents/run history existed).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BundlePayloadV2 {
-    home: Home,
-    lines: Vec<Line>,
-    messages: Vec<Message>,
-    merges: Vec<MergeRecord>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -433,39 +407,14 @@ pub(crate) fn decode_bundle(bytes: &[u8]) -> Result<BundlePayload, StoreError> {
         })?,
         None => return Err(invalid("missing \"format_version\" field".to_string())),
     };
-    let payload = if version == u64::from(LEGACY_BUNDLE_FORMAT_VERSION) {
-        let legacy = verify_envelope::<BundlePayloadV1>(value)?;
-        BundlePayload {
-            home: legacy.home,
-            lines: legacy.lines,
-            messages: legacy.messages,
-            merges: Vec::new(),
-            projects: Vec::new(),
-            agents: Vec::new(),
-            scopes: Vec::new(),
-            runs: Vec::new(),
-        }
-    } else if version == u64::from(PREVIOUS_BUNDLE_FORMAT_VERSION) {
-        let previous = verify_envelope::<BundlePayloadV2>(value)?;
-        BundlePayload {
-            home: previous.home,
-            lines: previous.lines,
-            messages: previous.messages,
-            merges: previous.merges,
-            projects: Vec::new(),
-            agents: Vec::new(),
-            scopes: Vec::new(),
-            runs: Vec::new(),
-        }
-    } else if version == u64::from(BUNDLE_FORMAT_VERSION) {
-        verify_envelope::<BundlePayload>(value)?
-    } else {
+    if version != u64::from(BUNDLE_FORMAT_VERSION) {
         return Err(StoreError::IncompatibleBundle {
             reason: format!(
-                "unsupported bundle format_version {version} (this build supports {LEGACY_BUNDLE_FORMAT_VERSION}, {PREVIOUS_BUNDLE_FORMAT_VERSION} and {BUNDLE_FORMAT_VERSION})"
+                "unsupported bundle format_version {version} (this build supports {BUNDLE_FORMAT_VERSION})"
             ),
         });
-    };
+    }
+    let payload = verify_envelope::<BundlePayload>(value)?;
 
     validate_payload(&payload).map_err(|reason| invalid(format!("invalid payload: {reason}")))?;
     Ok(payload)

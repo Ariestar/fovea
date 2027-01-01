@@ -57,7 +57,7 @@ export function ReviewFeedback(props: {
     store.showNotice(t("workspace.notesAttached"));
   };
   return (
-    <View class="flex-col gap-[6px]">
+    <View class="flex-col gap-1.5">
       <If when={reviewStorageError()}>
         <Text testID="review-storage-error" class="text-(--size-caption) text-warn">{t("workspace.reviewStorageError")}</Text>
       </If>
@@ -70,22 +70,22 @@ export function ReviewFeedback(props: {
         submitBehavior="newline"
         class="w-full min-h-[52px] max-h-[140px]"
       />
-      <View class="flex-row items-center gap-[6px]">
+      <View class="flex-row flex-wrap items-center gap-1.5">
         <Press testID={`${props.prefix}-review-add`} label={t("workspace.addReview")}
-          disabled={!scope() || !text().trim()} onPress={add}
-          class="h-[28px] px-[9px] rounded-(--radius-control) border border-rule-soft">
+          variant="outline" size="xs"
+          disabled={!scope() || !text().trim()} onPress={add}>
           <Text class="text-(--size-caption) text-ink">{t("workspace.addNote")}</Text>
         </Press>
-        <Press primary testID={`${props.prefix}-review-attach`} label={t("workspace.attachNotes")}
-          disabled={!notes().length} onPress={attach} class="h-[28px] px-[9px] rounded-(--radius-control)">
-          <Text class="text-(--size-caption) text-background font-medium">
+        <Press variant="primary" size="xs" testID={`${props.prefix}-review-attach`} label={t("workspace.attachNotes")}
+          disabled={!notes().length} onPress={attach}>
+          <Text class="text-(--size-caption) font-medium">
             {t("review.attachAll", { count: notes().length })}
           </Text>
         </Press>
       </View>
       <Each of={notes()} key={(note) => note.id}>
         {(note) => (
-          <View testID={`${props.prefix}-review-item-${note().id}`} class="flex-row items-start gap-[6px] pt-[2px]">
+          <View testID={`${props.prefix}-review-item-${note().id}`} class="flex-row items-start gap-1.5 pt-0.5">
             <If when={matchesReviewTarget(note(), props.target()) && isReviewNoteStale(note(), props.target().revision)}>
               <Badge text={t("attention.stale")} tone="warn" />
             </If>

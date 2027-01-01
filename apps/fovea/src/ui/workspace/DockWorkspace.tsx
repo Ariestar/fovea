@@ -1,8 +1,10 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { ResizablePanel, ResizablePanelGroup } from "nsh-ui";
+import { ResizablePanel, ResizablePanelGroup, Tabs, TabsList, TabsTrigger, TabsClose } from "nsh-ui";
 import { Glyph, IconButton, Press } from "../atoms";
-import { transitionStyle } from "../motion";
+import type { IconName } from "../atoms";
+import { EmptyState } from "../system";
+import { animateLayout, transitionStyle } from "../motion";
 import { FilesTab } from "./FilesTab";
 import { GitTab } from "./GitTab";
 import { OverviewTab } from "./OverviewTab";
@@ -16,9 +18,9 @@ import {
   findPanelLeaf,
   leaves,
   movePanel,
+  movePanelToSplit,
   reorderPanel,
   setSplitSizes,
-  splitLeaf,
   type DockLeaf,
   type DockNode,
   type DockPanel,
@@ -26,7 +28,7 @@ import {
 } from "../../runtime/dock";
 import type { FoveaStore } from "../../store";
 
-function panelLabel(panel: DockPanel): string {
+export function dockPanelTitle(panel: DockPanel): string {
   return panel === "overview"
     ? t("overview.title")
     : panel === "files"
@@ -38,11 +40,11 @@ function panelLabel(panel: DockPanel): string {
           : t("workspace.tabPreview");
 }
 
-function panelGlyph(panel: DockPanel): string {
+function panelGlyph(panel: DockPanel): IconName {
   return panel === "overview" ? "◫" : panel === "files" ? "folder" : panel === "git" ? "⑃" : panel === "terminal" ? ">_" : "▣";
 }
 
-function panelContent(store: FoveaStore, panel: DockPanel, props: { visible: boolean; onOpenInstruction?: (id: string) => void }) {
+export function DockPanelContent(store: FoveaStore, panel: DockPanel, props: { visible: boolean; onOpenInstruction?: (id: string) => void }) {
   if (panel === "overview") return <OverviewTab store={store} onOpenInstruction={props.onOpenInstruction} />;
   if (panel === "files") return <FilesTab store={store} active={() => props.visible} />;
   if (panel === "git") return <GitTab store={store} />;
@@ -63,134 +65,161 @@ function decodeDrag(value: unknown): { leafId: string; panel: DockPanel } | null
 
 interface DockCallbacks {
   visible: boolean;
-  width: () => number;
-  height: () => number;
+  canSplit: (direction: DockSplit["direction"]) => boolean;
   onOpenInstruction?: (id: string) => void;
   onActivate: (leafId: string, panel: DockPanel) => void;
   onClose: (panel: DockPanel) => void;
-  onSplit: (leafId: string, direction: DockSplit["direction"]) => void;
+  canDropSplit: (value: unknown, targetLeafId: string) => boolean;
+  onDropSplit: (value: unknown, targetLeafId: string, direction: DockSplit["direction"], before: boolean) => void;
   onAdd: (leafId: string, panel: DockPanel) => void;
   onMove: (value: unknown, toLeafId: string, targetPanel?: DockPanel) => void;
   onReorder: (leafId: string, panel: DockPanel, index: number) => void;
-  onMaximize: (leafId: string) => void;
+  onMaximize: (panel: DockPanel) => void;
   onFocusLeaf: (leafId: string) => void;
   focusedLeaf: () => string | null;
   canClose: (panel: DockPanel) => boolean;
   onSizes: (splitId: string, sizes: number[]) => void;
-  maximized: () => string | null;
 }
 
 function DockLeafView(props: { leaf: () => DockLeaf; store: FoveaStore; callbacks: DockCallbacks }) {
   const leaf = props.leaf;
   const cb = props.callbacks;
   const addOpen = signal(false);
+  const leafWidth = signal(0);
   const missing = () => {
     const current = leaf();
     return (["overview", "files", "git", "terminal", "preview"] as const).filter((panel) => !current.panels.includes(panel));
   };
+  const edges = ["left", "right", "top", "bottom"] as const;
+  const highlight = signal<typeof edges[number] | null>(null);
+  const edgeAt = ({ x, y, width, height }: { x: number; y: number; width: number; height: number }) => {
+    const distances = [x, width - x, y, height - y];
+    const nearest = Math.min(...distances);
+    return nearest <= 20 ? edges[distances.indexOf(nearest)] : null;
+  };
+  const toggleAdd = () => {
+    animateLayout();
+    addOpen.set(!addOpen());
+  };
   return (
     <View
       testID={`dock-leaf-${leaf().id}`}
+      onLayout={({ bounds }) => leafWidth.set(bounds.size.width)}
       class="flex-1 min-h-0 min-w-0 flex-col bg-canvas"
-      style={{ opacity: cb.focusedLeaf() && cb.focusedLeaf() !== leaf().id ? 0.55 : 1, ...transitionStyle("opacity", "normal") }}
+      style={{ opacity: cb.focusedLeaf() && cb.focusedLeaf() !== leaf().id ? 0.75 : 1, ...transitionStyle("opacity", "normal") }}
       onFocusIn={() => cb.onFocusLeaf(leaf().id)}
-      canDrop={(value) => {
-        const drag = decodeDrag(value);
-        return drag !== null && !leaf().panels.includes(drag.panel);
-      }}
-      onDrop={({ value }) => cb.onMove(value, leaf().id)}
     >
-      <View class="h-[38px] shrink-0 flex-row items-center gap-[2px] px-[6px] border-b border-rule-soft">
-        <Scroll horizontal class="flex-1 min-w-0 h-[32px]" contentClass="flex-row items-center gap-[1px]">
-          <Each of={leaf().panels} key={(panel) => panel}>
-            {(panel, index) => (
-              <View
-                class={`shrink-0 flex-row items-center rounded-(--radius-control) border ${
-                  leaf().active === panel() ? "border-rule bg-card" : "border-transparent"
-                }`}
-                dragValue={encodeDrag(leaf().id, panel())}
-                canDrop={(value) => {
-                  const drag = decodeDrag(value);
-                  return drag !== null && drag.panel !== panel();
-                }}
-                onDrop={({ value }) => cb.onMove(value, leaf().id, panel())}
-                captureKeys={["alt+left", "alt+right"]}
-                onKeyDown={({ key, modifiers }) => {
-                  if (!modifiers.alt || (key !== "ArrowLeft" && key !== "ArrowRight")) return;
-                  const target = leaf().panels[index() + (key === "ArrowLeft" ? -1 : 1)];
-                  if (target) cb.onReorder(leaf().id, panel(), leaf().panels.indexOf(target));
-                }}
-              >
-                <Press
-                  row
-                  testID={`right-tab-${panel()}`}
-                  label={panelLabel(panel())}
-                  selected={leaf().active === panel()}
-                  onPress={() => cb.onActivate(leaf().id, panel())}
-                  class="h-[28px] px-[7px] gap-[4px]"
+      <View class="h-10 shrink-0 flex-row items-center gap-1 border-b border-rule-soft px-2">
+        <Tabs class="flex-1 min-w-0" value={leaf().active}
+          onChange={({ value }) => cb.onActivate(leaf().id, value as DockPanel)}>
+          <TabsList variant="line" size="sm" overflow="scroll" class="w-full" accessibilityLabel={t("workspace.title")}>
+            <Each of={leaf().panels} key={(panel) => panel}>
+              {(panel, index) => (
+                <View
+                  class="shrink-0 data-dragging:opacity-50 data-drag-over:bg-selection"
+                  dragValue={encodeDrag(leaf().id, panel())}
+                  canDrop={(value) => {
+                    const drag = decodeDrag(value);
+                    return drag !== null && drag.panel !== panel();
+                  }}
+                  onDrop={({ value }) => cb.onMove(value, leaf().id, panel())}
+                  captureKeys={["alt+left", "alt+right"]}
+                  onKeyDown={({ key, modifiers }) => {
+                    if (!modifiers.alt || (key !== "ArrowLeft" && key !== "ArrowRight")) return;
+                    const target = leaf().panels[index() + (key === "ArrowLeft" ? -1 : 1)];
+                    if (target) cb.onReorder(leaf().id, panel(), leaf().panels.indexOf(target));
+                  }}
                 >
-                  <If when={cb.width() >= 520 || leaf().active === panel()}>
-                    <Glyph mark={panelGlyph(panel())} />
-                  </If>
-                  <Text class={`text-(--size-caption) ${leaf().active === panel() ? "text-ink" : "text-muted-foreground"}`} style={{ numberOfLines: 1 }}>
-                    {panelLabel(panel())}
-                  </Text>
-                </Press>
-                <Press
-                  testID={`dock-close-${panel()}`}
-                  label={t("common.close")}
-                  disabled={!cb.canClose(panel())}
-                  onPress={() => cb.onClose(panel())}
-                  class="w-[20px] h-[22px] shrink-0"
-                >
-                  <Glyph mark="×" />
-                </Press>
-              </View>
-            )}
-          </Each>
-        </Scroll>
-        <IconButton small testID={`dock-add-${leaf().id}`} mark="＋" label={t("dock.add")} onPress={() => addOpen.set(!addOpen())} />
-        <IconButton small testID={`dock-split-h-${leaf().id}`} mark="◫" label={t("dock.splitRight")} disabled={leaf().panels.length < 2} onPress={() => cb.onSplit(leaf().id, "horizontal")} />
-        <IconButton small testID={`dock-split-v-${leaf().id}`} mark="▤" label={t("dock.splitDown")} disabled={leaf().panels.length < 2} onPress={() => cb.onSplit(leaf().id, "vertical")} />
-        <IconButton small testID={`dock-max-${leaf().id}`} mark={cb.maximized() === leaf().id ? "shrink" : "expand"} label={t("dock.maximize")} onPress={() => cb.onMaximize(leaf().id)} />
+                  <TabsTrigger value={panel()} testID={`right-tab-${panel()}`}
+                    accessibilityLabel={dockPanelTitle(panel())} onClose={() => {
+                      if (cb.canClose(panel())) cb.onClose(panel());
+                    }}>
+                    <If when={leafWidth() >= 520}><Glyph mark={panelGlyph(panel())} /></If>
+                    <Text class={`text-(--size-label) ${leaf().active === panel() ? "font-medium text-ink" : "text-muted-foreground"}`}>
+                      {dockPanelTitle(panel())}
+                    </Text>
+                    <If when={cb.canClose(panel())}>
+                      <TabsClose testID={`dock-close-${panel()}`} accessibilityLabel={`${t("common.close")} ${dockPanelTitle(panel())}`} />
+                    </If>
+                  </TabsTrigger>
+                </View>
+              )}
+            </Each>
+          </TabsList>
+        </Tabs>
+        <IconButton small testID={`dock-add-${leaf().id}`} mark="＋" label={t("dock.add")} expanded={addOpen()} disclosure disabled={!missing().length} onPress={toggleAdd} />
+        <IconButton small testID={`dock-max-${leaf().id}`} mark={leaf().active && props.store.maximizedDock() === leaf().active ? "shrink" : "expand"} disabled={!leaf().active} label={t("dock.maximize")} onPress={() => { const panel = leaf().active; if (panel) cb.onMaximize(panel); }} />
       </View>
       <If when={addOpen()}>
-        <View testID="dock-add-menu" class="shrink-0 flex-row flex-wrap items-center gap-[4px] px-[8px] py-[6px] border-b border-rule-soft bg-surface">
+        <View testID="dock-add-menu" class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-rule-soft bg-surface px-3 py-2">
           <Each of={missing()} key={(panel) => panel}>
             {(panel) => (
               <Press
                 testID={`dock-add-${panel()}`}
                 row
-                label={panelLabel(panel())}
+                label={dockPanelTitle(panel())}
                 onPress={() => {
+                  toggleAdd();
                   cb.onAdd(leaf().id, panel());
-                  addOpen.set(false);
                 }}
-                class="h-[26px] px-[7px] gap-[4px] rounded-(--radius-control) border border-rule-soft bg-card"
+                variant="outline"
+                size="xs"
+                class="gap-1.5"
               >
                 <Glyph mark={panelGlyph(panel())} />
-                <Text class="text-(--size-caption) text-ink">{panelLabel(panel())}</Text>
+                <Text class="text-(--size-caption) text-ink">{dockPanelTitle(panel())}</Text>
               </Press>
             )}
           </Each>
           <IconButton small mark="×" label={t("common.close")} onPress={() => addOpen.set(false)} />
         </View>
       </If>
-      <View class="flex-1 min-h-0">
+      <View class="flex-1 min-h-0 relative"
+        canDrop={(value) => cb.canDropSplit(value, leaf().id)}
+        onDragOver={(event) => {
+          const edge = edgeAt(event);
+          highlight.set(edge && cb.canSplit(edge === "left" || edge === "right" ? "horizontal" : "vertical") ? edge : null);
+        }}
+        onDragLeave={() => highlight.set(null)}
+        onDrop={(event) => {
+          highlight.set(null);
+          const edge = edgeAt(event);
+          if (!edge) cb.onMove(event.value, leaf().id);
+          else cb.onDropSplit(event.value, leaf().id, edge === "left" || edge === "right" ? "horizontal" : "vertical", edge === "left" || edge === "top");
+        }}>
         <If
           when={leaf().active !== null}
           else={
-            <View testID="dock-empty" class="flex-1 items-center justify-center gap-[8px] px-[16px]">
-              <Glyph mark="file" />
-              <Text class="text-(--size-label) text-subtle">{t("dock.empty")}</Text>
-              <Press row primary testID="dock-empty-add" label={t("dock.add")} onPress={() => addOpen.set(true)} class="h-[28px] px-[10px]">
-                <Text class="text-(--size-caption) text-background">{t("dock.add")}</Text>
-              </Press>
-            </View>
+            <EmptyState
+              testID="dock-empty"
+              mark="file"
+              title={t("dock.empty")}
+              action={
+                <Press variant="primary" testID="dock-empty-add" label={t("dock.add")} onPress={() => addOpen.set(true)}>
+                  <Text class="text-(--size-label) font-medium">{t("dock.add")}</Text>
+                </Press>
+              }
+            />
           }
         >
-          {panelContent(props.store, leaf().active as DockPanel, { visible: cb.visible, onOpenInstruction: cb.onOpenInstruction })}
+          {DockPanelContent(props.store, leaf().active as DockPanel, { visible: cb.visible, onOpenInstruction: cb.onOpenInstruction })}
         </If>
+        <Each of={edges} key={(edge) => edge}>
+          {(edge) => (
+            <View
+              class={highlight() === edge() ? "bg-ring/40" : "bg-transparent"}
+              testID={`dock-drop-${edge()}-${leaf().id}`}
+              style={{
+                position: "absolute",
+                pointerEvents: "none",
+                ...(edge() === "left" ? { left: 0, top: 0, bottom: 0, width: 10 } : {}),
+                ...(edge() === "right" ? { right: 0, top: 0, bottom: 0, width: 10 } : {}),
+                ...(edge() === "top" ? { top: 0, left: 0, right: 0, height: 10 } : {}),
+                ...(edge() === "bottom" ? { bottom: 0, left: 0, right: 0, height: 10 } : {}),
+              }}
+            />
+          )}
+        </Each>
       </View>
     </View>
   );
@@ -230,15 +259,13 @@ function DockNodeView(props: { node: () => DockNode; store: FoveaStore; callback
 export function DockWorkspace(props: {
   store: FoveaStore;
   visible: boolean;
-  width: () => number;
   onOpenInstruction?: (id: string) => void;
 }) {
   const store = props.store;
   const tree = () => store.dockLayout();
   const measured = signal({ width: 0, height: 0 });
-  const availableWidth = () => Math.max(props.width(), measured().width);
+  const availableWidth = () => measured().width;
   const availableHeight = () => measured().height;
-  const maximized = signal<string | null>(null);
   const focusedLeaf = signal<string | null>(null);
   const history = new Map<string, DockPanel[]>();
   const remember = (leafId: string, previous: DockPanel | null) => {
@@ -269,8 +296,6 @@ export function DockWorkspace(props: {
     }
   });
   effect(() => {
-    const id = maximized();
-    if (id && !findLeaf(tree(), id)) maximized.set(null);
     const focused = focusedLeaf();
     if (focused && !findLeaf(tree(), focused)) focusedLeaf.set(null);
   });
@@ -295,8 +320,7 @@ export function DockWorkspace(props: {
   };
   const callbacks: DockCallbacks = {
     visible: props.visible,
-    width: availableWidth,
-    height: availableHeight,
+    canSplit: (direction) => direction === "horizontal" ? availableWidth() >= 640 : availableHeight() >= 420,
     onOpenInstruction: props.onOpenInstruction,
     onActivate: (leafId, panel) => {
       focusedLeaf.set(leafId);
@@ -312,16 +336,30 @@ export function DockWorkspace(props: {
       const previous = remaining && oldLeaf && oldLeaf.active === panel ? recall(oldLeaf.id, remaining.panels) : null;
       const finalTree = remaining && previous ? activatePanel(next, remaining.id, previous) : next;
       update(finalTree);
+      if (store.maximizedDock() === panel) store.maximizedDock.set(null);
       if (focusedLeaf() && !findLeaf(finalTree, focusedLeaf()!)) focusedLeaf.set(leaves(finalTree)[0]?.id ?? null);
-      if (store.rightTab() === panel) store.rightTab.set(previous ?? leaves(finalTree)[0]?.active ?? "overview");
-    },
-    onSplit: (leafId, direction) => {
-      if (!(direction === "horizontal" ? availableWidth() >= 640 : availableHeight() >= 420)) return;
-      const next = splitLeaf(tree(), leafId, direction);
-      if (next !== tree()) {
-        update(next);
-        focusedLeaf.set(leaves(next).at(-1)?.id ?? null);
+      if (store.rightTab() === panel) {
+        const nextActive = previous ?? leaves(finalTree)[0]?.active ?? null;
+        if (nextActive) store.rightTab.set(nextActive);
       }
+    },
+    canDropSplit: (value, targetLeafId) => {
+      const drag = decodeDrag(value);
+      if (!drag) return false;
+      const source = findLeaf(tree(), drag.leafId);
+      if (!source || !source.panels.includes(drag.panel)) return false;
+      if (drag.leafId === targetLeafId) return source.panels.length > 1;
+      return findLeaf(tree(), targetLeafId) !== null;
+    },
+    onDropSplit: (value, targetLeafId, direction, before) => {
+      const drag = decodeDrag(value);
+      if (!drag) return;
+      if (!callbacks.canSplit(direction)) return;
+      const next = movePanelToSplit(tree(), drag.panel, drag.leafId, targetLeafId, direction, before);
+      if (next === tree()) return;
+      update(next);
+      focusedLeaf.set(targetLeafId);
+      store.rightTab.set(drag.panel);
     },
     onAdd: (leafId, panel) => {
       focusedLeaf.set(leafId);
@@ -336,25 +374,15 @@ export function DockWorkspace(props: {
       update(reorderPanel(tree(), leafId, panel, index));
       store.rightTab.set(panel);
     },
-    onMaximize: (leafId) => maximized.set(maximized() === leafId ? null : leafId),
+    onMaximize: (panel) => store.maximizedDock.set(store.maximizedDock() === panel ? null : panel),
     onFocusLeaf: (leafId) => focusedLeaf.set(leafId),
     focusedLeaf,
     canClose: () => leaves(tree()).reduce((count, leaf) => count + leaf.panels.length, 0) > 1,
     onSizes: (splitId, sizes) => update(setSplitSizes(tree(), splitId, sizes)),
-    maximized,
-  };
-  const maximizedLeaf = () => {
-    const id = maximized();
-    return id ? findLeaf(tree(), id) : null;
   };
   return (
     <View testID={tree().kind === "split" ? "workspace-dock-split" : "workspace-dock"} onLayout={({ bounds }) => measured.set({ width: bounds.size.width, height: bounds.size.height })} class="flex-1 min-h-0 min-w-0">
-      <If
-        when={maximizedLeaf() !== null}
-        else={<DockNodeView node={tree} store={store} callbacks={callbacks} />}
-      >
-        <DockLeafView leaf={() => maximizedLeaf() as DockLeaf} store={store} callbacks={callbacks} />
-      </If>
+      <DockNodeView node={tree} store={store} callbacks={callbacks} />
     </View>
   );
 }

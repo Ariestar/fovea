@@ -168,44 +168,22 @@ fn projects_agents_scopes_sessions_and_runs_round_trip_through_bundles() {
 }
 
 #[test]
-fn version_three_home_gets_workspace_generation_without_losing_scope() {
-    let tmp = TempDir::new("v3-migration");
+fn obsolete_execution_schema_is_rejected() {
+    let tmp = TempDir::new("schema-reject");
     let data = tmp.join("data");
     let store = Store::open(&data).unwrap();
     let home = store.default_home().unwrap();
-    let line = store.create_line(&home.id, "Existing scope").unwrap();
-    let project = store
-        .create_project(&home.id, "Repo", tmp.path().to_string_lossy().as_ref())
-        .unwrap();
-    let scope = ConversationScope {
-        line_id: line.id.clone(),
-        project_id: Some(project.id.clone()),
-        worktree_path: Some("/saved/worktree".into()),
-        worktree_branch: Some("fovea/saved".into()),
-        agent_id: None,
-        model: Some("kept-model".into()),
-        permission_mode: Some("ask".into()),
-        workspace_generation: 0,
-    };
-    store.set_scope(&home.id, &scope).unwrap();
     let db_path = store.home_dir(&home.id).unwrap().join("home.db");
     drop(store);
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    conn.execute_batch("DROP TABLE run_chunks;
-      ALTER TABLE conversation_scopes RENAME TO old_scopes;
-      CREATE TABLE conversation_scopes (line_id TEXT PRIMARY KEY REFERENCES lines(id) ON DELETE CASCADE, project_id TEXT REFERENCES projects(id), worktree_path TEXT, worktree_branch TEXT, agent_id TEXT, model TEXT, permission_mode TEXT CHECK (permission_mode IN ('ask', 'full_access') OR permission_mode IS NULL));
-      INSERT INTO conversation_scopes SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode FROM old_scopes;
-      DROP TABLE old_scopes; PRAGMA user_version = 3;").unwrap();
-    drop(conn);
-    let migrated = Store::open(&data).unwrap();
-    let loaded = migrated.get_scope(&home.id, &line.id).unwrap().unwrap();
-    assert_eq!(loaded.model.as_deref(), Some("kept-model"));
-    assert_eq!(loaded.worktree_branch.as_deref(), Some("fovea/saved"));
-    assert_eq!(loaded.workspace_generation, 0);
-    migrated
-        .begin_run(&home.id, "run-v4", &line.id, "agent", None, "ask", "hello")
-        .unwrap();
-    assert_eq!(migrated.list_runs(&home.id, &line.id).unwrap().len(), 1);
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA user_version = 3;").unwrap();
+    }
+    let error = match Store::open(&data) {
+        Ok(_) => panic!("expected obsolete schema to be rejected"),
+        Err(error) => error,
+    };
+    assert!(matches!(error, StoreError::CorruptHome { .. }));
 }
 
 #[test]

@@ -14,6 +14,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::git::{self, GitMode};
+
 pub(crate) mod exec;
 mod scan;
 
@@ -327,7 +329,6 @@ pub(crate) fn call(root: &Path, method: &str, params: Value) -> Result<Value> {
                 env: &[],
                 output_limit: MAX_CLI_OUTPUT_BYTES,
                 timeout: CLI_TIMEOUT,
-                cancel: None,
                 label: "cafe",
             })
             .context("failed to run the cafe CLI; install GitCafe CLI to create pull requests")?;
@@ -453,7 +454,7 @@ pub(crate) fn call(root: &Path, method: &str, params: Value) -> Result<Value> {
         }
         "git.pr.status" => {
             ensure!(fields.is_empty(), "unexpected git.pr.status params");
-            git_pr_status(&root)
+            crate::forge::pr_status(&root)
         }
         "git.hunk" => {
             let params: HunkParams =
@@ -783,13 +784,14 @@ fn create_text_file(root: &Path, relative: &str) -> Result<Value> {
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Result<exec::CommandOutput> {
-    let output = run_git_with(root, args, MAX_GIT_OUTPUT_BYTES, GIT_TIMEOUT)?;
-    ensure!(
-        !output.timed_out && !output.cancelled && !output.truncated(),
-        "{}",
-        output.failure_message("git")
-    );
-    Ok(output)
+    git::complete(
+        root,
+        args,
+        GitMode::Write,
+        MAX_GIT_OUTPUT_BYTES,
+        GIT_TIMEOUT,
+        "git",
+    )
 }
 
 fn run_git_with(
@@ -798,34 +800,11 @@ fn run_git_with(
     output_limit: usize,
     timeout: Duration,
 ) -> Result<exec::CommandOutput> {
-    let mut full_args: Vec<OsString> = vec![
-        "-C".into(),
-        root.as_os_str().to_owned(),
-        "-c".into(),
-        "core.quotepath=false".into(),
-    ];
-    // Limit literal matching to path-taking calls. Git stash builds its own pathspecs.
-    if args.contains(&"--") {
-        full_args.push("--literal-pathspecs".into());
-    }
-    full_args.extend(args.iter().map(OsString::from));
-    exec::run(exec::ExecRequest {
-        program: "git",
-        args: full_args,
-        cwd: None,
-        env: &[("GIT_TERMINAL_PROMPT", "0")],
-        output_limit,
-        timeout,
-        cancel: None,
-        label: "git",
-    })
+    git::run(root, args, GitMode::Write, output_limit, timeout, "git")
 }
 
-fn git_repo(root: &Path) -> Result<bool> {
+pub(crate) fn git_repo(root: &Path) -> Result<bool> {
     let output = run_git(root, &["rev-parse", "--is-inside-work-tree"])?;
-    if output.timed_out || output.cancelled {
-        bail!("{}", git_error(&output));
-    }
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim() == "true");
     }
@@ -1083,247 +1062,6 @@ fn git_branches(root: &Path) -> Result<Value> {
     Ok(json!({ "branches": branches }))
 }
 
-fn git_pr_provider(root: &Path) -> &'static str {
-    if let Ok(output) = run_git(root, &["remote", "get-url", "cafe"])
-        && output.status.success()
-    {
-        return "gitcafe";
-    }
-    if let Ok(output) = run_git(root, &["remote", "get-url", "origin"]) {
-        let url = String::from_utf8_lossy(&output.stdout).to_lowercase();
-        if url.contains("github.com") {
-            return "github";
-        }
-    }
-    "gitcafe"
-}
-
-fn count_checks(entries: &[Value]) -> (u32, u32, u32, u32, u32, Vec<Value>) {
-    let (mut pending, mut failing, mut successful, mut skipped) = (0, 0, 0, 0);
-    let mut contexts = Vec::new();
-    for item in entries {
-        let Some(object) = item.as_object() else {
-            continue;
-        };
-        let name = object
-            .get("name")
-            .or_else(|| object.get("context"))
-            .and_then(Value::as_str)
-            .unwrap_or("check");
-        let raw = object
-            .get("bucket")
-            .or_else(|| object.get("conclusion"))
-            .or_else(|| object.get("state"))
-            .or_else(|| object.get("status"))
-            .and_then(Value::as_str)
-            .unwrap_or("pending");
-        let normalized = raw.to_ascii_uppercase();
-        let bucket = if matches!(
-            normalized.as_str(),
-            "SUCCESS" | "PASS" | "PASSED" | "NEUTRAL"
-        ) {
-            successful += 1;
-            "successful"
-        } else if matches!(normalized.as_str(), "SKIPPED" | "SKIPPING") {
-            skipped += 1;
-            "skipped"
-        } else if matches!(
-            normalized.as_str(),
-            "FAILURE"
-                | "FAILED"
-                | "ERROR"
-                | "CANCELLED"
-                | "TIMED_OUT"
-                | "ACTION_REQUIRED"
-                | "STARTUP_FAILURE"
-                | "FAIL"
-        ) {
-            failing += 1;
-            "failing"
-        } else {
-            pending += 1;
-            "pending"
-        };
-        contexts.push(json!({ "name": name, "state": bucket, "raw": raw }));
-    }
-    (
-        pending,
-        failing,
-        successful,
-        skipped,
-        pending + failing + successful + skipped,
-        contexts,
-    )
-}
-
-fn git_pr_status(root: &Path) -> Result<Value> {
-    ensure!(git_repo(root)?, "workspace is not a git repository");
-    let provider = git_pr_provider(root);
-    let (program, args): (&str, Vec<OsString>) = if provider == "github" {
-        (
-            "gh",
-            [
-                "pr",
-                "view",
-                "--json",
-                "number,title,body,state,url,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,headRefName,baseRefName,author,additions,deletions,changedFiles,commits,files,headRepository,headRepositoryOwner",
-            ]
-            .into_iter()
-            .map(OsString::from)
-            .collect(),
-        )
-    } else {
-        (
-            "cafe",
-            [
-                "pr",
-                "status",
-                "--format",
-                "json",
-                "--agent",
-                "--no-input",
-                "--no-browser",
-                "--no-update-check",
-            ]
-            .into_iter()
-            .map(OsString::from)
-            .collect(),
-        )
-    };
-    let output = match exec::run(exec::ExecRequest {
-        program,
-        args,
-        cwd: Some(root),
-        env: &[],
-        output_limit: MAX_CLI_OUTPUT_BYTES,
-        timeout: CLI_TIMEOUT,
-        cancel: None,
-        label: "forge read-only query",
-    }) {
-        Ok(output) => output,
-        Err(error) => {
-            return Ok(json!({
-                "available": false,
-                "provider": provider,
-                "detail": format!("{error:#}"),
-            }));
-        }
-    };
-    if !output.success() {
-        return Ok(json!({
-            "available": false,
-            "provider": provider,
-            "detail": output.failure_message("forge").trim().to_owned(),
-        }));
-    }
-    ensure!(!output.truncated(), "forge response truncated");
-    let payload: Value =
-        serde_json::from_slice(&output.stdout).context("forge returned invalid JSON")?;
-    if provider == "github" {
-        let object = payload
-            .as_object()
-            .context("unexpected GitHub PR status shape")?;
-        let rollup = object
-            .get("statusCheckRollup")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let (pending, failing, successful, skipped, total, contexts) = count_checks(rollup);
-        return Ok(json!({
-            "available": true,
-            "provider": provider,
-            "repository": Value::Null,
-            "branch": object.get("headRefName").cloned().unwrap_or(Value::Null),
-            "number": object.get("number").cloned().unwrap_or(Value::Null),
-            "title": object.get("title").cloned().unwrap_or(Value::Null),
-            "body": object.get("body").cloned().unwrap_or(Value::Null),
-            "baseRefName": object.get("baseRefName").cloned().unwrap_or(Value::Null),
-            "author": object.get("author").and_then(|value| value.get("login")).cloned().unwrap_or(Value::Null),
-            "additions": object.get("additions").cloned().unwrap_or(Value::Null),
-            "deletions": object.get("deletions").cloned().unwrap_or(Value::Null),
-            "changedFiles": object.get("changedFiles").cloned().unwrap_or(Value::Null),
-            "commits": object.get("commits").and_then(Value::as_array).map_or(Value::Null, |items| json!(items.len())),
-            "commitList": object.get("commits").and_then(Value::as_array).map(|items| items.iter().take(20).map(|item| json!({
-                "oid": item.get("oid").and_then(Value::as_str).unwrap_or(""),
-                "subject": item.get("messageHeadline").and_then(Value::as_str).unwrap_or(""),
-            })).collect::<Vec<_>>()).unwrap_or_default(),
-            "files": object.get("files").and_then(Value::as_array).map(|items| items.iter().take(30).map(|item| json!({
-                "path": item.get("path").and_then(Value::as_str).unwrap_or(""),
-                "additions": item.get("additions").and_then(Value::as_u64).unwrap_or(0),
-                "deletions": item.get("deletions").and_then(Value::as_u64).unwrap_or(0),
-                "changeType": item.get("changeType").and_then(Value::as_str).unwrap_or(""),
-            })).collect::<Vec<_>>()).unwrap_or_default(),
-            "repository": match (object.get("headRepositoryOwner").and_then(|value| value.get("login")).and_then(Value::as_str), object.get("headRepository").and_then(|value| value.get("name")).and_then(Value::as_str)) {
-                (Some(owner), Some(name)) => json!(format!("{owner}/{name}")),
-                _ => Value::Null,
-            },
-            "url": object.get("url").cloned().unwrap_or(Value::Null),
-            "mergeState": object
-                .get("mergeStateStatus")
-                .or_else(|| object.get("state"))
-                .and_then(Value::as_str)
-                .unwrap_or("unknown"),
-            "mergeable": object.get("mergeable").cloned().unwrap_or(Value::Null),
-            "reviewDecision": object.get("reviewDecision").cloned().unwrap_or(Value::Null),
-            "reasons": [],
-            "headOid": Value::Null,
-            "checks": {
-                "pending": pending, "failing": failing, "successful": successful,
-                "skipped": skipped, "total": total, "contexts": contexts,
-            },
-        }));
-    }
-    let data = payload.get("data").unwrap_or(&payload);
-    let merge = data.get("merge").unwrap_or(data);
-    let checks = data.get("checks");
-    let contexts = checks
-        .and_then(|value| value.get("contexts"))
-        .or_else(|| checks.and_then(|value| value.get("items")))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let (pending, failing, successful, skipped, total, normalized_contexts) =
-        count_checks(contexts);
-    let reasons: Vec<Value> = merge
-        .get("reasons")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| {
-                    if let Some(text) = item.as_str() {
-                        json!({ "code": text, "message": text })
-                    } else {
-                        json!({
-                            "code": item.get("code").and_then(Value::as_str).unwrap_or("reason"),
-                            "message": item.get("message").and_then(Value::as_str).unwrap_or(""),
-                        })
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let context = payload.get("context");
-    Ok(json!({
-        "available": true,
-        "provider": provider,
-        "repository": context.and_then(|value| value.get("repository")).cloned().unwrap_or(Value::Null),
-        "branch": context.and_then(|value| value.get("branch")).cloned().unwrap_or(Value::Null),
-        "number": Value::Null,
-        "title": Value::Null,
-        "url": Value::Null,
-        "mergeState": merge.get("state").and_then(Value::as_str).unwrap_or("unknown"),
-        "mergeable": merge.get("permitted").cloned().unwrap_or(Value::Null),
-        "reviewDecision": Value::Null,
-        "reasons": reasons,
-        "headOid": data.get("headOid").cloned().unwrap_or(Value::Null),
-        "checks": {
-            "pending": pending, "failing": failing, "successful": successful,
-            "skipped": skipped, "total": total, "contexts": normalized_contexts,
-        },
-    }))
-}
-
 fn git_apply_hunk(root: &Path, params: HunkParams) -> Result<Value> {
     ensure!(git_repo(root)?, "workspace is not a git repository");
     validate_relative(&params.path)?;
@@ -1343,11 +1081,7 @@ fn git_apply_hunk(root: &Path, params: HunkParams) -> Result<Value> {
         MAX_DIFF_BYTES,
         GIT_TIMEOUT,
     )?;
-    ensure!(
-        !output.timed_out && !output.cancelled,
-        "{}",
-        git_error(&output)
-    );
+    ensure!(!output.timed_out, "{}", git_error(&output));
     ensure!(output.status.success(), "{}", git_error(&output));
     ensure!(
         !output.stdout_truncated,
@@ -1591,7 +1325,7 @@ fn git_log(root: &Path, limit: u32) -> Result<Value> {
             "--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI",
         ],
     )?;
-    if output.timed_out || output.cancelled {
+    if output.timed_out {
         bail!("{}", git_error(&output));
     }
     if !output.status.success() {
@@ -1645,7 +1379,7 @@ fn git_show(root: &Path, hash: &str) -> Result<Value> {
         MAX_DIFF_BYTES,
         GIT_TIMEOUT,
     )?;
-    if output.timed_out || output.cancelled {
+    if output.timed_out {
         bail!("{}", git_error(&output));
     }
     if !output.status.success() {
@@ -1669,7 +1403,6 @@ fn workspace_diagnostics(root: &Path) -> Result<Value> {
         env: &[],
         output_limit: 4 * 1024 * 1024,
         timeout: std::time::Duration::from_secs(60),
-        cancel: None,
         label: "rust-analyzer diagnostics",
     })
     .context("failed to run rust-analyzer diagnostics")?;
@@ -1758,7 +1491,7 @@ fn git_diff_ref(root: &Path, hash: &str) -> Result<Value> {
         MAX_DIFF_BYTES,
         GIT_TIMEOUT,
     )?;
-    if output.timed_out || output.cancelled {
+    if output.timed_out {
         bail!("{}", git_error(&output));
     }
     if !output.status.success() {
@@ -1902,7 +1635,7 @@ fn git_diff(root: &Path, path: Option<&str>) -> Result<Value> {
                 MAX_DIFF_BYTES,
                 GIT_TIMEOUT,
             )?;
-            if untracked.timed_out || untracked.cancelled {
+            if untracked.timed_out {
                 bail!("{}", git_error(&untracked));
             }
             if untracked.status.success() || untracked.status.code() == Some(1) {
@@ -1910,7 +1643,7 @@ fn git_diff(root: &Path, path: Option<&str>) -> Result<Value> {
             }
         }
     }
-    if output.timed_out || output.cancelled {
+    if output.timed_out {
         bail!("{}", git_error(&output));
     }
     if !output.status.success() && output.status.code() != Some(1) {

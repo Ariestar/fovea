@@ -1,6 +1,6 @@
 import { mount, Storage } from "nsh";
 import { setLocale } from "nsh/i18n";
-import { defaultPrefs } from "../persistence";
+import { initialPrefs } from "../persistence";
 import { FoveaRoot } from "../ui/Root";
 import { fakeTransport } from "./fake-transport";
 import type { LocalDaemonChild } from "../local-daemon";
@@ -15,7 +15,7 @@ function App() {
   let stops = 0;
   return (
     <FoveaRoot
-      prefs={defaultPrefs()}
+      prefs={initialPrefs()}
       connect={() => fakeTransport}
       connectLocalDaemon={() => {
         let exit: ((info?: { code?: number | null }) => void) | null = null;

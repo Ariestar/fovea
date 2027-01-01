@@ -76,6 +76,8 @@ export class WorkspaceRuntime {
   private indexLoading = false;
   private documentVersion = 0;
   private diffVersion = 0;
+  private diagnosticsVersion = 0;
+  private prVersion = 0;
   private workspaceSearchVersion = 0;
 
   /** Invalidate the old screen synchronously, before issuing any request for a new binding. */
@@ -106,6 +108,10 @@ export class WorkspaceRuntime {
     this.indexVersion += 1;
     this.indexLoading = false;
     this.diffVersion += 1;
+    this.diagnosticsVersion += 1;
+    this.prVersion += 1;
+    this.diagnosticsLoading.set(false);
+    this.gitPrLoading.set(false);
     this.stashWorkspaceDraft();
     this.workspaceOwner = "";
     this.workspaceStamp = "";
@@ -126,6 +132,7 @@ export class WorkspaceRuntime {
       this.gitLog.set([]);
       this.gitBranches.set([]);
       this.gitCommitDiff.set(null);
+      this.workspaceDiagnostics.set([]);
       this.workspaceError.set(null);
     });
   }
@@ -812,13 +819,15 @@ export class WorkspaceRuntime {
     const client = this.context.client();
     const agent = this.context.agent();
     const owner = this.ownerVersion;
-    if (!client || !agent || !this.current(client, owner) || this.diagnosticsLoading()) return;
+    if (!client || !agent || !this.current(client, owner)) return;
+    const version = ++this.diagnosticsVersion;
+    const current = () => version === this.diagnosticsVersion && this.current(client, owner);
     this.diagnosticsLoading.set(true);
     try {
       const raw = await client.rpc<{ diagnostics?: unknown[] }>("workspace.diagnostics", {
         ...this.context.target(agent.id),
       });
-      if (!this.current(client, owner)) return;
+      if (!current()) return;
       const list = Array.isArray(raw.diagnostics) ? raw.diagnostics : [];
       const parsed = list.flatMap((item) => {
         if (!item || typeof item !== "object") return [];
@@ -834,9 +843,9 @@ export class WorkspaceRuntime {
       });
       this.workspaceDiagnostics.set(parsed);
     } catch (error) {
-      if (this.current(client, owner)) this.workspaceError.set(messageOf(error));
+      if (current()) this.workspaceError.set(messageOf(error));
     } finally {
-      if (this.current(client, owner)) this.diagnosticsLoading.set(false);
+      if (version === this.diagnosticsVersion) this.diagnosticsLoading.set(false);
     }
   }
 
@@ -845,7 +854,9 @@ export class WorkspaceRuntime {
     const client = this.context.client();
     const agent = this.context.agent();
     const owner = this.ownerVersion;
-    if (!client || !agent || !this.current(client, owner) || this.gitPrLoading()) return;
+    if (!client || !agent || !this.current(client, owner)) return;
+    const version = ++this.prVersion;
+    const current = () => version === this.prVersion && this.current(client, owner);
     this.gitPrLoading.set(true);
     try {
       const status = toPrStatus(
@@ -854,14 +865,14 @@ export class WorkspaceRuntime {
         }),
       );
       if (!status) throw new Error("pull request status invalid");
-      if (this.current(client, owner)) this.gitPrStatus.set(status);
+      if (current()) this.gitPrStatus.set(status);
     } catch (error) {
-      if (this.current(client, owner)) {
+      if (current()) {
         this.workspaceError.set(messageOf(error));
         this.gitPrStatus.set(null);
       }
     } finally {
-      if (this.current(client, owner)) this.gitPrLoading.set(false);
+      if (version === this.prVersion) this.gitPrLoading.set(false);
     }
   }
 

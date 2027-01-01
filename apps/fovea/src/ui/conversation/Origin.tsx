@@ -18,10 +18,10 @@ export function ConversationOrigin(props: {
     <If when={parent()}>
       <View
         testID="origin-strip"
-        class="flex-col gap-[6px] pt-[4px] pb-[12px]"
+        class="flex-col gap-1.5 pt-1 pb-3"
         style={stripMotion.style}
       >
-        <View class="flex-row items-center gap-[8px]">
+        <View class="flex-row items-center gap-2">
           <View
             sharedElement={reduceMotion() ? undefined : `fork:${store.conversationId()}`}
             sharedTransition={branchTransition.enter}
@@ -36,7 +36,7 @@ export function ConversationOrigin(props: {
             }}
             testID="origin-parent"
             label={parent()?.title ?? ""}
-            class="h-[28px] px-[8px] bg-surface max-w-[55%] min-w-0"
+            class="h-[28px] px-2 bg-surface max-w-[55%] min-w-0"
           >
             <Text class="shrink min-w-0 text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
               {parent()?.title ?? ""}
@@ -48,7 +48,7 @@ export function ConversationOrigin(props: {
               onPress={() => openMorphPage("conversation:merge", props.onMergeParent)}
               testID="merge-into-parent"
               label="Merge into parent"
-              class="h-[28px] px-[8px] border border-rule-soft"
+              class="h-[28px] px-2 border border-rule-soft"
             >
               <Text class="text-(--size-caption) text-muted-foreground">Merge into parent</Text>
             </Press>

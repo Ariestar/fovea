@@ -9,6 +9,8 @@ mod automation;
 mod config;
 mod credentials;
 mod dispatch;
+mod forge;
+mod git;
 mod opencode;
 mod prompt;
 mod queued_prompts;

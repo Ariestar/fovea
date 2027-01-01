@@ -341,135 +341,23 @@ fn merge_line_rejects_invalid_conflicting_and_cross_home_inputs() {
 }
 
 #[test]
-fn schema_version_1_migrates_to_2_preserving_existing_data() {
-    let tmp = TempDir::new("merge-migrate-v1");
+fn obsolete_schema_versions_are_rejected() {
+    let tmp = TempDir::new("schema-reject");
     let data = tmp.join("data");
-    let mut store = Store::open(&data).unwrap();
+    let store = Store::open(&data).unwrap();
     let home = store.default_home().unwrap();
-    let work = store.create_home("Work").unwrap();
-    let line = store.create_line(&home.id, "Idea").unwrap();
-    let m1 = store
-        .add_message(&home.id, &line.id, MessageRole::User, "first")
-        .unwrap();
-    let m2 = store
-        .add_message(&home.id, &line.id, MessageRole::Assistant, "second")
-        .unwrap();
-    let fork = store
-        .fork_line(&home.id, &line.id, "Fork", std::slice::from_ref(&m1.id))
-        .unwrap();
-    let f1 = store
-        .add_message(&home.id, &fork.id, MessageRole::User, "fork message")
-        .unwrap();
-
     let db_path = store.home_dir(&home.id).unwrap().join("home.db");
-    let work_db_path = store.home_dir(&work.id).unwrap().join("home.db");
     drop(store);
-
-    // Fresh databases are created directly at the latest schema version.
-    for path in [&db_path, &work_db_path] {
-        let conn = Connection::open(path).unwrap();
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 5);
-    }
-
-    // Downgrade the default Home to the exact version 1 schema state.
     {
         let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch("DROP TABLE merges; PRAGMA user_version = 1;")
             .unwrap();
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 1);
-        let has_merges: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'merges'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(has_merges, 0);
     }
-
-    // Opening the store migrates version 1 through version 2 to the latest schema.
-    let store = Store::open(&data).unwrap();
-    {
-        let conn = Connection::open(&db_path).unwrap();
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 5);
-
-        let mut stmt = conn
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'merges' ORDER BY name")
-            .unwrap();
-        let indexes: Vec<String> = stmt
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .filter(|name: &String| !name.starts_with("sqlite_autoindex_"))
-            .collect();
-        assert_eq!(indexes, vec!["idx_merges_source", "idx_merges_target"]);
-
-        let mut stmt = conn.prepare("PRAGMA foreign_key_list(merges)").unwrap();
-        let mut foreign_tables = Vec::new();
-        let mut foreign_columns = Vec::new();
-        let mut rows = stmt.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
-            foreign_tables.push(row.get::<_, String>(2).unwrap());
-            foreign_columns.push(row.get::<_, String>(3).unwrap());
-        }
-        foreign_tables.sort();
-        foreign_columns.sort();
-        assert_eq!(foreign_tables, vec!["lines", "lines"]);
-        assert_eq!(foreign_columns, vec!["source_line_id", "target_line_id"]);
-    }
-
-    // Existing data is intact after migration.
-    assert_eq!(store.list_homes(), vec![home.clone(), work.clone()]);
-    assert_eq!(
-        store.list_lines(&home.id).unwrap(),
-        vec![line.clone(), fork.clone()]
-    );
-    assert_eq!(
-        store.list_messages(&home.id, &line.id).unwrap(),
-        vec![m1.clone(), m2.clone()]
-    );
-    assert_eq!(
-        store.list_messages(&home.id, &fork.id).unwrap(),
-        vec![f1.clone()]
-    );
-    assert!(store.list_merges(&home.id, None).unwrap().is_empty());
-
-    // Merge records work on the migrated database and survive restarts.
-    let merge = store
-        .merge_line(
-            &home.id,
-            &fork.id,
-            &line.id,
-            "迁移后合流",
-            std::slice::from_ref(&f1.id),
-        )
-        .unwrap();
-    assert_eq!(
-        store.list_merges(&home.id, None).unwrap(),
-        vec![merge.clone()]
-    );
-    drop(store);
-
-    let reopened = Store::open(&data).unwrap();
-    assert_eq!(reopened.list_merges(&home.id, None).unwrap(), vec![merge]);
-    assert_eq!(
-        reopened.list_messages(&home.id, &line.id).unwrap(),
-        vec![m1, m2]
-    );
-    let conn = Connection::open(&db_path).unwrap();
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, 5);
+    let error = match Store::open(&data) {
+        Ok(_) => panic!("expected obsolete schema to be rejected"),
+        Err(error) => error,
+    };
+    assert!(matches!(error, StoreError::CorruptHome { .. }));
 }
 
 #[test]

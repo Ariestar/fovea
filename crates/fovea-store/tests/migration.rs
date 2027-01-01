@@ -1054,81 +1054,18 @@ fn corrupt_and_incompatible_inputs_are_rejected_without_side_effects() {
 }
 
 #[test]
-fn legacy_v1_bundles_import_without_merges() {
-    let tmp = TempDir::new("legacy-v1");
-    let fixture = make_fixture(&tmp, "legacy-v1");
+fn older_bundle_versions_are_rejected() {
+    let tmp = TempDir::new("old-bundle");
+    let fixture = make_fixture(&tmp, "old-bundle");
     let original = fs::read(&fixture.bundle_path).unwrap();
-    let (value, payload) = TestPayload::parse(&original);
-
-    #[derive(Serialize)]
-    struct LegacyPayloadV1<'a> {
-        home: &'a Home,
-        lines: &'a [Line],
-        messages: &'a [Message],
-    }
-    let legacy_payload = LegacyPayloadV1 {
-        home: &payload.home,
-        lines: &payload.lines,
-        messages: &payload.messages,
-    };
-    let canonical = serde_json::to_vec(&legacy_payload).unwrap();
-    let mut legacy = value.clone();
-    legacy["format_version"] = 1.into();
-    legacy["payload"] = serde_json::to_value(&legacy_payload).unwrap();
-    legacy["checksum"] = serde_json::json!({
-        "algorithm": "sha256",
-        "digest": sha256_hex(&canonical),
-    });
-    assert!(legacy["payload"].get("merges").is_none());
-    let legacy_path = tmp.join("legacy-v1.fovea.json");
-    fs::write(&legacy_path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
-
-    let target_root = tmp.join("legacy-v1-target");
-    let imported = Store::import_home(&target_root, &legacy_path).unwrap();
-    assert_eq!(imported.home, fixture.home);
-    let target = Store::open(&target_root).unwrap();
-    assert_eq!(
-        target.list_lines(&fixture.home.id).unwrap(),
-        vec![fixture.parent_line.clone(), fixture.forked_line.clone()]
-    );
-    assert_eq!(
-        target
-            .list_messages(&fixture.home.id, &fixture.parent_line.id)
-            .unwrap(),
-        fixture.parent_messages
-    );
-    assert_eq!(
-        target
-            .list_messages(&fixture.home.id, &fixture.forked_line.id)
-            .unwrap(),
-        fixture.fork_messages
-    );
-    assert!(
-        target
-            .list_merges(&fixture.home.id, None)
-            .unwrap()
-            .is_empty()
-    );
-
-    // Re-exporting upgrades the Home to the current format version.
-    let exported_path = tmp.join("legacy-v1-reexport.fovea.json");
-    let exported = target
-        .export_home(&fixture.home.id, &exported_path)
-        .unwrap();
-    assert_eq!(exported.merges, 0);
-    let exported_value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&exported_path).unwrap()).unwrap();
-    assert_eq!(exported_value["format_version"], 3);
-    assert_eq!(exported_value["payload"]["merges"], serde_json::json!([]));
-
-    // A version 1 envelope cannot smuggle merge data through an unknown payload field.
-    let mut changed = legacy;
-    changed["payload"]["merges"] = serde_json::to_value(&payload.merges).unwrap();
+    let (value, _) = TestPayload::parse(&original);
+    let mut old = value;
+    old["format_version"] = 1.into();
     reject_bundle(
         &tmp,
-        "v1-with-merges",
-        &serde_json::to_vec(&changed).unwrap(),
-        false,
+        "old-bundle-v1",
+        &serde_json::to_vec(&old).unwrap(),
+        true,
     );
     let _ = fixture.store;
 }

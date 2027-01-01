@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { setLocale } from "nsh/i18n";
-import { defaultPrefs } from "./persistence";
+import { initialPrefs } from "./persistence";
 import type {
   AgentEvent,
   PromptRequest,
@@ -56,7 +56,7 @@ async function connected() {
   const transport = new RecordingTransport(fake);
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(64))).toBe(true);
@@ -73,6 +73,8 @@ test("restores every active run by id with independent approval and cancellation
       agentId: "agent_claude",
       seq: 2,
       text: "partial a",
+      tools: [],
+      plan: null,
       permissions: [
         {
           requestId: "req-a",
@@ -88,6 +90,8 @@ test("restores every active run by id with independent approval and cancellation
       agentId: "agent_review",
       seq: 5,
       text: "partial b",
+      tools: [],
+      plan: null,
       permissions: [
         {
           requestId: "req-b",
@@ -100,7 +104,7 @@ test("restores every active run by id with independent approval and cancellation
   const transport = new RecordingTransport(fake);
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(64))).toBe(true);
@@ -255,6 +259,8 @@ test("permission requests never cross Home boundaries", async () => {
       agentId: "agent_claude",
       seq: 1,
       text: "A",
+      tools: [],
+      plan: null,
       permissions: [
         {
           requestId: "req-a",
@@ -271,6 +277,8 @@ test("permission requests never cross Home boundaries", async () => {
       agentId: "agent_other",
       seq: 1,
       text: "B",
+      tools: [],
+      plan: null,
       permissions: [
         {
           requestId: "req-b",
@@ -283,7 +291,7 @@ test("permission requests never cross Home boundaries", async () => {
   const transport = new RecordingTransport(fake);
   const store = new FoveaStore({
     connect: () => transport,
-    prefs: defaultPrefs(),
+    prefs: initialPrefs(),
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(64))).toBe(true);

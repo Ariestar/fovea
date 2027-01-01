@@ -3,12 +3,12 @@ import type { JSX } from "nsh";
 
 export const fieldClass = "w-full";
 export const areaClass = "w-full";
-export const dialogActionClass = "h-[32px] px-[12px]";
+export const dialogActionClass = "h-8 px-3";
 
 export function Labeled(props: { label: string; children?: JSX.Element }) {
   return (
-    <View class="flex-col gap-[6px]">
-      <Text class="text-(--size-label) font-medium text-muted-foreground">{props.label}</Text>
+    <View class="flex-col gap-2">
+      <Text class="text-(--size-caption) font-medium text-subtle">{props.label}</Text>
       {props.children}
     </View>
   );

@@ -83,7 +83,7 @@ test("session and agent declarations do not overwrite each other", () => {
   expect(runtime.configFor(scoped)).toBe(null);
 });
 
-test("capability cache round trips and keeps the latest agent fallback", () => {
+test("capability cache round trips session-scoped declarations", () => {
   const runtime = new CapabilityRuntime();
   const first = capabilityScopeKey(scope());
   const second = capabilityScopeKey(scope({ conversationId: "conv-2" }));
@@ -91,11 +91,6 @@ test("capability cache round trips and keeps the latest agent fallback", () => {
   runtime.setCommands(first, [{ name: "review", description: "Review" }]);
   runtime.setConfig(second, config("latest"));
   runtime.setCommands(second, [{ name: "compact", description: "Compact" }]);
-
-  expect(runtime.latestConfigForAgent("home-1", "agent-a")?.options[0]?.id).toBe("latest");
-  expect(runtime.latestCommandsForAgent("home-1", "agent-a").map((command) => command.name)).toEqual([
-    "compact",
-  ]);
 
   const cache: Record<string, AgentCapabilityCache> = runtime.toCache();
   expect(Object.keys(cache).length).toBe(2);

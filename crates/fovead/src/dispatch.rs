@@ -14,6 +14,7 @@ use crate::sessions::{Sessions, events};
 use crate::target;
 use crate::terminal::Terminals;
 use crate::workspace;
+use fovead::params::{optional_string, reject_unknown, required_string};
 use fovead::wire::{Request, error, error_codes, error_with_code};
 
 const RUN_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
@@ -40,29 +41,6 @@ async fn database<T: Send + 'static>(
         operation(&mut state)
     })
     .await?
-}
-
-fn required_string<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
-    params[key]
-        .as_str()
-        .filter(|value| !value.trim().is_empty())
-        .with_context(|| format!("missing {key}"))
-}
-
-fn optional_string(params: &Value, key: &str) -> Result<Option<String>> {
-    match params.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.clone())),
-        Some(_) => bail!("{key} must be a string or null"),
-    }
-}
-
-fn reject_unknown(params: &Value, allowed: &[&str]) -> Result<()> {
-    let object = params.as_object().context("params must be an object")?;
-    for key in object.keys() {
-        ensure!(allowed.contains(&key.as_str()), "unknown field: {key}");
-    }
-    Ok(())
 }
 
 fn scope_json(scope: &ConversationScope) -> Value {

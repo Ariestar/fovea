@@ -58,7 +58,7 @@ export function InlineTitle(props: {
           testID={props.testID}
           label={props.label}
           onPress={start}
-          class={props.triggerClass ?? "h-[32px] max-w-full shrink min-w-0 px-[5px] rounded-(--radius-control) hover:bg-hover/60"}
+          class={props.triggerClass ?? "h-[32px] max-w-full shrink min-w-0 px-1 rounded-(--radius-control) hover:bg-hover/60"}
           style={transitionStyle("background-color", "fast")}
         >
           <Text
@@ -86,7 +86,7 @@ export function InlineTitle(props: {
         autoCorrect={false}
         variant="unstyled"
         size="md"
-        class={props.inputClass ?? "h-[32px] w-full min-w-[120px] max-w-[360px] px-[5px] text-(--size-body) font-semibold text-ink"}
+        class={props.inputClass ?? "h-[32px] w-full min-w-[120px] max-w-[360px] px-1 text-(--size-body) font-semibold text-ink"}
       />
     </If>
   );

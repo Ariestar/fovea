@@ -62,14 +62,15 @@ async fn native_client_must_authenticate_before_rpc() {
         let (mut client, _) = connect_async(&url).await.unwrap();
         client
             .send(Message::text(
-                json!({"type":"auth","token":token}).to_string(),
+                json!({"type":"auth","token":token,"protocolVersion":1,"capabilities":[]})
+                    .to_string(),
             ))
             .await
             .unwrap();
         let ready = client.next().await.unwrap().unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&ready.into_data()).unwrap(),
-            json!({"type":"ready"})
+            json!({"type":"ready","protocolVersion":1,"capabilities":[]})
         );
         client.send(request).await.unwrap();
         let incoming = rx.recv().await.unwrap();

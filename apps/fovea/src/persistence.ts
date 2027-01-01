@@ -40,8 +40,6 @@ export interface UiPrefs {
   lastConversationByHome: Record<string, string>;
   seenCounts: Record<string, number>;
   readingPositions: Record<string, ReadingPosition>;
-  /** Legacy per-Home choice; kept so old storage parses and acts as a fallback. */
-  agentByHome: Record<string, string | null>;
   /** The Agent chosen for each conversation (and branch draft) key. */
   agentByConversation: Record<string, string>;
   drafts: Record<string, string>;
@@ -81,7 +79,8 @@ export interface UiPrefs {
 const KEY = "fovea.ui.v1";
 const MAX_STASH = 100;
 
-export function defaultPrefs(): UiPrefs {
+/** State of a brand-new profile that has never written preferences. */
+export function initialPrefs(): UiPrefs {
   return {
     url: "",
     theme: "system",
@@ -90,7 +89,6 @@ export function defaultPrefs(): UiPrefs {
     lastConversationByHome: {},
     seenCounts: {},
     readingPositions: {},
-    agentByHome: {},
     agentByConversation: {},
     drafts: {},
     agentConfigByConversation: {},
@@ -114,236 +112,228 @@ export function defaultPrefs(): UiPrefs {
   };
 }
 
-function record<T>(value: unknown): Record<string, T> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, T>)
-    : {};
+function invalid(field: string): never {
+  throw new Error(`Invalid stored preferences: ${field}`);
 }
 
-function numbers(value: unknown): Record<string, number> {
-  const raw = record<unknown>(value);
+function record(value: unknown, field: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) invalid(field);
+  return value as Record<string, unknown>;
+}
+
+function stringValue(value: unknown, field: string): string {
+  if (typeof value !== "string") invalid(field);
+  return value;
+}
+
+function nullableString(value: unknown, field: string): string | null {
+  if (value !== null && typeof value !== "string") invalid(field);
+  return value;
+}
+
+function finiteNumber(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) invalid(field);
+  return value;
+}
+
+function booleanValue(value: unknown, field: string): boolean {
+  if (typeof value !== "boolean") invalid(field);
+  return value;
+}
+
+function stringArray(value: unknown, field: string): string[] {
+  if (!Array.isArray(value)) invalid(field);
+  return value.map((item, index) => stringValue(item, `${field}[${index}]`));
+}
+
+function stringRecord(value: unknown, field: string): Record<string, string> {
+  const raw = record(value, field);
+  const result: Record<string, string> = {};
+  for (const [key, item] of Object.entries(raw)) {
+    result[key] = stringValue(item, `${field}.${key}`);
+  }
+  return result;
+}
+
+function numbers(value: unknown, field: string): Record<string, number> {
+  const raw = record(value, field);
   const result: Record<string, number> = {};
   for (const [key, item] of Object.entries(raw)) {
-    if (typeof item === "number" && Number.isFinite(item) && item >= 0) result[key] = item;
+    const count = finiteNumber(item, `${field}.${key}`);
+    if (count < 0) invalid(`${field}.${key}`);
+    result[key] = count;
   }
   return result;
 }
 
-function positions(value: unknown): Record<string, ReadingPosition> {
-  const raw = record<unknown>(value);
+function positions(value: unknown, field: string): Record<string, ReadingPosition> {
+  const raw = record(value, field);
   const result: Record<string, ReadingPosition> = {};
   for (const [key, item] of Object.entries(raw)) {
-    if (!item || typeof item !== "object") continue;
-    const candidate = item as Record<string, unknown>;
-    if (typeof candidate.index === "number" && typeof candidate.offset === "number") {
-      result[key] = {
-        index: candidate.index,
-        offset: candidate.offset,
-        ...(typeof candidate.rowKey === "string" ? { rowKey: candidate.rowKey } : {}),
-      };
-    }
+    const candidate = record(item, `${field}.${key}`);
+    const index = finiteNumber(candidate.index, `${field}.${key}.index`);
+    const offset = finiteNumber(candidate.offset, `${field}.${key}.offset`);
+    const rowKey = candidate.rowKey === undefined
+      ? undefined
+      : stringValue(candidate.rowKey, `${field}.${key}.rowKey`);
+    result[key] = rowKey === undefined ? { index, offset } : { index, offset, rowKey };
   }
   return result;
 }
 
-function configSelections(value: unknown): Record<string, Record<string, string>> {
-  const raw = record<unknown>(value);
+function configSelections(value: unknown, field: string): Record<string, Record<string, string>> {
+  const raw = record(value, field);
   const result: Record<string, Record<string, string>> = {};
   for (const [key, item] of Object.entries(raw)) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const selected: Record<string, string> = {};
-    for (const [id, choice] of Object.entries(item as Record<string, unknown>)) {
-      if (typeof choice === "string" && choice.length > 0 && choice.length <= 256) {
-        selected[id] = choice;
-      }
-    }
+    const selected = stringRecord(item, `${field}.${key}`);
     if (Object.keys(selected).length > 0) result[key] = selected;
   }
   return result;
 }
 
-function capabilityChoices(value: unknown): CapabilityChoice[] {
-  if (!Array.isArray(value)) return [];
-  const choices: CapabilityChoice[] = [];
-  for (const item of value) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as Record<string, unknown>;
-    if (
-      typeof record.value === "string" &&
-      record.value.length > 0 &&
-      typeof record.name === "string"
-    ) {
-      choices.push({ value: record.value, name: record.name || record.value });
-    }
-  }
-  return choices;
+function capabilityChoices(value: unknown, field: string): CapabilityChoice[] {
+  if (!Array.isArray(value)) invalid(field);
+  return value.map((item, index) => {
+    const entry = record(item, `${field}[${index}]`);
+    return {
+      value: stringValue(entry.value, `${field}[${index}].value`),
+      name: stringValue(entry.name, `${field}[${index}].name`),
+    };
+  });
 }
 
-function capabilities(value: unknown): Record<string, AgentCapabilityCache> {
-  const raw = record<unknown>(value);
+function capabilities(value: unknown, field: string): Record<string, AgentCapabilityCache> {
+  const raw = record(value, field);
   const result: Record<string, AgentCapabilityCache> = {};
   for (const [key, item] of Object.entries(raw)) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const candidate = item as Record<string, unknown>;
-    const options: CapabilityOption[] = [];
-    if (Array.isArray(candidate.options)) {
-      for (const option of candidate.options) {
-        if (!option || typeof option !== "object") continue;
-        const entry = option as Record<string, unknown>;
-        if (typeof entry.id !== "string" || entry.id.length === 0) continue;
-        options.push({
-          id: entry.id,
-          name: typeof entry.name === "string" && entry.name ? entry.name : entry.id,
-          current: typeof entry.current === "string" ? entry.current : null,
-          values: capabilityChoices(entry.values),
-        });
-      }
-    }
-    const modes: CapabilityMode[] = [];
-    if (Array.isArray(candidate.modes)) {
-      for (const mode of candidate.modes) {
-        if (!mode || typeof mode !== "object") continue;
-        const entry = mode as Record<string, unknown>;
-        if (typeof entry.id !== "string" || entry.id.length === 0) continue;
-        modes.push({
-          id: entry.id,
-          name: typeof entry.name === "string" && entry.name ? entry.name : entry.id,
-          description: typeof entry.description === "string" ? entry.description : "",
-        });
-      }
-    }
-    const commands: { name: string; description: string; inputHint?: string }[] = [];
-    if (Array.isArray(candidate.commands)) {
-      for (const command of candidate.commands) {
-        if (!command || typeof command !== "object") continue;
-        const entry = command as Record<string, unknown>;
-        if (typeof entry.name !== "string" || entry.name.length === 0) continue;
-        commands.push({
-          name: entry.name,
-          description: typeof entry.description === "string" ? entry.description : "",
-          ...(typeof entry.inputHint === "string" && entry.inputHint ? { inputHint: entry.inputHint } : {}),
-        });
-      }
-    }
+    const entry = record(item, `${field}.${key}`);
+    if (!Array.isArray(entry.options)) invalid(`${field}.${key}.options`);
+    if (!Array.isArray(entry.modes)) invalid(`${field}.${key}.modes`);
+    if (!Array.isArray(entry.commands)) invalid(`${field}.${key}.commands`);
     result[key] = {
-      current: typeof candidate.current === "string" ? candidate.current : null,
-      models: capabilityChoices(candidate.models),
-      options,
-      mode: typeof candidate.mode === "string" ? candidate.mode : null,
-      modes,
-      commands,
+      current: nullableString(entry.current, `${field}.${key}.current`),
+      models: capabilityChoices(entry.models, `${field}.${key}.models`),
+      options: entry.options.map((option, index) => {
+        const optionField = `${field}.${key}.options[${index}]`;
+        const parsed = record(option, optionField);
+        return {
+          id: stringValue(parsed.id, `${optionField}.id`),
+          name: stringValue(parsed.name, `${optionField}.name`),
+          current: nullableString(parsed.current, `${optionField}.current`),
+          values: capabilityChoices(parsed.values, `${optionField}.values`),
+        };
+      }),
+      mode: nullableString(entry.mode, `${field}.${key}.mode`),
+      modes: entry.modes.map((mode, index) => {
+        const modeField = `${field}.${key}.modes[${index}]`;
+        const parsed = record(mode, modeField);
+        return {
+          id: stringValue(parsed.id, `${modeField}.id`),
+          name: stringValue(parsed.name, `${modeField}.name`),
+          description: stringValue(parsed.description, `${modeField}.description`),
+        };
+      }),
+      commands: entry.commands.map((command, index) => {
+        const commandField = `${field}.${key}.commands[${index}]`;
+        const parsed = record(command, commandField);
+        return {
+          name: stringValue(parsed.name, `${commandField}.name`),
+          description: stringValue(parsed.description, `${commandField}.description`),
+          ...(parsed.inputHint === undefined
+            ? {}
+            : { inputHint: stringValue(parsed.inputHint, `${commandField}.inputHint`) }),
+        };
+      }),
     };
   }
   return result;
 }
 
-function stash(value: unknown): StashItem[] {
-  if (!Array.isArray(value)) return [];
-  const items: StashItem[] = [];
-  for (const item of value.slice(0, MAX_STASH)) {
-    if (!item || typeof item !== "object") continue;
-    const candidate = item as Record<string, unknown>;
-    if (typeof candidate.id !== "string" || typeof candidate.text !== "string") continue;
-    items.push({
-      id: candidate.id,
-      text: candidate.text,
-      at: typeof candidate.at === "number" ? candidate.at : 0,
-      source: typeof candidate.source === "string" ? candidate.source : "本机",
-    });
-  }
-  return items;
+function stash(value: unknown, field: string): StashItem[] {
+  if (!Array.isArray(value)) invalid(field);
+  if (value.length > MAX_STASH) invalid(field);
+  return value.map((item, index) => {
+    const itemField = `${field}[${index}]`;
+    const candidate = record(item, itemField);
+    return {
+      id: stringValue(candidate.id, `${itemField}.id`),
+      text: stringValue(candidate.text, `${itemField}.text`),
+      at: finiteNumber(candidate.at, `${itemField}.at`),
+      source: stringValue(candidate.source, `${itemField}.source`),
+    };
+  });
 }
 
-export function parsePrefs(text: string | null | undefined): UiPrefs {
-  const fallback = defaultPrefs();
-  if (!text) return fallback;
-  let raw: Record<string, unknown>;
+function themeValue(value: unknown): ThemeMode {
+  if (value === "light" || value === "dark" || value === "system") return value;
+  invalid("theme");
+}
+
+function chatWidthValue(value: unknown): ChatWidth {
+  if (value === "comfortable" || value === "wide" || value === "full") return value;
+  invalid("chatWidth");
+}
+
+function stylesValue(value: unknown): StyleSelection {
+  const raw = record(value, "styles");
+  return selectedStyles({
+    light: stringValue(raw.light, "styles.light"),
+    dark: stringValue(raw.dark, "styles.dark"),
+  });
+}
+
+function dimension(value: unknown, field: string, min: number, max: number): number {
+  const parsed = finiteNumber(value, field);
+  if (parsed < min || parsed > max) invalid(field);
+  return Math.round(parsed);
+}
+
+/** Reads persisted preferences strictly. Missing or malformed data is an error, never a substitute profile. */
+export function parsePrefs(text: string): UiPrefs {
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(text);
-    if (!parsed || typeof parsed !== "object") return fallback;
-    raw = parsed as Record<string, unknown>;
-  } catch {
-    return fallback;
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`Invalid stored preferences JSON: ${String(error)}`);
   }
-  const theme =
-    raw.theme === "light" || raw.theme === "dark" || raw.theme === "system"
-      ? raw.theme
-      : fallback.theme;
-  const agents = record<string | null>(raw.agentByHome);
-  const agentByHome: Record<string, string | null> = {};
-  for (const [key, value] of Object.entries(agents)) {
-    if (value === null || typeof value === "string") agentByHome[key] = value;
+  const raw = record(parsed, "root");
+  const layouts = normalizeDockLayouts(raw.workspaceLayouts);
+  if (!Array.isArray(raw.workspaceLayouts) || raw.workspaceLayouts.length === 0 || layouts.length !== raw.workspaceLayouts.length) {
+    invalid("workspaceLayouts");
   }
-  const agentByConversation: Record<string, string> = {};
-  for (const [key, value] of Object.entries(record<unknown>(raw.agentByConversation))) {
-    if (typeof value === "string" && value.length > 0) agentByConversation[key] = value;
+  const activeWorkspaceLayoutId = stringValue(raw.activeWorkspaceLayoutId, "activeWorkspaceLayoutId");
+  if (!layouts.some((layout) => layout.id === activeWorkspaceLayoutId)) {
+    invalid("activeWorkspaceLayoutId");
   }
-  const drafts: Record<string, string> = {};
-  for (const [key, value] of Object.entries(record<unknown>(raw.drafts))) {
-    if (typeof value === "string" && value.length > 0) drafts[key] = value;
-  }
-  const agentModeByConversation: Record<string, string> = {};
-  for (const [key, value] of Object.entries(record<unknown>(raw.agentModeByConversation))) {
-    if (typeof value === "string" && value.length > 0 && value.length <= 128) {
-      agentModeByConversation[key] = value;
-    }
-  }
-  const returnNotes: Record<string, string> = {};
-  for (const [key, value] of Object.entries(record<unknown>(raw.returnNotes))) {
-    if (typeof value === "string" && value.trim().length > 0) {
-      returnNotes[key] = value.trim().slice(0, 500);
-    }
-  }
-  const lastConversationByHome: Record<string, string> = {};
-  for (const [key, value] of Object.entries(record<unknown>(raw.lastConversationByHome))) {
-    if (typeof value === "string") lastConversationByHome[key] = value;
-  }
+  if (raw.gitDiffLayout !== "unified" && raw.gitDiffLayout !== "split") invalid("gitDiffLayout");
   return {
-    url: typeof raw.url === "string" ? raw.url : "",
-    theme,
-    styles: selectedStyles(record<string>(raw.styles)),
-    lastHomeId: typeof raw.lastHomeId === "string" ? raw.lastHomeId : null,
-    lastConversationByHome,
-    seenCounts: numbers(raw.seenCounts),
-    readingPositions: positions(raw.readingPositions),
-    agentByHome,
-    agentByConversation,
-    drafts,
-    agentConfigByConversation: configSelections(raw.agentConfigByConversation),
-    agentModeByConversation,
-    returnNotes,
-    agentCapabilities: capabilities(raw.agentCapabilities),
-    stash: stash(raw.stash),
-    snoozed: Array.isArray(raw.snoozed) ? raw.snoozed.filter((item): item is string => typeof item === "string") : [],
-    dismissedAgents: Array.isArray(raw.dismissedAgents)
-      ? raw.dismissedAgents.filter((item): item is string => typeof item === "string")
-      : [],
-    chatWidth:
-      raw.chatWidth === "wide" || raw.chatWidth === "full" ? raw.chatWidth : "comfortable",
-    showMachineActivity: raw.showMachineActivity !== false,
-    showComposerContext: raw.showComposerContext !== false,
-    notificationsEnabled: raw.notificationsEnabled === true,
-    sidebarWidth:
-      typeof raw.sidebarWidth === "number" && Number.isFinite(raw.sidebarWidth)
-        ? Math.min(340, Math.max(200, Math.round(raw.sidebarWidth)))
-        : fallback.sidebarWidth,
-    rightWidth:
-      typeof raw.rightWidth === "number" && Number.isFinite(raw.rightWidth)
-        ? Math.min(560, Math.max(300, Math.round(raw.rightWidth)))
-        : fallback.rightWidth,
-    workspaceTreeHeight:
-      typeof raw.workspaceTreeHeight === "number" && Number.isFinite(raw.workspaceTreeHeight)
-        ? Math.min(460, Math.max(120, Math.round(raw.workspaceTreeHeight)))
-        : fallback.workspaceTreeHeight,
-    gitDiffLayout: raw.gitDiffLayout === "split" ? "split" : "unified",
-    gitIgnoreWhitespace: raw.gitIgnoreWhitespace === true,
-    workspaceLayouts: normalizeDockLayouts(raw.workspaceLayouts),
-    activeWorkspaceLayoutId: (() => {
-      const layouts = normalizeDockLayouts(raw.workspaceLayouts);
-      return layouts.some((layout) => layout.id === raw.activeWorkspaceLayoutId)
-        ? String(raw.activeWorkspaceLayoutId)
-        : layouts[0].id;
-    })(),
+    url: stringValue(raw.url, "url"),
+    theme: themeValue(raw.theme),
+    styles: stylesValue(raw.styles),
+    lastHomeId: nullableString(raw.lastHomeId, "lastHomeId"),
+    lastConversationByHome: stringRecord(raw.lastConversationByHome, "lastConversationByHome"),
+    seenCounts: numbers(raw.seenCounts, "seenCounts"),
+    readingPositions: positions(raw.readingPositions, "readingPositions"),
+    agentByConversation: stringRecord(raw.agentByConversation, "agentByConversation"),
+    drafts: stringRecord(raw.drafts, "drafts"),
+    agentConfigByConversation: configSelections(raw.agentConfigByConversation, "agentConfigByConversation"),
+    agentModeByConversation: stringRecord(raw.agentModeByConversation, "agentModeByConversation"),
+    returnNotes: stringRecord(raw.returnNotes, "returnNotes"),
+    agentCapabilities: capabilities(raw.agentCapabilities, "agentCapabilities"),
+    stash: stash(raw.stash, "stash"),
+    snoozed: stringArray(raw.snoozed, "snoozed"),
+    dismissedAgents: stringArray(raw.dismissedAgents, "dismissedAgents"),
+    chatWidth: chatWidthValue(raw.chatWidth),
+    showMachineActivity: booleanValue(raw.showMachineActivity, "showMachineActivity"),
+    showComposerContext: booleanValue(raw.showComposerContext, "showComposerContext"),
+    notificationsEnabled: booleanValue(raw.notificationsEnabled, "notificationsEnabled"),
+    sidebarWidth: dimension(raw.sidebarWidth, "sidebarWidth", 200, 340),
+    rightWidth: dimension(raw.rightWidth, "rightWidth", 300, 560),
+    workspaceTreeHeight: dimension(raw.workspaceTreeHeight, "workspaceTreeHeight", 120, 460),
+    gitDiffLayout: raw.gitDiffLayout,
+    gitIgnoreWhitespace: booleanValue(raw.gitIgnoreWhitespace, "gitIgnoreWhitespace"),
+    workspaceLayouts: layouts,
+    activeWorkspaceLayoutId,
   };
 }
 
@@ -353,11 +343,8 @@ export function serializePrefs(prefs: UiPrefs): string {
 }
 
 export async function loadPrefs(): Promise<UiPrefs> {
-  try {
-    return parsePrefs(await Storage.getItem(KEY));
-  } catch {
-    return defaultPrefs();
-  }
+  const stored = await Storage.getItem(KEY);
+  return stored === null ? initialPrefs() : parsePrefs(stored);
 }
 
 let saveTimer: number | undefined;
@@ -389,11 +376,7 @@ export async function flushPrefs(prefs: UiPrefs): Promise<void> {
     saveTimer = undefined;
   }
   queued = null;
-  try {
-    await Storage.setItem(KEY, serializePrefs(prefs));
-  } catch {
-    // See savePrefs.
-  }
+  await Storage.setItem(KEY, serializePrefs(prefs));
 }
 
 export function stashItem(id: string, text: string, source: string): StashItem {

@@ -9,7 +9,7 @@ import { RowCell } from "./conversation/RowCell";
 import foveaIcon from "./icons/fovea.svg";
 import { Glyph, Press } from "./atoms";
 import { MorphSource, openMorphPage } from "./Morph";
-import { conversationRows } from "./conversation/rows";
+import { transcriptBranches } from "./conversation/rows";
 import type { FoveaStore } from "../store";
 import { chatWidthMax } from "../theme";
 
@@ -51,7 +51,7 @@ export function Conversation(props: ConversationProps) {
   let gesture: ForkGesture | null = null;
   const armedMessageId = signal<string | null>(null);
   const expandedTools = signal<Record<string, boolean>>({});
-  const rows = conversationRows(store);
+  const { rows, toggleBranch, toggleForks, restoreForks } = transcriptBranches(store, expandedTools);
   // Share one reverse walk across visible cells, even on a long streaming thread.
   const currentExchange = computed(() => {
     if (!store.spotlight()) return null;
@@ -87,6 +87,7 @@ export function Conversation(props: ConversationProps) {
     followingEnd = true;
     dragging = false;
     expandedTools.set({});
+    restoreForks(store.key());
   });
 
   effect(() => {
@@ -286,8 +287,9 @@ export function Conversation(props: ConversationProps) {
     if (armed) store.showNotice(t("conversation.forkNeedsConnection"));
     else openMenu(active.messageId, event.pagePosition);
   };
-  const toggleTool = (callId: string) => {
-    expandedTools.update((all) => ({ ...all, [callId]: !all[callId] }));
+  const toggleTool = (callId: string, value?: boolean) => {
+    if (callId.startsWith("activity:")) animateLayout("fast");
+    expandedTools.update((all) => ({ ...all, [callId]: value ?? !all[callId] }));
   };
   const primaryDecision = () => store.attention()?.needsHuman[0] ?? null;
   const showDecision = () => !props.sidebarVisible && primaryDecision() !== null && windowSize().height >= 480;
@@ -302,11 +304,11 @@ export function Conversation(props: ConversationProps) {
       <If when={store.returnNote()}>
         <View
           testID="return-note"
-          class="shrink-0 flex-row items-start gap-[10px] px-[18px] py-[10px] border-b border-rule-soft bg-surface"
+          class="shrink-0 flex-row items-start gap-3 border-b border-rule-soft bg-surface px-5 py-3"
           style={transitionStyle("background-color, border-color", "normal")}
         >
           <Glyph mark="◷" />
-          <View class="flex-1 min-w-0 flex-col gap-[2px]">
+          <View class="flex-1 min-w-0 flex-col gap-0.5">
             <Text class="text-(--size-caption) font-medium text-subtle">{t("conversation.returnNote")}</Text>
             <Text class="text-(--size-label) text-ink leading-[1.55]">
               {store.returnNote() ?? ""}
@@ -317,7 +319,7 @@ export function Conversation(props: ConversationProps) {
               testID="return-note-edit"
               label={t("a11y.editReturnNote")}
               onPress={() => openMorphPage("conversation:return-note", props.onEditReturnNote)}
-              class="h-[26px] px-[7px]"
+              class="h-7 px-2 rounded-(--radius-control)"
             >
               <Text class="text-(--size-caption) text-muted-foreground">{t("common.edit")}</Text>
             </Press>
@@ -326,7 +328,7 @@ export function Conversation(props: ConversationProps) {
             testID="return-note-clear"
             label={t("a11y.clearReturnNote")}
             onPress={() => store.clearReturnNote()}
-            class="w-[26px] h-[26px]"
+            class="w-7 h-7 rounded-(--radius-control)"
           >
             <Glyph mark="×" />
           </Press>
@@ -334,7 +336,7 @@ export function Conversation(props: ConversationProps) {
       </If>
 
       <If when={showDecision()}>
-        <View testID="conversation-decision" class="shrink-0 px-[20px] pt-[12px] items-center">
+        <View testID="conversation-decision" class="shrink-0 px-4 pt-3 items-center">
           <Press
             row
             testID="conversation-decision-open"
@@ -343,7 +345,7 @@ export function Conversation(props: ConversationProps) {
               const decision = primaryDecision();
               if (decision) props.onOpenInstruction?.(decision.id);
             }}
-            class="w-full min-h-[38px] px-[12px] py-[8px] gap-[8px] rounded-(--radius-control) bg-warn-bg"
+            class="w-full min-h-10 gap-2 rounded-(--radius-panel) border border-rule-soft bg-warn-bg px-3 py-2.5"
             style={{ maxWidth: chatWidthMax(store.chatWidth()) }}
           >
             <Glyph mark="◇" class="text-warn" />
@@ -365,7 +367,8 @@ export function Conversation(props: ConversationProps) {
             each={rows()}
             keyExtractor={(row) => row.key}
             class="flex-1"
-            contentClass="px-[20px] pt-[16px] pb-[24px]"
+            fadingEdgeLength={{ end: 12 }}
+            contentClass="px-4 pt-5 pb-6"
             estimatedItemSize={96}
             initialScrollAtEnd
             maintainVisibleContentPosition={{ autoscrollToBottomThreshold: followThreshold }}
@@ -401,7 +404,9 @@ export function Conversation(props: ConversationProps) {
                 row={row}
                 armedMessageId={armedMessageId}
                 spotDim={spotDim}
-                expandedTools={expandedTools}
+                onToggleForks={toggleForks}
+                onToggleBranch={toggleBranch}
+              expandedTools={expandedTools}
                 onToggleTool={toggleTool}
                 onMessageContextMenu={beginRightPress}
                 onOpenMessageMenu={(messageId) => openMenu(messageId)}
@@ -410,31 +415,32 @@ export function Conversation(props: ConversationProps) {
           </List>
         }
       >
-        <View testID="blank-line" class="flex-1 w-full self-center px-5 justify-end" style={{ maxWidth: 680 }}>
+        <View testID="blank-line" class="flex-1 w-full self-center px-4 justify-end" style={{ maxWidth: 720 }}>
           <If
             when={store.parentOf()}
             else={
-              <View class="flex-1 items-center justify-end pb-[24px]">
+              <View class="flex-1 items-center justify-end pb-4">
                 <View
                   testID="conversation-empty"
-                  class="w-full flex-col items-center gap-[12px]"
+                  class="w-full flex-col items-center gap-4"
                 >
-                  <Image src={foveaIcon} accessible={false} class="w-[42px] h-[42px] tint-current text-ink" />
+                  <View class="w-14 h-14 items-center justify-center rounded-full border border-rule-soft bg-surface">
+                    <Image src={foveaIcon} accessible={false} class="w-8 h-8 tint-current text-primary" />
+                  </View>
                   <Text
                     role="header"
                     accessibilityLevel={2}
-                    class="text-(--size-heading) font-semibold tracking-[-0.02em] text-ink"
+                    class="text-center text-(--size-heading) font-semibold leading-[1.25] text-ink"
                   >
                     {t("conversation.emptyTitle")}
                   </Text>
                   <If when={!store.agent() && props.onOpenWorkspaceSettings}>
-                    <Press primary
+                    <Press variant="primary"
                       testID="empty-configure-workspace"
                       label={t("conversation.configure")}
                       onPress={props.onOpenWorkspaceSettings}
-                      class="mt-[4px] h-[30px] px-[12px] rounded-(--radius-control)"
                     >
-                      <Text class="text-(--size-caption) text-background font-medium">
+                      <Text class="text-(--size-label) font-medium">
                         {t("conversation.configure")}
                       </Text>
                     </Press>
@@ -451,8 +457,8 @@ export function Conversation(props: ConversationProps) {
         </View>
       </If>
 
-      <View onFocusIn={() => props.onAreaFocus("composer")} class="shrink-0 items-center bg-background px-[16px] pt-[4px] pb-[calc(env(keyboard-inset-height)+12px)]">
-        <View class="w-full flex-col gap-[8px]" style={{ maxWidth: rows().length ? chatWidthMax(store.chatWidth()) : 680 }}>
+      <View onFocusIn={() => props.onAreaFocus("composer")} class="shrink-0 items-center bg-background px-4 pt-2 pb-[calc(env(keyboard-inset-height)+14px)]">
+        <View class="w-full flex-col gap-2" style={{ maxWidth: rows().length ? chatWidthMax(store.chatWidth()) : 720 }}>
           <Composer
             store={store}
             onOpenPark={props.onOpenPark}
@@ -461,8 +467,7 @@ export function Conversation(props: ConversationProps) {
           />
         </View>
       </View>
-
-      <If when={!props.compact && rows().length === 0}><View class="flex-1" /></If>
+      <If when={!props.compact && !rows().length && !store.parentOf()}><View class="flex-1" /></If>
     </View>
   );
 }

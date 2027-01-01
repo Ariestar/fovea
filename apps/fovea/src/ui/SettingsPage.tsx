@@ -1,14 +1,14 @@
-import { appInfo, reduceMotion, signal, windowSize, Scroll, Text, View } from "nsh";
+import { appInfo, signal, windowSize, Scroll, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Input, Switch, Tabs, TabsList, TabsTrigger } from "nsh-ui";
+import { Input, Tabs, TabsList, TabsTrigger } from "nsh-ui";
 import { FileDialog } from "nsh/desktop";
 import { Glyph, Press } from "./atoms";
 import { Appearance } from "./Appearance";
-import { SettingChoice } from "./controls";
+import { ActionRow, InfoRow, SelectField, ToggleRow } from "./controls";
 import { ShortcutList } from "./KeyboardShortcuts";
 import { WorkbenchSettings } from "./WorkbenchSettings";
-import { MorphSource, openMorphPage } from "./Morph";
 import { createKeyedMotion, transitionStyle, sharedBoundsProps } from "./motion";
+import { PageHeader, SectionGroup } from "./system";
 import type { FoveaStore } from "../store";
 
 const sections = [
@@ -24,90 +24,17 @@ const sections = [
 
 export type SettingsSection = (typeof sections)[number]["id"];
 
-
 function NavGroup(props: { label: string }) {
   return (
-    <Text class="px-[10px] pt-[10px] pb-[4px] text-(--size-caption) font-medium text-subtle">
+    <Text class="px-2 pt-3 pb-1 text-(--size-caption) font-medium text-subtle">
       {props.label}
     </Text>
   );
 }
 
-function ToggleRow(props: {
-  testID: string;
-  label: string;
-  checked: boolean;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <View class="min-h-[52px] flex-row items-center justify-between gap-[12px] py-[12px] border-b border-rule-soft last:border-b-0">
-      <Text class="flex-1 min-w-0 text-(--size-body) text-ink">{props.label}</Text>
-      <Switch
-        testID={props.testID}
-        accessibilityLabel={props.label}
-        checked={props.checked}
-        size="sm"
-        onChange={(event) => props.onChange(event.checked)}
-      />
-    </View>
-  );
-}
-
-function InfoRow(props: { label: string; value: string; mono?: boolean }) {
-  return (
-    <View class="min-h-[48px] flex-row items-center justify-between gap-[24px] py-[11px] border-b border-rule-soft last:border-b-0">
-      <Text class="text-(--size-body) text-muted-foreground">{props.label}</Text>
-      <Text
-        class={`min-w-0 text-right text-(--size-label) text-ink ${props.mono ? "font-mono text-(--size-caption)" : ""}`}
-        style={{ numberOfLines: 2 }}
-      >
-        {props.value}
-      </Text>
-    </View>
-  );
-}
-
-function ActionRow(props: {
-  testID: string;
-  label: string;
-  action: string;
-  disabled?: boolean;
-  tone?: "plain" | "danger";
-  morphKey?: string;
-  onPress: () => void;
-}) {
-  const button = (onPress: () => void) => (
-    <Press
-      testID={props.testID}
-      label={props.label}
-      onPress={onPress}
-      disabled={props.disabled}
-      class="h-[32px] px-[12px] shrink-0 rounded-(--radius-control) border border-rule-soft"
-    >
-      <Text
-        class={`text-(--size-label) ${props.tone === "danger" ? "text-danger" : "text-ink"} ${props.disabled ? "opacity-50" : ""}`}
-      >
-        {props.action}
-      </Text>
-    </Press>
-  );
-  return (
-    <View class="min-h-[52px] flex-row items-center justify-between gap-[12px] py-[12px] border-b border-rule-soft last:border-b-0">
-      <Text class="flex-1 min-w-0 text-(--size-body) text-ink">{props.label}</Text>
-      {props.morphKey
-        ? (
-          <MorphSource id={props.morphKey} class="shrink-0 flex-row items-center">
-            {button(() => openMorphPage(props.morphKey!, props.onPress))}
-          </MorphSource>
-        )
-        : button(props.onPress)}
-    </View>
-  );
-}
-
 function ConversationSettings(props: { store: FoveaStore }) {
   return (
-    <View class="flex-col">
+    <SectionGroup>
       <ToggleRow
         testID="setting-machine-activity"
         label={t("settings.conversation.machineActivity")}
@@ -120,7 +47,7 @@ function ConversationSettings(props: { store: FoveaStore }) {
         checked={props.store.showComposerContext()}
         onChange={(next) => props.store.setShowComposerContext(next)}
       />
-    </View>
+    </SectionGroup>
   );
 }
 
@@ -133,7 +60,7 @@ function NotificationSettings(props: { store: FoveaStore }) {
     await props.store.enableNotifications();
   };
   return (
-    <View class="flex-col">
+    <SectionGroup>
       <ToggleRow
         testID="setting-notifications-enabled"
         label={t("settings.notifications.enabled")}
@@ -147,7 +74,7 @@ function NotificationSettings(props: { store: FoveaStore }) {
         disabled={!props.store.notificationsEnabled()}
         onPress={() => void props.store.sendTestNotification()}
       />
-    </View>
+    </SectionGroup>
   );
 }
 
@@ -164,70 +91,77 @@ function ConnectionSettings(props: {
         ? t("settings.state.connecting")
         : t("settings.state.offline");
   return (
-    <View class="flex-col">
-      <InfoRow label={t("settings.connection.status")} value={status()} />
-      <InfoRow
-        label={t("settings.connection.localDaemon")}
-        value={
-          store.localDaemon().state === "online"
-            ? t("settings.state.running")
-            : store.localDaemon().state === "starting"
-              ? t("settings.state.starting")
-              : store.localDaemon().state === "failed"
-                ? t("settings.state.failed")
-                : t("settings.state.disabled")
-        }
-      />
-      <If when={store.localDaemon().detail}>
-        <Text class="py-[8px] text-(--size-caption) text-danger leading-[1.55]">
-          {store.localDaemon().detail ?? ""}
-        </Text>
-      </If>
-      <InfoRow label={t("settings.connection.home")} value={store.home()?.name ?? t("settings.state.none")} />
-      <InfoRow label={t("settings.connection.endpoint")} value={store.endpoint() || t("settings.state.notConnected")} mono />
-      <InfoRow label={t("settings.connection.agents")} value={String(store.agents().length)} />
-      <InfoRow label={t("settings.connection.projects")} value={String(store.projects().length)} />
-      <InfoRow label={t("settings.connection.conversations")} value={String(store.conversations().length)} />
+    <View class="flex-col gap-6">
+      <SectionGroup title={t("settings.connection.runtime")}>
+        <InfoRow label={t("settings.connection.status")} value={status()} />
+        <InfoRow
+          label={t("settings.connection.localDaemon")}
+          value={
+            store.localDaemon().state === "online"
+              ? t("settings.state.running")
+              : store.localDaemon().state === "starting"
+                ? t("settings.state.starting")
+                : store.localDaemon().state === "failed"
+                  ? t("settings.state.failed")
+                  : t("settings.state.disabled")
+          }
+        />
+        <If when={store.localDaemon().detail}>
+          <View class="border-b border-rule-soft px-4 py-3">
+            <Text class="text-(--size-caption) leading-relaxed text-danger">
+              {store.localDaemon().detail ?? ""}
+            </Text>
+          </View>
+        </If>
+        <InfoRow label={t("settings.connection.home")} value={store.home()?.name ?? t("settings.state.none")} />
+        <InfoRow label={t("settings.connection.endpoint")} value={store.endpoint() || t("settings.state.notConnected")} mono />
+        <InfoRow label={t("settings.connection.agents")} value={String(store.agents().length)} />
+        <InfoRow label={t("settings.connection.projects")} value={String(store.projects().length)} />
+        <InfoRow label={t("settings.connection.conversations")} value={String(store.conversations().length)} />
+      </SectionGroup>
       <If when={store.homes().length > 0}>
-        <View class="flex-col pt-[6px] pb-[8px] border-b border-rule-soft gap-[4px]">
-          <Text class="py-[6px] text-(--size-caption) font-medium text-subtle">{t("settings.connection.homes")}</Text>
+        <SectionGroup title={t("settings.connection.homesGroup")}>
           <Each of={store.homes()} key={(home) => home.id}>
             {(home) => (
               <Press
+                row
                 testID={`settings-home-${home().id}`}
                 label={`${t("a11y.switchHome")} · ${home().name}`}
                 disabled={home().id === store.homeId()}
                 onPress={() => void store.selectHome(home().id)}
-                class={`h-[36px] px-[10px] justify-start gap-[8px] rounded-(--radius-control) ${
-                  home().id === store.homeId() ? "bg-sidebar-accent" : "hover:bg-hover/50"
+                class={`min-h-12 shrink-0 justify-start gap-2 rounded-none border-b border-rule-soft px-4 last:border-b-0 ${
+                  home().id === store.homeId() ? "bg-selection" : ""
                 }`}
               >
+                <Glyph mark="⌂" class={home().id === store.homeId() ? "text-primary" : "text-subtle"} />
                 <Text class="flex-1 text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
                   {home().name}
                 </Text>
                 <If when={home().id === store.homeId()}>
-                  <Text class="text-(--size-caption) text-subtle">{t("settings.connection.current")}</Text>
+                  <Text class="text-(--size-caption) font-medium text-primary">{t("settings.connection.current")}</Text>
                 </If>
               </Press>
             )}
           </Each>
-        </View>
+        </SectionGroup>
       </If>
-      <ActionRow
-        testID="settings-open-connect"
-        morphKey="settings:connect"
-        label={t("settings.connection.manage")}
-        action={t("settings.connection.open")}
-        onPress={props.onOpenConnect}
-      />
-      <ActionRow
-        testID="settings-open-home"
-        morphKey="settings:home"
-        label={t("settings.connection.homeRow")}
-        action={t("settings.connection.switch")}
-        onPress={props.onOpenHome}
-        disabled={store.connection() !== "online"}
-      />
+      <SectionGroup>
+        <ActionRow
+          testID="settings-open-connect"
+          morphKey="settings:connect"
+          label={t("settings.connection.manage")}
+          action={t("settings.connection.open")}
+          onPress={props.onOpenConnect}
+        />
+        <ActionRow
+          testID="settings-open-home"
+          morphKey="settings:home"
+          label={t("settings.connection.homeRow")}
+          action={t("settings.connection.switch")}
+          onPress={props.onOpenHome}
+          disabled={store.connection() !== "online"}
+        />
+      </SectionGroup>
     </View>
   );
 }
@@ -285,56 +219,64 @@ function StorageSettings(props: { store: FoveaStore }) {
     }
   };
   return (
-    <View class="flex-col">
-      <InfoRow label={t("settings.storage.drafts")} value={String(drafts())} />
-      <InfoRow label={t("settings.storage.parked")} value={String(store.stash().length)} />
-      <InfoRow label={t("settings.storage.reading")} value={t("settings.storage.unit.conversations", { count: store.readingPositionCount() })} />
-      <InfoRow label={t("settings.storage.returnNotes")} value={t("settings.storage.unit.conversations", { count: Object.keys(store.returnNotes()).length })} />
-      <InfoRow label={t("settings.storage.snoozed")} value={String(store.snoozed().length)} />
-      <ActionRow
-        testID="settings-export-home"
-        label={t("settings.storage.exportHome")}
-        action={backupBusy() ? "…" : t("settings.storage.export")}
-        disabled={backupBusy() || store.connection() !== "online"}
-        onPress={() => void exportBundle()}
-      />
-      <ActionRow
-        testID="settings-export-home-as"
-        label={t("settings.storage.exportHome")}
-        action={t("settings.storage.exportAs")}
-        disabled={backupBusy() || store.connection() !== "online"}
-        onPress={() => void exportBundleAs()}
-      />
-      <ActionRow
-        testID="settings-import-home"
-        label={t("settings.storage.importHome")}
-        action={backupBusy() ? "…" : t("settings.storage.import")}
-        disabled={backupBusy() || store.connection() !== "online"}
-        onPress={() => void importBundle()}
-      />
-      <If when={exportPath()}>
-        <InfoRow label={t("settings.storage.exported")} value={exportPath() ?? ""} mono />
-      </If>
-      <ActionRow
-        testID="settings-clear-reading"
-        label={t("settings.storage.reading")}
-        action={t("settings.storage.clear")}
-        onPress={() => {
-          store.clearReadingPositions();
-          store.showNotice(t("settings.storage.clearReadingDone"));
-        }}
-        disabled={store.readingPositionCount() === 0}
-      />
-      <ActionRow
-        testID="settings-clear-return-notes"
-        label={t("settings.storage.returnNotes")}
-        action={t("settings.storage.clear")}
-        onPress={() => {
-          store.clearReturnNotes();
-          store.showNotice(t("settings.storage.clearReturnNotesDone"));
-        }}
-        disabled={Object.keys(store.returnNotes()).length === 0}
-      />
+    <View class="flex-col gap-6">
+      <SectionGroup title={t("settings.storage.summary")}>
+        <InfoRow label={t("settings.storage.drafts")} value={String(drafts())} />
+        <InfoRow label={t("settings.storage.parked")} value={String(store.stash().length)} />
+        <InfoRow label={t("settings.storage.reading")} value={t("settings.storage.unit.conversations", { count: store.readingPositionCount() })} />
+        <InfoRow label={t("settings.storage.returnNotes")} value={t("settings.storage.unit.conversations", { count: Object.keys(store.returnNotes()).length })} />
+        <InfoRow label={t("settings.storage.snoozed")} value={String(store.snoozed().length)} />
+      </SectionGroup>
+      <SectionGroup title={t("settings.storage.backup")}>
+        <ActionRow
+          testID="settings-export-home"
+          label={t("settings.storage.exportHome")}
+          action={backupBusy() ? "…" : t("settings.storage.export")}
+          disabled={backupBusy() || store.connection() !== "online"}
+          onPress={() => void exportBundle()}
+        />
+        <ActionRow
+          testID="settings-export-home-as"
+          label={t("settings.storage.exportHome")}
+          action={t("settings.storage.exportAs")}
+          disabled={backupBusy() || store.connection() !== "online"}
+          onPress={() => void exportBundleAs()}
+        />
+        <ActionRow
+          testID="settings-import-home"
+          label={t("settings.storage.importHome")}
+          action={backupBusy() ? "…" : t("settings.storage.import")}
+          disabled={backupBusy() || store.connection() !== "online"}
+          onPress={() => void importBundle()}
+        />
+        <If when={exportPath()}>
+          <InfoRow label={t("settings.storage.exported")} value={exportPath() ?? ""} mono />
+        </If>
+      </SectionGroup>
+      <SectionGroup title={t("settings.storage.cleanup")}>
+        <ActionRow
+          testID="settings-clear-reading"
+          label={t("settings.storage.reading")}
+          action={t("settings.storage.clear")}
+          tone="danger"
+          onPress={() => {
+            store.clearReadingPositions();
+            store.showNotice(t("settings.storage.clearReadingDone"));
+          }}
+          disabled={store.readingPositionCount() === 0}
+        />
+        <ActionRow
+          testID="settings-clear-return-notes"
+          label={t("settings.storage.returnNotes")}
+          action={t("settings.storage.clear")}
+          tone="danger"
+          onPress={() => {
+            store.clearReturnNotes();
+            store.showNotice(t("settings.storage.clearReturnNotesDone"));
+          }}
+          disabled={Object.keys(store.returnNotes()).length === 0}
+        />
+      </SectionGroup>
     </View>
   );
 }
@@ -342,16 +284,15 @@ function StorageSettings(props: { store: FoveaStore }) {
 function AboutSettings() {
   const info = appInfo();
   return (
-    <View class="flex-col">
-      <InfoRow label={t("settings.about.app")} value={info.name ?? "Fovea"} />
-      <InfoRow label={t("settings.about.version")} value={`${info.version ?? "0.1.0"} · build ${info.build ?? 1}`} mono />
+    <SectionGroup>
+      <InfoRow label={t("settings.about.app")} value={info.name ?? ""} />
+      <InfoRow label={t("settings.about.version")} value={`${info.version ?? ""} · build ${info.build ?? ""}`} mono />
       <InfoRow label={t("settings.about.runtime")} value="Native Shell · TSX" />
       <InfoRow label={t("settings.about.executor")} value="fovead · Agent Client Protocol" />
       <InfoRow label={t("settings.about.boundary")} value={t("settings.about.boundaryValue")} />
-    </View>
+    </SectionGroup>
   );
 }
-
 
 function SettingsSectionBody(props: {
   store: FoveaStore;
@@ -362,7 +303,7 @@ function SettingsSectionBody(props: {
   const section = props.section;
   const motion = createKeyedMotion(section, { intent: "rise", speed: "normal" });
   return (
-    <View class="flex-col rounded-(--radius-panel) border border-rule-soft bg-card px-[16px] py-[4px]" style={motion.style}>
+    <View class="w-full flex-col" style={motion.style}>
       <If when={section() === "appearance"}>
         <Appearance store={props.store} />
       </If>
@@ -373,7 +314,9 @@ function SettingsSectionBody(props: {
         <NotificationSettings store={props.store} />
       </If>
       <If when={section() === "shortcuts"}>
-        <ShortcutList />
+        <SectionGroup>
+          <ShortcutList />
+        </SectionGroup>
       </If>
       <If when={section() === "workspace"}>
         <WorkbenchSettings store={props.store} />
@@ -431,13 +374,13 @@ export function SettingsPage(props: {
     >
       <If when={!narrow()}>
         <Scroll class="shrink-0 bg-sidebar border-r border-rule-soft" style={{ width: store.sidebarWidth() }}
-          contentClass="px-[10px] pt-[10px] pb-[16px]">
-          <Input testID="settings-search" size="sm" class="w-full mb-[8px]"
+          contentClass="flex-col gap-2 px-3 pt-3 pb-4">
+          <Input testID="settings-search" size="sm" class="w-full"
             accessibilityLabel={t("settings.search")} placeholder={t("settings.search")}
             value={query()} onChange={({ value }) => query.set(value)}
             onSubmit={() => { const first = matches()[0]; if (first) props.onSection(first.id); }} />
           <If when={matches().length === 0}>
-            <Text class="p-[12px] text-(--size-label) text-subtle">{t("settings.noMatches")}</Text>
+            <Text class="px-2 py-3 text-(--size-label) text-subtle">{t("settings.noMatches")}</Text>
           </If>
           <Tabs
             value={section()}
@@ -448,20 +391,22 @@ export function SettingsPage(props: {
               variant="default"
               size="md"
               accessibilityLabel={t("settings.title")}
-              class="w-full bg-transparent p-0 gap-[2px]"
+              class="w-full bg-transparent p-0 gap-0.5"
             >
               <Each of={matches()} key={(item) => item.id}>
                 {(item) => (
-                  <View class="gap-[2px]">
+                  <View class="gap-0.5">
                     <If when={!query().trim() && item().group}>
                       <NavGroup label={t(`settings.group.${item().group!}` as const)} />
                     </If>
                     <TabsTrigger
                       value={item().id}
                       testID={item().id === "workspace" ? "open-workbench" : `settings-tab-${item().id}`}
-                      class="w-full h-[36px] px-[10px] justify-start rounded-(--radius-control)"
+                      class={`w-full h-9 px-2 justify-start rounded-(--radius-control) ${
+                        section() === item().id ? "bg-sidebar-accent" : ""
+                      }`}
                     >
-                      <View class="flex-1 min-w-0 flex-row items-center gap-[9px]">
+                      <View class="flex-1 min-w-0 flex-row items-center gap-2">
                         <Glyph mark={item().mark} class={section() === item().id ? "text-ink" : "text-subtle"} />
                         <Text
                           class={`flex-1 text-(--size-label) ${
@@ -471,7 +416,7 @@ export function SettingsPage(props: {
                           {heading(item().id)}
                         </Text>
                         <If when={item().id === "workspace"}>
-                          <Text class="text-(--size-caption) text-subtle">
+                          <Text class="text-(--size-caption) font-mono text-subtle">
                             {String(store.projects().length + store.agents().length)}
                           </Text>
                         </If>
@@ -484,14 +429,15 @@ export function SettingsPage(props: {
           </Tabs>
         </Scroll>
       </If>
-      <Scroll class="flex-1 min-w-0" contentClass="items-center">
-        <View class={`w-full max-w-[820px] flex-col pb-[48px] ${narrow() ? "px-[16px] gap-[8px]" : "px-[36px] pt-[36px] gap-[20px]"}`}>
+      <Scroll class="flex-1 min-w-0" contentClass="items-center bg-background">
+        <View class={`w-full max-w-[760px] flex-col pb-14 ${narrow() ? "px-4 py-5 gap-5" : "px-10 pt-9 gap-6"}`}>
           <If when={narrow()} else={
-            <Text role="header" accessibilityLevel={1} class="text-(--size-heading) font-semibold tracking-[-0.02em] text-ink pb-[16px] border-b border-rule-soft">
-              {heading(section())}
-            </Text>
+            <PageHeader
+              mark={sections.find((item) => item.id === section())!.mark}
+              title={heading(section())}
+            />
           }>
-            <SettingChoice
+            <SelectField
               testID="settings-section"
               label={t("settings.title")}
               value={section()}
