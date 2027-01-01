@@ -82,15 +82,26 @@ async fn resolve_workspace_target(
     let agent = required_string(params, "agentId")?.to_owned();
     let conversation = optional_string(params, "conversationId")?;
     let project = optional_string(params, "projectId")?;
+    let worktree = optional_string(params, "worktreePath")?;
     ensure!(
         conversation.is_none() || project.is_none(),
         "ambiguous workspace target"
+    );
+    ensure!(
+        worktree.is_none() || conversation.is_none(),
+        "conversation worktree comes from its scope"
+    );
+    ensure!(
+        worktree.is_none() || project.is_some(),
+        "worktree target requires a project"
     );
     let generation = expected_generation(params)?;
     let expected_project = optional_string(params, "expectedProjectId")?;
     let fields = params.as_object_mut().context("invalid workspace params")?;
     fields.remove("workspaceGeneration");
     fields.remove("expectedProjectId");
+    fields.remove("worktreePath");
+    fields.remove("worktreeBranch");
     database(db, move |state| {
         let store = &state.store;
         if let Some(id) = &conversation {
@@ -117,13 +128,18 @@ async fn resolve_workspace_target(
                 ScopeChanged("explicit draft project required for writes")
             );
         }
-        let root = target::workspace_root(
-            store,
-            &home,
-            &agent,
-            conversation.as_deref(),
-            project.as_deref(),
-        )?;
+        let root = if let (Some(project_id), Some(worktree_path)) = (&project, &worktree) {
+            let project = store.get_project(&home, project_id)?;
+            workspace::draft_worktree_root(std::path::Path::new(&project.path), worktree_path)?
+        } else {
+            target::workspace_root(
+                store,
+                &home,
+                &agent,
+                conversation.as_deref(),
+                project.as_deref(),
+            )?
+        };
         Ok((home, agent, root))
     })
     .await
@@ -138,12 +154,16 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
             "conversationId",
             "projectId",
             "isolate",
+            "worktreePath",
+            "worktreeBranch",
             "workspaceGeneration",
         ],
     )?;
     let home = required_string(&params, "homeId")?.to_owned();
     let conversation = required_string(&params, "conversationId")?.to_owned();
     let project_id = optional_string(&params, "projectId")?;
+    let requested_worktree_path = optional_string(&params, "worktreePath")?;
+    let requested_worktree_branch = optional_string(&params, "worktreeBranch")?;
     let generation = expected_generation(&params)?.unwrap_or(0);
     let isolate = match params.get("isolate") {
         None | Some(Value::Null) => false,
@@ -153,6 +173,18 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
     ensure!(
         !isolate || project_id.is_some(),
         "isolate requires a project"
+    );
+    ensure!(
+        !isolate || (requested_worktree_path.is_none() && requested_worktree_branch.is_none()),
+        "isolate excludes an explicit worktree"
+    );
+    ensure!(
+        requested_worktree_path.is_some() == requested_worktree_branch.is_some(),
+        "worktreePath and worktreeBranch must be provided together"
+    );
+    ensure!(
+        requested_worktree_path.is_none() || project_id.is_some(),
+        "worktree requires a project"
     );
     let _guard = sessions.binding_guard(&home, &conversation).await;
     let (existing, project, data_root) = {
@@ -175,10 +207,15 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
         })
         .await?
     };
-    if existing.project_id == project_id
-        && existing.worktree_path.is_some() == isolate
-        && !existing.line_id.is_empty()
-    {
+    let same_worktree = if project_id.is_none() {
+        existing.worktree_path.is_none() && existing.worktree_branch.is_none()
+    } else if isolate {
+        existing.worktree_path.is_some() && existing.worktree_branch.is_some()
+    } else {
+        existing.worktree_path == requested_worktree_path
+            && existing.worktree_branch == requested_worktree_branch
+    };
+    if existing.project_id == project_id && same_worktree && !existing.line_id.is_empty() {
         return Ok(scope_json(&existing));
     }
     ensure!(
@@ -201,6 +238,10 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
             })
             .await??,
         )
+    } else if let (Some(path), Some(branch)) = (requested_worktree_path, requested_worktree_branch)
+    {
+        let repo = PathBuf::from(project.context("missing worktree project")?.path);
+        Some(spawn_blocking(move || workspace::worktree_binding(&repo, &path, &branch)).await??)
     } else {
         None
     };

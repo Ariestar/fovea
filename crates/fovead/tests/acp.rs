@@ -787,12 +787,30 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
     assert_eq!(stale["type"], "error");
     assert!(stale.to_string().contains("SCOPE_CHANGED"), "{stale}");
     assert!(!project_dir.join("stale.txt").exists());
+    let selected = client
+        .rpc(
+            "conversations.bindProject",
+            json!({
+                "homeId":home_id, "conversationId":line_id, "projectId":project_id, "isolate":false,
+                "worktreePath":worktree, "worktreeBranch":format!("fovea/{line_id}"),
+                "workspaceGeneration":detached["workspaceGeneration"]
+            }),
+        )
+        .await;
+    assert_eq!(
+        Path::new(selected["worktreePath"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        old.canonicalize().unwrap()
+    );
+    assert_eq!(selected["worktreeBranch"], format!("fovea/{line_id}"));
+    assert_eq!(selected["model"], "model-2");
     let rebound = client
         .rpc(
             "conversations.bindProject",
             json!({
                 "homeId":home_id, "conversationId":line_id,"projectId":project_id,"isolate":true,
-                "workspaceGeneration":detached["workspaceGeneration"]
+                "workspaceGeneration":selected["workspaceGeneration"]
             }),
         )
         .await;

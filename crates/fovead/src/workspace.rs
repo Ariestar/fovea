@@ -1664,6 +1664,69 @@ pub(crate) fn worktree_path(data_root: &Path, home_id: &str, conversation_id: &s
         .join(conversation_id)
 }
 
+fn find_registered_worktree(project_path: &Path, target: &str) -> Result<(String, Option<String>)> {
+    let root = project_path.canonicalize().with_context(|| {
+        format!(
+            "project directory is not available: {}",
+            project_path.display()
+        )
+    })?;
+    ensure!(git_repo(&root)?, "project is not a Git repository");
+    let listing = git_worktrees(&root)?;
+    let entries = listing
+        .get("worktrees")
+        .and_then(Value::as_array)
+        .context("worktree list is invalid")?;
+    let wanted = Path::new(target)
+        .canonicalize()
+        .with_context(|| format!("worktree directory is not available: {target}"))?;
+    for entry in entries {
+        if entry.get("main").and_then(Value::as_bool) == Some(true)
+            || entry.get("detached").and_then(Value::as_bool) == Some(true)
+        {
+            continue;
+        }
+        let Some(path) = entry.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(canonical) = Path::new(path).canonicalize() else {
+            continue;
+        };
+        if canonical != wanted {
+            continue;
+        }
+        let branch = entry
+            .get("branch")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        return Ok((path.to_owned(), branch));
+    }
+    bail!("target is not a registered worktree for this project")
+}
+
+/// Validates and returns the registered path and branch of an existing linked worktree.
+pub(crate) fn worktree_binding(
+    project_path: &Path,
+    target: &str,
+    branch: &str,
+) -> Result<(String, String)> {
+    ensure!(
+        !branch.trim().is_empty(),
+        "worktree branch must not be empty"
+    );
+    let (path, actual) = find_registered_worktree(project_path, target)?;
+    let actual = actual.context("worktree has no branch")?;
+    ensure!(actual == branch, "worktree branch does not match");
+    Ok((path, actual))
+}
+
+/// Resolves a linked worktree for draft-scoped workspace RPCs.
+pub(crate) fn draft_worktree_root(project_path: &Path, target: &str) -> Result<PathBuf> {
+    Ok(PathBuf::from(
+        find_registered_worktree(project_path, target)?.0,
+    ))
+}
+
 /// Creates an isolated Git worktree for one conversation.
 pub(crate) fn create_worktree(
     project_path: &Path,
