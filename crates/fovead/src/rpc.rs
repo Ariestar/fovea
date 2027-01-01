@@ -76,6 +76,10 @@ fn line_json_with_scope(line: &Line, scope: Option<&ConversationScope>) -> Resul
             json!(scope.and_then(|s| s.worktree_branch.clone())),
         );
         object.insert(
+            "referenceProjects".into(),
+            json!(scope.map_or_else(Vec::new, |s| s.reference_projects.clone())),
+        );
+        object.insert(
             "agentId".into(),
             json!(scope.and_then(|s| s.agent_id.clone())),
         );
@@ -215,6 +219,63 @@ fn search_snippet(content: &str, query: &str, max_chars: usize) -> String {
         snippet.push('…');
     }
     snippet
+}
+
+/// Rewrites legacy Home ids in sidecar attention metadata into the single workspace.
+pub fn consolidate_attention_metadata(data_root: &std::path::Path, canonical: &str) -> Result<()> {
+    for file in ["attention_deadlines.json", "attention_leases.json"] {
+        let path = data_root.join(file);
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let map: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let mut next = serde_json::Map::new();
+        for (_, mut value) in map {
+            let instruction = value
+                .get("instructionId")
+                .and_then(Value::as_str)
+                .context("attention metadata is missing instructionId")?
+                .to_owned();
+            if let Some(object) = value.as_object_mut() {
+                object.insert("homeId".into(), Value::String(canonical.to_owned()));
+            }
+            next.insert(format!("{canonical}:{instruction}"), value);
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&Value::Object(next))?)?;
+        std::fs::rename(&tmp, &path)?;
+    }
+    let receipts = data_root.join("attention_receipts.json");
+    if let Ok(bytes) = std::fs::read(&receipts) {
+        let mut list: Vec<Value> = serde_json::from_slice(&bytes)
+            .with_context(|| format!("reading {}", receipts.display()))?;
+        let mut seen = std::collections::HashSet::new();
+        list.retain_mut(|item| {
+            let Some(object) = item.as_object_mut() else {
+                return false;
+            };
+            object.insert("homeId".into(), Value::String(canonical.to_owned()));
+            let key = (
+                object
+                    .get("instructionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                object
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                object.get("version").and_then(Value::as_i64).unwrap_or(0),
+            );
+            seen.insert(key)
+        });
+        let tmp = receipts.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&list)?)?;
+        std::fs::rename(&tmp, &receipts)?;
+    }
+    Ok(())
 }
 
 pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {

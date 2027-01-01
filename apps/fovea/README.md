@@ -55,10 +55,12 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 
 ## 已接通的真实能力
 
-- Home、分支、顶栏重命名当前分支、选中上下文分叉、手动合流记录与离线 Home 迁移。
-- 每个 Home 自带 Projects / Agents 配置：在设置 →「工作区与 Agent」中维护项目目录与 ACP Agent（可执行文件、参数、默认项目、模型、权限）；从 `fovead.json` 迁入的 Agent 首次启动时写入 Home，之后由存储与 UI 管理。新建 Home 也能直接配置项目与 Agent、创建首条分支并发送。
+- 支持空白对话、重命名、从消息分叉和合流。
+- 在 Composer 或设置中打开本地文件夹，或通过 HTTPS 仓库地址 Clone 到所选父目录。认证交给系统 Git。
 - ACP Agent 会话：流式回复、折叠的流式思考（`agent_thought_chunk`）、工具调用、Plan、权限请求/决策、Ask/Full access 策略、取消；多个 Agent 会话独立运行。权限请求携带工具 kind、命令/参数详情、文件位置与统一 Diff 预览。模型选择通过 ACP `session/set_config_option` 应用，`config` / `available_commands_update` 声明按 `home::agent` 持久化并在重启后恢复，`commands` 事件把斜杠命令送到输入区；`available_commands_update` 声明的斜杠命令在输入 `/` 时按前缀过滤并可点击填入；`configOptions` 中的非模型 select 项（如 Reasoning）与 ACP `modes` 会话模式显示为输入区选择器，按对话持久化并在 prompt 前通过 `session/set_config_option` / `session/set_mode` 应用。
-- 对话执行范围：Composer 底部提供三个独立可点击的 Project / Branch / Worktree 控件，每个控件打开自己的选择面板并可分别切换；切换 branch 在干净工作树上执行真实 Git checkout，选中已有 linked worktree 会把当前对话或草稿的执行目录绑定到该 worktree，New worktree 创建新的隔离 worktree；运行中 Agent 或未提交改动会阻止对应切换并显示原因。模型与 Ask / Full Access 仍在 Composer 中切换；Workspace / Git / Terminal 与 Agent 进程使用同一绑定的 worktree → project → Agent 默认项目路径。
+- Composer 底部默认显示 Project 与 Branch。可写任务共享当前 checkout 时，runtime 在 Agent 启动前为第二个独立任务创建语义命名的 Worktree 并提高作用域代际；同一任务更换 Agent 继续使用自己的目录，显式共享仍有活跃任务的 linked worktree 会被拒绝。Worktree 仅在真正隔离后显示，允许查看并返回 Main checkout。
+- 左栏 Attention：只展示需要判断的权限/指令与未读已完成结果（Digest ready），每区默认 3 项可展开；支持 15 分钟稍后与已阅持久化；运行中的机器任务与已处理记录不占用注意力。
+- 右栏证据：标题栏可切换跟随/固定。默认跟随当前聚焦消息所属的真实运行，打开 Overview 中的运行 Diff；固定后保持当前证据不被选中变化替换。
 - ACP 会话与 Run 历史：命令面板可确认重置当前 Agent 会话 id（保留对话记录，下一条消息启动新会话）；按 `(conversation, agent, cwd)` 持久化 ACP session id，新进程启动时支持 `session/load` 恢复；Run 的正文、工具调用、Plan、状态与错误落库并在转写中恢复。主对话保留轨道节点，Agent 图标位于执行摘要的折叠位置：默认显示图标，悬停或键盘聚焦时变为方向箭头，点击展开或收起过程。Plan 与工具调用作为同一条正文轨道的较淡子层展开，子层从运行节点分出并汇入回答节点，使用更细的线条与更小的节点；仍在上运行时子层线以竖向虚线继续向下；已结束且有回答节点时直接汇入回答节点，没有后续节点时才以 Git 原点收束。工具详情在原步骤下展开。历史 Plan 与工具调用默认折叠，摘要显示进度、调用次数及失败项；窗口重新加载可发现活动 Run 并通过 `resume` 重挂载；daemon 重启会把未结束 Run 标记为中断。
 - 对话拓扑、Markdown 阅读、快速分叉、右键分叉菜单、证据查看与复制；焦点在消息上或全局 `Shift+F10` 均可打开消息操作菜单（含复制消息、分叉与 Park）。
 - 右栏 Workspace 是可持久化的递归 Dock：`Overview` / `Files` / `Git` / `Terminal` / `Preview` 面板可在任意水平或垂直方向递归拆分，标签支持拖拽跨窗格移动、拖入窗格边缘水平/垂直拆分、同窗格排序、关闭、添加与全窗口最大化；非焦点窗格自动 dim；对话始终是不可关闭的锚点，伴随面板切换保留上一上下文，关闭可返回；布局是用户可保存/切换/删除的文档（默认布局 + 自定义布局），窄窗格拒绝横向硬拆，支持一键重置为单窗格；默认 Evidence，只展示当前工作区的 Changes 与 PR checks；待处理决策只在页面级 Attention Gate 出现，不再在侧栏或 Overview 复制；文件编辑器只在需要时打开。文件目录浏览、全工作区路径搜索与文本内容搜索、代码查看与编辑保存（`Editor`）、新建空文件、安全重命名与两步确认删除；Git 工作区状态、逐文件与全量 Diff（`DiffView`）、逐文件及全部暂存/取消暂存、commit、非强制 push、提交历史与 commit patch、本地分支切换（脏工作树或运行中 Agent 会拒绝）；数据来自当前对话绑定的 worktree / project（回退 Agent 默认项目）。路径限定在工作区内；文件读取与写入上限 512 KiB、Diff 512 KiB 截断；保存为原子替换并校验打开时的版本，文件被外部改动时拒绝覆盖；未跟踪文件也能查看新增内容 Diff。
@@ -66,7 +68,7 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - 用 Control 加反引号切换终端面板。收起面板保留终端。双击或 `F2` 重命名，拖动或 `Alt+←/→` 排序。关闭运行中的终端需要确认。
 - `Terminal`：通过 `portable-pty` 在对话绑定的工作目录启动原生 Shell，输出由 `nsh/base` 的 `Terminal` 仿真渲染；输入在客户端按终端 FIFO 合批串行发送，尺寸同步；终端由 daemon 保留有界输出缓冲，断线重连后 `terminal.attach` 重放快照并继续推流，显式关闭或进程退出才结束。
 - 左侧搜索按标题过滤并搜索当前 Home 的消息内容；左侧按状态分成扁平的 `Working` / `Snoozed` / `Quiet` 三层：当前、运行中或有未读/错误的对话归 Working；其余归 Quiet；分支可 Snooze 到 Snoozed 并 Wake，状态随本机偏好持久化。
-- Attention-first 布局：主决策固定在标题栏下方的页面级 Attention Gate，显示最近 deadline 的首个 needsHuman 指令、原因与提示；打开决策时桌面端自动展开 Evidence 面板，关闭后恢复。侧栏只列出其余 Attention 项与权限导航，已解决项折叠；条件指令创建/取消与注意力刷新继续保留；运行中可排队后续消息，完成后自动发送；系统通知默认关闭、显式授权且仅窗口不在前台时提醒。
+- 左栏集中展示待处理事项与权限请求。指令详情在左栏内打开，Esc 返回列表，不替换对话或切换右栏。
 - 失败/断线提示支持一键重试上一条消息，通知设置提供测试通知。
 - 基于 `nsh-ui` 的 `ResizablePanelGroup`/`ResizablePanel` 可拖拽并持久化侧栏、右栏与文件树高度；统一控件层使用官方 `nsh-ui` 的 `Button`、`Tooltip`、`Select`、`Switch`、`Checkbox`、`Input`、`Textarea`、`Tabs`、`Command`、`Popover`、`DropdownMenu`、`Accordion`、`Tree` 与 `ResizablePanelGroup`，`nsh/base` 只保留编辑器、Diff、终端、TextView 与 TitleBar 等专用原生组件；完整矢量图标集与扩展设计 token 同步到 nsh-ui；空会话与空终端使用统一空状态卡片。
 - 全屏设置页：Appearance（含对话宽度与按模式配色）、Conversation、Notifications、Keyboard shortcuts、Workspace & Agents（项目/Agent 配置、项目目录检查、可执行文件 `--version` 检查、PATH 上 ACP adapter 自动发现、会话声明的模型展示）、Connection & Home（含本机 daemon 自动启动状态与诊断）、Storage & data、About。
@@ -74,7 +76,7 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - 全局快捷键：`F6` / `Shift+F6` 在可见工作区之间切换、`Mod+K` 命令面板、`Mod+P` 按路径快速打开工作区文件、`P` Park、`T` Contemplate、`F` Spotlight、`?` / `Ctrl+/` 快捷键说明、`Esc` 关闭（输入时不抢焦点）。
 - Git 按面板实际宽度布局。Changes 列表独立滚动，文件名优先显示，悬停可查看完整路径。内容区达到 800 pt 且有变更和 Diff 时，两者并排显示。部分 Stage 的文件在 All 下同时提供 Stage 和 Unstage。
 - 对话正文使用多轨分支图：直接分支挂在选取的最后一条已加载消息下，后代按父子关系展开。仅有实际 Merge 记录时绘制回流线；若来源节点不在当前图中，只显示 Merge 节点。轨道按可见关系复用。分支标题打开子会话，标题旁的箭头在原位按页读取执行记录。每条有消息来源的分支在原消息上独立显示一个小标记，不额外占行。点击只展开这条分支。可见分支显示活动 Run，历史 Run 按需展开。计划、工具、待决权限、可用的 Run Diff 和结果各自占用轨道节点。顺序基于 Run 快照的语义分组，不代表精确事件时间线；没有分支标识的全局指令不归入任意分支。
-- Sidebar 直接呈现递归分支树：父子连线、折叠时的后代数量、运行/错误状态、Snooze 和双击内联重命名；不再使用独立 Worktree 页面。搜索结果保留父级标题，跳转会展开目标路径。新建分支从顶部直接创建空白对话并在标题处内联命名；Contemplate 也创建可自由对话的空白会话。
+- Sidebar 直接呈现递归分支树：父子连线、折叠时的后代数量、运行/错误状态、Snooze 和双击内联重命名；不再使用独立 Worktree 页面。搜索结果保留父级标题，跳转会展开目标路径。新对话通过空白会话创建，不弹出命名表单。
 - Spotlight：聚焦当前对话，淡化侧栏次要操作、后台活动、工作区和较早的对话。需要处理的决策保持可见，输入框内按 `F` 不触发。
 - 断线自动重连：非预期断线按有界退避重连，重连后只对活动 run 发送 `resume { id, after }` 续传，不重发 prompt，并重新附着仍存活的终端；凭据只保留内存。
 
@@ -114,7 +116,7 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - 模型优先通过 ACP `session/set_config_option` 的模型选择项应用；非模型 select 配置项与 `modes` 同样只对 Agent 明确声明的选项生效，未声明时保持 Agent 默认并在界面说明。未声明 `loadSession` 的 Agent 在 daemon 重启、会话驱逐或“重置 Agent 会话”后会新建 ACP Session（Fovea 消息历史仍在，Agent 上下文不保证恢复）。
 - daemon 重启会结束进行中的 Agent 进程；已落库的 Run 会标记为 interrupted，支持 `session/load` 的 Agent 在下一次发送时恢复 ACP 会话。
 - 隐藏窗口依赖 NSH 系统托盘：Linux GNOME 需要 AppIndicator 扩展才能看到托盘图标；打包后的 Windows/Linux/macOS 应用通过 `singleInstance` + `Application.on("reopen")` 再次启动唤回隐藏窗口，`nsh run` 开发宿主不启用 `singleInstance`。显式退出会停止 app-owned daemon 并中断运行中的 Run，不支持跨应用重启重连；崩溃或强制结束进程不在显式退出保证内。
-- Git 集成通过系统 `git` 实现：支持获取远端、干净工作树上的快进拉取、贮藏（包含未跟踪文件）、应用最新贮藏（保留记录）、status、逐文件/全量 Diff、逐文件与批量暂存、commit、提交历史与 patch、分支列表与干净工作树切换、非强制 push（无 upstream 的新分支会推送到 `origin` 并设置跟踪）。支持查看当前分支的 PR 与检查状态。冲突合并编辑与历史改写尚未接入。
+- Git 面板只用于查看 Changes、Diff、历史、PR 状态和提交审阅反馈，不提供 Stage、Commit、Push 或创建 PR 的表单。
 - 工作区文件读取/写入上限 512 KiB、Diff 512 KiB 截断；内容搜索跳过依赖/构建目录、二进制与超过 256 KiB 的文件，结果上限 50 条并可截断。
 - Worktree 删除会先关闭占用它的对话 Agent 会话；Linux/macOS 上终端与项目目录行为尚未真机验证。
 - `fovea-connect` 的 SSH/Tailscale 能力仍是独立工具，客户端多环境连接管理还在重构中；浏览器预览限本机服务，用量统计尚未接入。系统级 MCP/Skills 已按 Agent 原生配置发现（见下节），但真实外部 Agent 会话中的实际加载仍待单独集成验收。

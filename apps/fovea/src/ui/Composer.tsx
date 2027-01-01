@@ -1,3 +1,4 @@
+import { ProjectImport } from "./ProjectImport";
 import { effect, reduceMotion, Scroll, signal, Text, untracked, View } from "nsh";
 import { DiffView } from "nsh/base";
 import { Badge, Chip, Glyph, IconButton, hint, Press } from "./atoms";
@@ -837,8 +838,6 @@ function ComposerContext(props: { store: FoveaStore }) {
   const branchOpen = signal(false);
   const worktreeOpen = signal(false);
   const busy = signal(false);
-  const creating = signal(false);
-  const branchName = signal("");
   const project = () => store.effectiveProject();
   const worktree = () => store.effectiveWorktree();
   const pendingIsolate = () =>
@@ -853,7 +852,7 @@ function ComposerContext(props: { store: FoveaStore }) {
   const worktreeLabel = () => {
     const current = worktree();
     if (current) {
-      return current.branch ?? current.path.split(/[\\/]/).filter(Boolean).pop() ?? current.path;
+      return current.path.split(/[\\/]/).filter(Boolean).pop() ?? current.path;
     }
     return pendingIsolate() ? t("composer.newWorktree") : t("composer.mainCheckout");
   };
@@ -861,9 +860,32 @@ function ComposerContext(props: { store: FoveaStore }) {
     Object.values(store.runs()).some((run) => run.homeId === store.homeId());
   const editorDirty = () => store.workbench.workspaceDirty();
   const treeDirty = () => (store.workbench.gitStatus()?.files.length ?? 0) > 0;
-  const blocked = () => busy() || activeRun() || !store.connection();
+  const blocked = () => busy() || activeRun() || store.connection() !== "online";
   const branchBlocked = () => blocked() || editorDirty() || treeDirty();
   const refresh = () => void store.loadWorkspaceContextOptions();
+  const references = () => store.effectiveReferences();
+  const isReference = (projectId: string) => references().some((item) => item.projectId === projectId);
+  const toggleReference = async (projectId: string) => {
+    if (blocked()) return;
+    const current = references();
+    const next = current.some((item) => item.projectId === projectId)
+      ? current.filter((item) => item.projectId !== projectId)
+      : [...current, { projectId, access: "read_only" as const }];
+    busy.set(true);
+    await store.setReferenceProjects(next);
+    busy.set(false);
+  };
+  const toggleReferenceAccess = async (projectId: string) => {
+    if (blocked()) return;
+    const next = references().map((item) =>
+      item.projectId === projectId
+        ? { ...item, access: item.access === "writable" ? "read_only" as const : "writable" as const }
+        : item,
+    );
+    busy.set(true);
+    await store.setReferenceProjects(next);
+    busy.set(false);
+  };
   const chooseProject = async (projectId: string | null) => {
     if (busy()) return;
     busy.set(true);
@@ -880,21 +902,6 @@ function ComposerContext(props: { store: FoveaStore }) {
     const ok = await store.switchGitBranch(name);
     busy.set(false);
     if (ok) {
-      creating.set(false);
-      branchName.set("");
-      branchOpen.set(false);
-    }
-  };
-  const createBranch = async () => {
-    const name = branchName().trim();
-    if (!name || branchBlocked()) return;
-    busy.set(true);
-    const ok = await store.workbench.createGitBranch(name);
-    busy.set(false);
-    if (ok) {
-      await store.loadWorkspaceContextOptions();
-      creating.set(false);
-      branchName.set("");
       branchOpen.set(false);
     }
   };
@@ -914,17 +921,6 @@ function ComposerContext(props: { store: FoveaStore }) {
     if (!current || busy() || activeRun()) return;
     busy.set(true);
     const ok = await store.setProject(current.id, false, { path, branch });
-    busy.set(false);
-    if (ok) {
-      await store.loadWorkspaceContextOptions();
-      worktreeOpen.set(false);
-    }
-  };
-  const createWorktree = async () => {
-    const current = project();
-    if (!current || busy() || activeRun()) return;
-    busy.set(true);
-    const ok = await store.setProject(current.id, true);
     busy.set(false);
     if (ok) {
       await store.loadWorkspaceContextOptions();
@@ -973,8 +969,47 @@ function ComposerContext(props: { store: FoveaStore }) {
               <Text class="text-(--size-label) text-muted-foreground">{t("composer.noProject")}</Text>
             </MenuRow>
           </Scroll>
+          <ProjectImport store={store} onSelect={chooseProject} />
+          <If when={project() && store.projects().some((item) => item.id !== project()?.id)}>
+            <View class="border-t border-rule-soft mt-1 pt-1 gap-0.5">
+              <Text class="px-1.5 pt-0.5 pb-1 text-(--size-caption) text-subtle">{t("composer.inContext")}</Text>
+              <Each of={store.projects().filter((item) => item.id !== project()?.id)} key={(item) => item.id}>
+                {(item) => (
+                  <View class="flex-row items-center gap-0.5">
+                    <MenuRow
+                      testID={`reference-project-${item().id}`}
+                      label={`${t("composer.inContext")} · ${item().name}`}
+                      selected={isReference(item().id)}
+                      disabled={blocked()}
+                      onPress={() => void toggleReference(item().id)}
+                      class="flex-1 min-w-0">
+                      <Glyph mark={isReference(item().id) ? "check" : "＋"} class={isReference(item().id) ? "text-ink" : "text-subtle"} />
+                      <Text class="flex-1 min-w-0 text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>{item().name}</Text>
+                    </MenuRow>
+                    <If when={isReference(item().id)}>
+                      <Press
+                        testID={`reference-access-${item().id}`}
+                        label={t("composer.referenceAccess")}
+                        disabled={blocked()}
+                        onPress={() => void toggleReferenceAccess(item().id)}
+                        class="shrink-0 h-7 px-1.5 rounded-(--radius-control)">
+                        <Text class="text-(--size-caption) text-muted-foreground">
+                          {t(references().find((ref) => ref.projectId === item().id)?.access === "writable" ? "composer.writable" : "composer.readOnly")}
+                        </Text>
+                      </Press>
+                    </If>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
         </View>
       </Popover>
+      <If when={references().length > 0}>
+        <Text testID="context-references" class="shrink-0 text-(--size-caption) tabular-nums text-subtle">
+          {`+${references().length}`}
+        </Text>
+      </If>
       <If when={project()}>
         <Popover
           open={branchOpen()}
@@ -998,25 +1033,7 @@ function ComposerContext(props: { store: FoveaStore }) {
           <View class="flex-col gap-0.5">
             <View class="flex-row items-center gap-1 px-1.5 pt-0.5 pb-1">
               <Text class="flex-1 text-(--size-caption) text-subtle">{t("composer.branches")}</Text>
-              <IconButton small testID="context-new-branch" mark="＋"
-                label={t("composer.newBranch")} disabled={branchBlocked()}
-                onPress={() => {
-                  creating.set(!creating());
-                  branchName.set("");
-                }} />
             </View>
-            <If when={creating()}>
-              <View class="flex-row items-center gap-1.5 px-1 pb-1">
-                <Input autoFocus size="sm" testID="context-new-branch-input"
-                  accessibilityLabel={t("a11y.branchName")} value={branchName()}
-                  placeholder={t("a11y.branchName")} onChange={(event) => branchName.set(event.value)}
-                  class="flex-1 min-w-0" />
-                <Press size="sm" testID="context-new-branch-submit" label={t("composer.createBranch")}
-                  disabled={!branchName().trim() || branchBlocked()} onPress={() => void createBranch()}>
-                  <Text class="text-(--size-label) text-ink">{t("composer.createBranch")}</Text>
-                </Press>
-              </View>
-            </If>
             <If when={branchBlocked()}>
               <Text class="px-1.5 pb-1 text-(--size-caption) text-subtle">
                 {activeRun()
@@ -1048,6 +1065,7 @@ function ComposerContext(props: { store: FoveaStore }) {
             </If>
           </View>
         </Popover>
+        <If when={worktree() !== null || pendingIsolate()}>
         <Popover
           open={worktreeOpen()}
           onOpenChange={(event) => {
@@ -1101,19 +1119,12 @@ function ComposerContext(props: { store: FoveaStore }) {
                 )}
               </Each>
             </Scroll>
-            <If when={!worktree() && !pendingIsolate()}>
-              <View class="h-px bg-rule-soft my-1" />
-              <MenuRow testID="context-worktree-new" label={t("composer.newWorktree")}
-                disabled={busy() || activeRun()} onPress={() => void createWorktree()}>
-                <Glyph mark="＋" />
-                <Text class="flex-1 text-(--size-label) text-ink">{t("composer.newWorktree")}</Text>
-              </MenuRow>
-            </If>
             <If when={store.workbench.workspaceError()}>
               <Text class="px-1.5 py-1 text-(--size-caption) text-danger">{store.workbench.workspaceError() ?? ""}</Text>
             </If>
           </View>
         </Popover>
+        </If>
       </If>
     </>
   );

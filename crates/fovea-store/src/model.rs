@@ -158,7 +158,28 @@ fn is_initial_generation(value: &u32) -> bool {
     *value == 0
 }
 
-/// Per-conversation execution binding: project, worktree, and agent overrides.
+/// One referenced project attached to a conversation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectReference {
+    pub project_id: String,
+    /// `"read_only"` (default) or `"writable"` after explicit authorization.
+    pub access: String,
+}
+
+impl ProjectReference {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.project_id.trim().is_empty() {
+            return Err("reference project id must not be empty".to_string());
+        }
+        if !matches!(self.access.as_str(), "read_only" | "writable") {
+            return Err(format!("unsupported reference access {:?}", self.access));
+        }
+        Ok(())
+    }
+}
+
+/// Per-conversation execution binding: project, worktree, projects in context, and agent overrides.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationScope {
@@ -166,6 +187,8 @@ pub struct ConversationScope {
     pub project_id: Option<String>,
     pub worktree_path: Option<String>,
     pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub reference_projects: Vec<ProjectReference>,
     /// Monotonically changes when the workspace binding changes, including A → B → A.
     #[serde(default, skip_serializing_if = "is_initial_generation")]
     pub workspace_generation: u32,

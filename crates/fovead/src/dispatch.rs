@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use fovea_store::{ConversationScope, RunStatus, Store};
+use fovea_store::{ConversationScope, ProjectReference, RunStatus, Store};
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, task::spawn_blocking};
 
@@ -50,6 +50,7 @@ fn scope_json(scope: &ConversationScope) -> Value {
         "workspaceGeneration": scope.workspace_generation,
         "worktreePath": scope.worktree_path,
         "worktreeBranch": scope.worktree_branch,
+        "referenceProjects": scope.reference_projects,
         "agentId": scope.agent_id,
         "model": scope.model,
         "permissionMode": scope.permission_mode,
@@ -146,6 +147,152 @@ async fn resolve_workspace_target(
 }
 
 /// Changing a binding never deletes files or Git references, including on rollback.
+fn task_slug(title: &str) -> String {
+    let slug: String = title
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = slug.trim_matches('-');
+    let bounded: String = trimmed.chars().take(28).collect();
+    let bounded = bounded.trim_end_matches('-').to_owned();
+    if bounded.is_empty() {
+        "task".to_owned()
+    } else {
+        bounded
+    }
+}
+
+fn task_identity(title: &str, conversation: &str) -> String {
+    let slug = task_slug(title);
+    let suffix: String = conversation
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .rev()
+        .take(8)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let suffix = if suffix.is_empty() {
+        uuid::Uuid::new_v4().simple().to_string()[..8].to_owned()
+    } else {
+        suffix
+    };
+    format!("{slug}-{suffix}")
+}
+
+/// Ensures two independent active conversations never write to one checkout.
+/// A conversation keeps its own worktree across agents and prompts. When the
+/// shared project checkout is already owned by another live task, admission
+/// moves this task into a registered worktree before the agent can start. An
+/// explicitly shared linked worktree with uncommitted work is never silently
+/// reused or removed; admission is rejected instead.
+async fn ensure_task_isolation(
+    db: &Db,
+    sessions: &Sessions,
+    home: &str,
+    conversation: &str,
+    agent: &str,
+) -> Result<Option<ConversationScope>> {
+    let active = sessions.active_runs(home, None);
+    let (home_owned, conversation_owned, agent_owned) =
+        (home.to_owned(), conversation.to_owned(), agent.to_owned());
+    let plan = database(db, move |state| {
+        let store = &state.store;
+        let profile = store.get_agent(&home_owned, &agent_owned)?;
+        let line = store.get_line(&home_owned, &conversation_owned)?;
+        let scope = store.get_scope(&home_owned, &conversation_owned)?;
+        let root = target::conversation_root(store, &home_owned, &conversation_owned, &profile)?;
+        let root = root.canonicalize().unwrap_or(root);
+        let mut conflict = false;
+        for run in &active {
+            if run.conversation_id == conversation_owned {
+                continue;
+            }
+            let other_scope = store.get_scope(&home_owned, &run.conversation_id)?;
+            let other_agent = store.get_agent(&home_owned, &run.agent_id).ok();
+            let other_project = other_scope
+                .as_ref()
+                .and_then(|item| item.project_id.clone())
+                .or_else(|| other_agent.and_then(|other| other.project_id));
+            let Some(other_project) = other_project else {
+                continue;
+            };
+            let Some(project) = store.get_project(&home_owned, &other_project).ok() else {
+                conflict = true;
+                continue;
+            };
+            let other_root = other_scope
+                .and_then(|item| item.worktree_path)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(project.path));
+            let other_root = other_root.canonicalize().unwrap_or(other_root);
+            if other_root == root {
+                conflict = true;
+                break;
+            }
+        }
+        if !conflict {
+            return Ok(None);
+        }
+        ensure!(
+            scope.as_ref().and_then(|item| item.worktree_path.as_ref()).is_none(),
+            "workspace is already used by another active task; pause it before sharing this worktree"
+        );
+        let project_id = scope
+            .as_ref()
+            .and_then(|item| item.project_id.clone())
+            .or(profile.project_id.clone())
+            .context("conversation has no project to isolate")?;
+        let project = store.get_project(&home_owned, &project_id)?;
+        let generation = scope
+            .as_ref()
+            .map_or(0, |item| item.workspace_generation);
+        let identity = task_identity(&line.title, &conversation_owned);
+        let branch = format!("fovea/{identity}");
+        let path = workspace::worktree_path(store.data_root(), &home_owned, &identity);
+        Ok(Some((project.path, path, branch, generation)))
+    })
+    .await?;
+    let Some((repo, path, branch, generation)) = plan else {
+        return Ok(None);
+    };
+    let repo_for_git = PathBuf::from(repo);
+    let path_for_git = path.clone();
+    let branch_for_git = branch.clone();
+    spawn_blocking(move || {
+        workspace::create_worktree(&repo_for_git, &path_for_git, &branch_for_git)
+    })
+    .await??;
+    let (home_owned, conversation_owned) = (home.to_owned(), conversation.to_owned());
+    let stored = database(db, move |state| {
+        let mut scope = state
+            .store
+            .get_scope(&home_owned, &conversation_owned)?
+            .unwrap_or_else(|| ConversationScope {
+                line_id: conversation_owned.clone(),
+                ..ConversationScope::default()
+            });
+        ensure!(
+            scope.workspace_generation == generation,
+            ScopeChanged("conversation scope changed while isolating task")
+        );
+        scope.worktree_path = Some(path.to_string_lossy().into_owned());
+        scope.worktree_branch = Some(branch);
+        Ok(state.store.set_scope(&home_owned, &scope)?)
+    })
+    .await;
+    let saved = stored?;
+    sessions.close_conversation(home, conversation);
+    Ok(Some(saved))
+}
+
 async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Value> {
     reject_unknown(
         &params,
@@ -156,12 +303,27 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
             "isolate",
             "worktreePath",
             "worktreeBranch",
+            "referenceProjects",
             "workspaceGeneration",
         ],
     )?;
     let home = required_string(&params, "homeId")?.to_owned();
     let conversation = required_string(&params, "conversationId")?.to_owned();
     let project_id = optional_string(&params, "projectId")?;
+    let requested_references: Option<Vec<ProjectReference>> = match params.get("referenceProjects")
+    {
+        None => None,
+        Some(value) => Some(
+            serde_json::from_value(value.clone())
+                .context("referenceProjects must be project references")?,
+        ),
+    };
+    if let Some(references) = &requested_references {
+        ensure!(
+            project_id.is_some() || references.is_empty(),
+            "reference projects require a primary project"
+        );
+    }
     let requested_worktree_path = optional_string(&params, "worktreePath")?;
     let requested_worktree_branch = optional_string(&params, "worktreeBranch")?;
     let generation = expected_generation(&params)?.unwrap_or(0);
@@ -186,6 +348,7 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
         requested_worktree_path.is_none() || project_id.is_some(),
         "worktree requires a project"
     );
+    let _admission = sessions.task_guard().await;
     let _guard = sessions.binding_guard(&home, &conversation).await;
     let (existing, project, data_root) = {
         let (home, conversation, project_id) =
@@ -215,7 +378,14 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
         existing.worktree_path == requested_worktree_path
             && existing.worktree_branch == requested_worktree_branch
     };
-    if existing.project_id == project_id && same_worktree && !existing.line_id.is_empty() {
+    let same_references = requested_references
+        .as_ref()
+        .is_none_or(|references| references == &existing.reference_projects);
+    if existing.project_id == project_id
+        && same_worktree
+        && same_references
+        && !existing.line_id.is_empty()
+    {
         return Ok(scope_json(&existing));
     }
     ensure!(
@@ -262,6 +432,11 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
             );
             scope.project_id = project_id;
             (scope.worktree_path, scope.worktree_branch) = worktree.unzip();
+            if let Some(references) = requested_references {
+                scope.reference_projects = references;
+            } else if scope.project_id.is_none() {
+                scope.reference_projects.clear();
+            }
             Ok(state.store.set_scope(&home, &scope)?)
         })
         .await?
@@ -819,8 +994,9 @@ pub(crate) async fn dispatch(
             model,
             config,
             mode,
-            workspace_generation,
+            workspace_generation: requested_generation,
         } => {
+            let mut workspace_generation = requested_generation;
             ensure!(!text.trim().is_empty(), "empty prompt");
             ensure!(config.len() <= 16, "too many config values");
             if let Some(mode) = &mode {
@@ -842,7 +1018,13 @@ pub(crate) async fn dispatch(
                     value: item.value,
                 })
                 .collect();
+            let _admission = sessions.task_guard().await;
             let _binding = sessions.binding_guard(&home_id, &conversation_id).await;
+            if let Some(scope) =
+                ensure_task_isolation(db, sessions, &home_id, &conversation_id, &agent_id).await?
+            {
+                workspace_generation = Some(u64::from(scope.workspace_generation));
+            }
             let prepared = {
                 let (home, conversation, agent_id, text) = (
                     home_id.clone(),
@@ -876,7 +1058,17 @@ pub(crate) async fn dispatch(
                     let model = model
                         .or_else(|| scope.as_ref().and_then(|scope| scope.model.clone()))
                         .or_else(|| profile.model.clone());
-                    let agent_text = agent_prompt_text(store, &home, &line, &text)?;
+                    let mut agent_text = agent_prompt_text(store, &home, &line, &text)?;
+                    if let Some(context) = crate::prompt::reference_prompt_context(
+                        store,
+                        &home,
+                        scope
+                            .as_ref()
+                            .map(|value| value.reference_projects.as_slice())
+                            .unwrap_or(&[]),
+                    )? {
+                        agent_text = format!("{context}\n{agent_text}");
+                    }
                     let cwd = root.to_string_lossy().into_owned();
                     let session_id = store.agent_session(&home, &conversation, &agent_id, &cwd)?;
                     let runtime = target::runtime_agent(&profile, root)?;
@@ -1270,6 +1462,24 @@ mod tests {
         assert!(
             !result["value"].as_array().unwrap().is_empty(),
             "homes.list must return the default home"
+        );
+    }
+
+    #[test]
+    fn task_worktree_names_are_semantic_bounded_and_unique() {
+        assert_eq!(
+            task_slug("Refactor Session Store!"),
+            "refactor-session-store"
+        );
+        assert_eq!(task_slug("优化启动速度"), "task");
+        assert!(task_slug(&"x".repeat(80)).len() <= 28);
+        let one = task_identity("优化启动速度", "line_alpha_1111111111");
+        let two = task_identity("优化启动速度", "line_beta_2222222222");
+        assert!(one.starts_with("task-"));
+        assert_ne!(one, two);
+        assert!(
+            task_identity("Refactor Session Store", "line_alpha_1234567890")
+                .starts_with("refactor-session-store-")
         );
     }
 

@@ -1,3 +1,4 @@
+import { ProjectImport } from "./ProjectImport";
 import { Scroll, effect, untracked, signal, Text, View } from "nsh";
 import { Badge, Glyph, IconButton, Press } from "./atoms";
 import { areaClass, fieldClass, Labeled } from "./dialogParts";
@@ -169,9 +170,6 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
   const store = props.store;
   const section = signal<Section>("projects");
   const formOpen = signal(false);
-  const projectOpen = signal(false);
-  const projectName = signal("");
-  const projectPath = signal("");
   const probingId = signal<string | null>(null);
   const probingProject = signal<string | null>(null);
   if (store.connection() === "online" && store.detectedAgents().length === 0) {
@@ -213,15 +211,6 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
     agentModel.set(agent.model ?? "");
     agentProjectId.set(agent.projectId ?? null);
     agentMode.set(agent.permissionMode);
-  };
-  const addProject = async () => {
-    const created = await store.createProject(projectName(), projectPath());
-    if (created) {
-      animateLayout();
-      projectOpen.set(false);
-      projectName.set("");
-      projectPath.set("");
-    }
   };
   const saveAgent = async () => {
     const permissionMode = agentMode();
@@ -288,12 +277,7 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
             </Press>
           </If>
         }>
-          <Press testID="project-new-toggle" variant="outline" expanded={projectOpen()} disclosure
-            label={projectOpen() ? t("common.cancel") : t("workbench.addProject")}
-            onPress={() => { animateLayout(); projectOpen.set(!projectOpen()); }}>
-            <Glyph mark={projectOpen() ? "×" : "＋"} />
-            <Text class="text-(--size-label) text-ink">{projectOpen() ? t("common.cancel") : t("workbench.addProject")}</Text>
-          </Press>
+          <ProjectImport store={store} />
         </If>
       </View>
 
@@ -308,49 +292,6 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
 
       <If when={section() === "projects"}>
         <View class="flex-col gap-6">
-          <If when={projectOpen()}>
-            <SectionGroup title={t("workbench.addProject")}>
-              <View class="flex-row flex-wrap items-end gap-3 p-4">
-                <View class="flex-1 min-w-[160px]">
-                  <Labeled label={t("workbench.name")}>
-                    <Input
-                      testID="project-name-input" autoFocus
-                      accessibilityLabel={t("workbench.name")}
-                      value={projectName()}
-                      onChange={(event) => projectName.set(event.value)}
-                      placeholder={t("workbench.projectNamePlaceholder")}
-                      class={fieldClass}
-                    />
-                  </Labeled>
-                </View>
-                <View class="flex-[2] min-w-[220px]">
-                  <Labeled label={t("workbench.projectPath")}>
-                    <Input
-                      testID="project-path-input"
-                      accessibilityLabel={t("workbench.projectPath")}
-                      value={projectPath()}
-                      onChange={(event) => projectPath.set(event.value)}
-                      placeholder={t("workbench.projectPathPlaceholder")}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      class={fieldClass}
-                    />
-                  </Labeled>
-                </View>
-                <Press
-                  variant="primary"
-                  testID="project-add"
-                  onPress={() => void addProject()}
-                  disabled={!projectName().trim() || !projectPath().trim()}
-                  class="shrink-0"
-                >
-                  <Text class="text-(--size-label) font-medium">
-                    {t("workbench.addProject")}
-                  </Text>
-                </Press>
-              </View>
-            </SectionGroup>
-          </If>
           <SectionGroup>
             <Each of={store.projects()} key={(project) => project.id}>
               {(project) => (

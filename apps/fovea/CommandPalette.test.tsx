@@ -9,14 +9,14 @@ function joined(app: App): string {
 }
 
 async function connect(app: App): Promise<void> {
-  await app.waitFor("id:home-chip");
-  await app.waitUntil(() => joined(app).includes("Studio"));
+  await app.waitFor("id:project-chip");
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
 }
 
 async function openPalette(app: App): Promise<void> {
   await app.keyboard.press("mod+k");
   await app.waitFor("id:command-palette");
-  await app.waitUntil(() => joined(app).includes("新建空白分支"));
+  await app.waitUntil(() => joined(app).includes("沉思"));
 }
 
 async function typeQuery(app: App, query: string): Promise<void> {
@@ -62,14 +62,14 @@ test("Mod+K opens the native command palette, filters, navigates by keyboard, an
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
 
   await openPalette(app);
-  expect(joined(app)).toContain("新建空白分支");
+  expect(joined(app)).not.toContain("新建空白分支");
   expect(joined(app)).toContain("暂存想法");
   expect(joined(app)).toContain("沉思");
   expect(joined(app)).toContain("新建指令");
   expect(joined(app)).toContain("切换侧栏");
   expect(joined(app)).toContain("切换工作区");
   expect(joined(app)).toContain("聚焦输入框");
-  expect(app.shows("id:command-new-branch")).toBe(true);
+  expect(app.shows("id:command-contemplate")).toBe(true);
 
   await typeQuery(app, "directive");
   await app.waitUntil(() => app.shows("id:command-directive") && !app.shows("id:command-park"));
@@ -128,12 +128,6 @@ test("palette commands execute real Shell actions", async () => {
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:directive-title"));
 
-  // New blank branch needs an online conversation; it opens the real draft.
-  await runCommand(app, "blank");
-  await app.waitFor("id:parent-line");
-  await app.waitFor("id:blank-line");
-  await app.waitUntil(() => joined(app).includes("新分支草稿"));
-  expect(app.value("id:composer")).toBe("");
 
   await runCommand(app, "sidebar");
   await app.waitFor("id:sidebar-panel", { state: "gone" });
@@ -170,13 +164,12 @@ test("palette quick-opens indexed workspace files in the Files panel", async () 
   await app.waitUntil(() => app.texts("id:workspace-file-path").join(" ").includes("README.md"));
 });
 
-test("offline palette keeps New blank branch disabled and still opens real dialogs", async () => {
+test("offline palette keeps new conversation disabled and still opens real dialogs", async () => {
   const app = await open(OFFLINE, { width: 1200, height: 840, platform: "windows" });
   await app.waitFor("id:composer");
   await openPalette(app);
-  expect(joined(app)).toContain("离线");
   await typeQuery(app, "blank");
-  await app.waitUntil(() => app.shows("id:command-new-branch") && !app.shows("id:command-park"));
+  await app.waitUntil(() => app.shows("id:command-contemplate") && !app.shows("id:command-park"));
   await app.keyboard.press("enter");
   expect(app.shows("id:command-palette")).toBe(true);
   expect(app.shows("id:parent-line")).toBe(false);
@@ -253,7 +246,7 @@ test("Mod+P finds files by path without mixing in commands or consuming the draf
   await app.type("id:composer", "draft");
   await app.keyboard.press("mod+p");
   await app.waitFor("id:command-file-README.md");
-  expect(app.shows("id:command-new-branch")).toBe(false);
+  expect(app.shows("id:command-contemplate")).toBe(false);
   await typeQuery(app, "main");
   await app.waitFor("id:command-file-src/main.ts");
   await app.keyboard.press("enter");

@@ -1,5 +1,5 @@
 import type { FoveaStore } from "../store";
-import { chatWidths, selectedStyles, type ChatWidth, type Scheme } from "../theme";
+import { selectedStyles, type ChatWidth, type Scheme } from "../theme";
 import { Notifications, batch, signal } from "nsh";
 import { currentWindow, isAvailable as hasDesktop } from "nsh/desktop";
 import { FoveaClient, frameId } from "../client";
@@ -46,6 +46,7 @@ import type {
   PendingMessage,
   PersistedRun,
   ProjectInfo,
+  ProjectReference,
   ReadingPosition,
   Run,
   RunNote,
@@ -163,6 +164,7 @@ export interface StoreOperations {
   agentModelConfig(this: FoveaStore, agentId?: string | null): AgentModelConfig | null;
   effectiveModel(this: FoveaStore): string | null;
   effectiveProject(this: FoveaStore): ProjectInfo | null;
+  effectiveReferences(this: FoveaStore): ProjectReference[];
   effectiveIsolate(this: FoveaStore): boolean;
   effectiveWorktree(this: FoveaStore): { path: string; branch: string | null } | null;
   tree(this: FoveaStore): ReturnType<typeof conversationTree>;
@@ -195,6 +197,7 @@ export interface StoreOperations {
   applyScope(this: FoveaStore, conversationId: string, raw: unknown): void;
   bindAgentScope(this: FoveaStore, conversationId: string, fields: { agentId?: string; model?: string | null; permissionMode?: PermissionMode | null }): Promise<boolean>;
   setProject(this: FoveaStore, projectId: string | null, isolate?: boolean, worktree?: { path: string; branch: string } | null): Promise<boolean>;
+  setReferenceProjects(this: FoveaStore, references: ProjectReference[]): Promise<boolean>;
   switchGitBranch(this: FoveaStore, branch: string): Promise<boolean>;
   loadWorkspaceContextOptions(this: FoveaStore): Promise<void>;
   setPermissionMode(this: FoveaStore, mode: PermissionMode | null): Promise<boolean>;
@@ -253,6 +256,7 @@ export interface StoreOperations {
   addNote(this: FoveaStore, key: string, kind: RunNote["kind"], message: string): void;
   dismissNotes(this: FoveaStore, conversationId?: string): void;
   decidePermission(this: FoveaStore, requestId: string, optionId: string | null, runId?: string, ): boolean;
+  refreshConversationScope(this: FoveaStore, conversationId: string): Promise<void>;
   buildPromptTarget(this: FoveaStore, input: { homeId: string; conversation: Conversation; agentId: string; agentName?: string; capability?: AgentModelConfig | null; optionsOverride?: AgentConfigOption[]; modesOverride?: AgentModeOption[]; frozenConfig?: { id: string; value: string }[]; frozenMode?: string | null }): QueuedPromptTarget;
   launchPrompt(this: FoveaStore, target: QueuedPromptTarget, text: string, snapshot?: { rev: string; params: Record<string, unknown> } | null): boolean;
   send(this: FoveaStore, text: string): Promise<SendOutcome>;
@@ -694,7 +698,13 @@ export const storeOperations: StoreOperations = {
   }
 
 ,
-  effectiveIsolate(this: FoveaStore): boolean {
+  effectiveReferences(this: FoveaStore): ProjectReference[] {
+    const conversation = this.conversation();
+    if (conversation) return conversation.referenceProjects ?? [];
+    return this.draftReferences();
+  }
+,
+    effectiveIsolate(this: FoveaStore): boolean {
     const conversation = this.conversation();
     if (conversation) return Boolean(conversation.worktreePath);
     return this.draftIsolateWorktree() || this.draftWorktree() !== null;
@@ -1316,6 +1326,7 @@ export const storeOperations: StoreOperations = {
               projectId: scope.projectId ?? undefined,
               worktreePath: scope.worktreePath ?? undefined,
               worktreeBranch: scope.worktreeBranch ?? undefined,
+              referenceProjects: scope.referenceProjects.length ? scope.referenceProjects : undefined,
               agentId: scope.agentId ?? undefined,
               model: scope.model ?? undefined,
               permissionMode: scope.permissionMode ?? undefined,
@@ -1368,6 +1379,7 @@ export const storeOperations: StoreOperations = {
         this.draftProjectId.set(projectId);
         this.draftIsolateWorktree.set(Boolean(projectId) && isolate);
         this.draftWorktree.set(projectId && worktree ? worktree : null);
+        this.draftReferences.update((items) => items.filter((item) => item.projectId !== projectId));
       });
       this.workbench.syncWorkspaceOwner();
       return true;
@@ -1376,6 +1388,7 @@ export const storeOperations: StoreOperations = {
     const home = this.homeId();
     if (!client || !home) return false;
     try {
+      const references = this.effectiveReferences().filter((item) => item.projectId !== projectId);
       const raw = await client.rpc<unknown>("conversations.bindProject", {
         homeId: home,
         conversationId,
@@ -1383,6 +1396,7 @@ export const storeOperations: StoreOperations = {
         projectId,
         isolate: Boolean(projectId) && isolate,
         ...(projectId && worktree ? { worktreePath: worktree.path, worktreeBranch: worktree.branch } : {}),
+        referenceProjects: projectId ? references : [],
       });
       if (client !== this.client || home !== this.homeId()) return false;
       this.applyScope(conversationId, raw);
@@ -1392,6 +1406,51 @@ export const storeOperations: StoreOperations = {
       if (client === this.client) {
         this.showNotice(t("store.failed.bindProject", { message: messageOf(error) }));
       }
+      return false;
+    }
+  }
+,
+  async setReferenceProjects(this: FoveaStore, references: ProjectReference[]): Promise<boolean> {
+    const primary = this.effectiveProject();
+    const unique = new Set<string>();
+    const normalized = references
+      .filter((item) => {
+        if (item.projectId !== primary?.id || primary === null) {
+          if (unique.has(item.projectId)) return false;
+          unique.add(item.projectId);
+          return true;
+        }
+        return false;
+      })
+      .map((item) => ({ projectId: item.projectId, access: item.access === "writable" ? "writable" as const : "read_only" as const }));
+    if (!primary) {
+      if (normalized.length) this.showNotice(t("store.referencesNeedProject"));
+      return normalized.length === 0;
+    }
+    const conversationId = this.conversationId();
+    if (!conversationId) {
+      this.draftReferences.set(normalized);
+      return true;
+    }
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return false;
+    const worktree = this.effectiveWorktree();
+    try {
+      const raw = await client.rpc<unknown>("conversations.bindProject", {
+        homeId: home,
+        conversationId,
+        workspaceGeneration: this.conversation()?.workspaceGeneration ?? 0,
+        projectId: primary.id,
+        isolate: false,
+        ...(worktree ? { worktreePath: worktree.path, worktreeBranch: worktree.branch ?? "" } : {}),
+        referenceProjects: normalized,
+      });
+      if (client !== this.client || home !== this.homeId()) return false;
+      this.applyScope(conversationId, raw);
+      return true;
+    } catch (error) {
+      if (client === this.client) this.showNotice(t("store.failed.bindProject", { message: messageOf(error) }));
       return false;
     }
   }
@@ -1808,6 +1867,7 @@ export const storeOperations: StoreOperations = {
     this.draftProjectId.set(null);
     this.draftIsolateWorktree.set(false);
     this.draftWorktree.set(null);
+    this.draftReferences.set([]);
     this.draftModel.set(null);
     this.draftPermissionMode.set(null);
     this.conversationId.set(targetId);
@@ -1852,6 +1912,32 @@ export const storeOperations: StoreOperations = {
     this.touch();
   }
 
+,
+  async refreshConversationScope(this: FoveaStore, conversationId: string): Promise<void> {
+    const client = this.client;
+    const home = this.homeId();
+    if (!client || !home) return;
+    try {
+      const raw = await client.rpc<unknown[]>("conversations.list", { homeId: home });
+      if (client !== this.client || home !== this.homeId()) return;
+      const found = parseConversations(raw).find((item) => item.id === conversationId);
+      if (!found) return;
+      this.conversations.update((items) => items.map((item) =>
+        item.id === found.id
+          ? {
+              ...item,
+              projectId: found.projectId,
+              worktreePath: found.worktreePath,
+              worktreeBranch: found.worktreeBranch,
+              workspaceGeneration: found.workspaceGeneration,
+            }
+          : item,
+      ));
+      if (this.conversationId() === conversationId) this.workbench.syncWorkspaceOwner();
+    } catch {
+      // A scope refresh is supplemental; the run stream reports real prompt failures.
+    }
+  }
 ,
   async loadRuns(this: FoveaStore,
     homeId: string,
@@ -2133,6 +2219,7 @@ export const storeOperations: StoreOperations = {
       projectId: string | null;
       isolate: boolean;
       worktree?: { path: string; branch: string } | null;
+      references?: ProjectReference[];
       model: string | null;
       permissionMode: PermissionMode | null;
     };
@@ -3066,7 +3153,9 @@ export const storeOperations: StoreOperations = {
     if (scratch) this.setDraft(scratch, "");
     this.setDraft(activeKey, "");
     const snapshot = await this.captureRunSnapshot(target);
-    return this.launchPrompt(target, trimmed, snapshot) ? "prompted" : "ignored";
+    const launched = this.launchPrompt(target, trimmed, snapshot);
+    if (launched) setTimeout(() => { void this.refreshConversationScope(conversationId); }, 250);
+    return launched ? "prompted" : "ignored";
   }
 ,
   async applyNewScope(this: FoveaStore,
@@ -3076,6 +3165,7 @@ export const storeOperations: StoreOperations = {
       projectId: string | null;
       isolate: boolean;
       worktree?: { path: string; branch: string } | null;
+      references?: ProjectReference[];
       model: string | null;
       permissionMode: PermissionMode | null;
     },
@@ -3097,6 +3187,7 @@ export const storeOperations: StoreOperations = {
           ...(scope.projectId && scope.worktree
             ? { worktreePath: scope.worktree.path, worktreeBranch: scope.worktree.branch }
             : {}),
+          ...(scope.references ? { referenceProjects: scope.references } : {}),
         });
         if (client !== this.client) return false;
         this.applyScope(conversationId, raw);
@@ -3127,6 +3218,7 @@ export const storeOperations: StoreOperations = {
       projectId: string | null;
       isolate: boolean;
       worktree?: { path: string; branch: string } | null;
+      references?: ProjectReference[];
       model: string | null;
       permissionMode: PermissionMode | null;
     },

@@ -411,16 +411,16 @@ test("defaults to the first available Agent and remembers choices per conversati
 
 test("reading anchors and display preferences survive preference round trips", () => {
   const prefs = initialPrefs();
-  expect(prefs.chatWidth).toBe("comfortable");
-  expect(prefs.showMachineActivity).toBe(true);
+  expect(prefs.chatWidth).toBe(800);
+  expect(prefs.showMachineActivity).toBe(false);
   expect(prefs.showComposerContext).toBe(true);
   expect(prefs.notificationsEnabled).toBe(false);
   prefs.readingPositions = {
     "h1:c1": { index: 7, offset: 16, rowKey: "msg-12" },
     "h1:c2": { index: 3, offset: -8 },
   };
-  prefs.chatWidth = "wide";
-  prefs.showMachineActivity = false;
+  prefs.chatWidth = 971;
+  prefs.showMachineActivity = true;
   prefs.showComposerContext = false;
   prefs.notificationsEnabled = true;
   prefs.agentConfigByConversation = { "h1:c1": { thought_level: "high" } };
@@ -430,8 +430,8 @@ test("reading anchors and display preferences survive preference round trips", (
   prefs.rightWidth = 420;
   const restored = parsePrefs(serializePrefs(prefs));
   expect(restored.readingPositions).toEqual(prefs.readingPositions);
-  expect(restored.chatWidth).toBe("wide");
-  expect(restored.showMachineActivity).toBe(false);
+  expect(restored.chatWidth).toBe(971);
+  expect(restored.showMachineActivity).toBe(true);
   expect(restored.showComposerContext).toBe(false);
   expect(restored.notificationsEnabled).toBe(true);
   expect(restored.agentConfigByConversation).toEqual({ "h1:c1": { thought_level: "high" } });

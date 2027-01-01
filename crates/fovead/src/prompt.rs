@@ -49,6 +49,32 @@ pub(crate) fn agent_prompt_text(
     Ok(agent_text)
 }
 
+/// Lists referenced projects and their explicit access level for the agent.
+pub(crate) fn reference_prompt_context(
+    store: &Store,
+    home_id: &str,
+    references: &[fovea_store::ProjectReference],
+) -> Result<Option<String>> {
+    if references.is_empty() {
+        return Ok(None);
+    }
+    let mut context = String::from("[Projects in context]\n");
+    for reference in references {
+        let project = store.get_project(home_id, &reference.project_id)?;
+        let access = if reference.access == "writable" {
+            "writable: user authorized changes in this project"
+        } else {
+            "read-only: inspect and cite only, do not modify files or Git state"
+        };
+        context.push_str(&format!(
+            "- {}: {} ({})\n",
+            project.name, project.path, access
+        ));
+    }
+    context.push_str("[User message]\n");
+    Ok(Some(context))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +90,45 @@ mod tests {
             agent_prompt_text(&store, &home.id, &line, "/review src").unwrap(),
             "/review src"
         );
+    }
+
+    #[test]
+    fn reference_context_exposes_paths_and_access_levels() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let home = store.default_home().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let read = store
+            .create_project(&home.id, "Read repo", first.to_str().unwrap())
+            .unwrap();
+        let write = store
+            .create_project(&home.id, "Write repo", second.to_str().unwrap())
+            .unwrap();
+        let context = reference_prompt_context(
+            &store,
+            &home.id,
+            &[
+                fovea_store::ProjectReference {
+                    project_id: read.id,
+                    access: "read_only".into(),
+                },
+                fovea_store::ProjectReference {
+                    project_id: write.id,
+                    access: "writable".into(),
+                },
+            ],
+        )
+        .unwrap()
+        .unwrap();
+        assert!(context.contains("[Projects in context]"));
+        assert!(context.contains("Read repo"));
+        assert!(context.contains("read-only"));
+        assert!(context.contains("Write repo"));
+        assert!(context.contains("writable"));
+        assert!(context.contains("[User message]"));
     }
 
     #[test]

@@ -12,15 +12,10 @@ export const dimLevels = {
   ghost: 0.2,
 } as const;
 
-export const chatWidths = { comfortable: 800, wide: 1040, full: 1400 } as const;
-export type ChatWidth = keyof typeof chatWidths;
-export const chatWidthOptions = [
-  { value: "comfortable", title: "舒适" },
-  { value: "wide", title: "宽幅" },
-  { value: "full", title: "铺满" },
-];
-export function chatWidthMax(width: ChatWidth): number {
-  return chatWidths[width];
+export type ChatWidth = number;
+export const readingWidth = { min: 360, initial: 800, max: 4096 } as const;
+export function validReadingWidth(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= readingWidth.min && value <= readingWidth.max;
 }
 
 export const modes = [

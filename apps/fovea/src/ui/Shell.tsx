@@ -4,12 +4,10 @@ import { TitleBar } from "nsh/base";
 import type { JSX, ViewRef } from "nsh";
 import { DirectiveDialog, InstructionDetailDialog } from "./Attention";
 import { IconButton } from "./atoms";
-import { AttentionGate } from "./attention/AttentionGate";
-import { attentionGateAvailable } from "./attention/selection";
 import { CommandPalette } from "./CommandPalette";
 import { openMessageMenu } from "./ContextMenu";
 import { KeyboardShortcuts } from "./KeyboardShortcuts";
-import { ConnectDialog, HomeDialog, ResetSessionDialog, ReturnNoteDialog, StashDialog } from "./dialogs";
+import { ConnectDialog, ResetSessionDialog, ReturnNoteDialog, StashDialog } from "./dialogs";
 import { Conversation } from "./Conversation";
 import { MergeDialog } from "./Merge";
 import type { MergeSeed } from "./Merge";
@@ -45,7 +43,6 @@ export function Shell(props: { store: FoveaStore }) {
     rightOpen.set(false);
   };
   const connectOpen = signal(false);
-  const homeOpen = signal(false);
   const stashOpen = signal(false);
   const directiveOpen = signal(false);
   const palette = signal<"commands" | "files" | null>(null);
@@ -55,27 +52,10 @@ export function Shell(props: { store: FoveaStore }) {
   const spotlight = store.spotlight;
   const composerFocus = signal(0);
   const instructionId = signal<string | null>(null);
-  let evidenceOpenedForDecision = false;
   const openDecision = (id: string) => {
+    if (compact()) { rightOpen.set(false); mobileNav.set(true); }
+    else sidebarHidden.set(false);
     instructionId.set(id);
-    if (compact()) {
-      mobileNav.set(false);
-      rightOpen.set(false);
-      return;
-    }
-    if (!rightOpen()) {
-      rightOpen.set(true);
-      evidenceOpenedForDecision = true;
-      store.rightTab.set("overview");
-    }
-    wideInspector.set(false);
-  };
-  const closeDecision = () => {
-    instructionId.set(null);
-    if (evidenceOpenedForDecision) {
-      evidenceOpenedForDecision = false;
-      rightOpen.set(false);
-    }
   };
   const returnNoteOpen = signal(false);
   const resetSessionOpen = signal(false);
@@ -86,7 +66,6 @@ export function Shell(props: { store: FoveaStore }) {
   const dialogOpen = () =>
     directiveOpen() ||
     mergeSeed() !== null ||
-    homeOpen() ||
     connectOpen() ||
     stashOpen() ||
     returnNoteOpen() ||
@@ -109,7 +88,6 @@ export function Shell(props: { store: FoveaStore }) {
     if (prDetailOpen()) return "pr";
     if (returnNoteOpen()) return "return";
     if (stashOpen()) return "stash";
-    if (homeOpen()) return "home";
     if (connectOpen()) return "connect";
     return null;
   };
@@ -189,6 +167,7 @@ export function Shell(props: { store: FoveaStore }) {
       f: () => {
         if (!overlayOpen()) toggleSpotlight();
       },
+      "mod+n": () => { if (!overlayOpen()) startBlank(); },
       "shift+/": toggleShortcuts,
       "mod+/": toggleShortcuts,
       "ctrl+/": toggleShortcuts,
@@ -211,12 +190,6 @@ export function Shell(props: { store: FoveaStore }) {
             store.beginBranch(last.id);
             if (store.draftParentId() && store.conversationId() === null) {
               store.showNotice(t("notice.forkedMessage"));
-            }
-          },
-          onBlankBranch: () => {
-            store.beginBranch();
-            if (store.draftParentId() && store.conversationId() === null) {
-              store.showNotice(t("notice.blankFork"));
             }
           },
           onPark: () => stashOpen.set(true),
@@ -246,13 +219,13 @@ export function Shell(props: { store: FoveaStore }) {
         return;
       }
       if (modalPage() !== null) return;
+      if (instructionId() !== null) { instructionId.set(null); return; }
       if (compact() && mobileNav()) { mobileNav.set(false); return; }
       if (compact() && rightOpen() && !settingsOpen()) { closeInspector(); return; }
       if (settingsOpen()) {
         settingsOpen.set(false);
         return;
       }
-      if (instructionId() !== null) instructionId.set(null);
     },
     { when: "notEditing" },
   );
@@ -280,7 +253,6 @@ export function Shell(props: { store: FoveaStore }) {
     exitSpeed: "instant",
   });
 
-  let drag: { x: number; y: number } | null = null;
   const toggleSidebar = () => {
     if (compact()) {
       closeInspector();
@@ -316,20 +288,6 @@ export function Shell(props: { store: FoveaStore }) {
   };
   const commands = (): PaletteCommand[] => [
     {
-      id: "new-branch",
-      label: t("command.blank"),
-      hint: online() ? undefined : t("composer.offline"),
-      icon: "⑂",
-      keywords: ["blank", "child", "branch", "新分支", "子分支"],
-      disabled: !online() || !store.conversation(),
-      run: () => {
-        store.beginBranch();
-        if (store.draftParentId() && store.conversationId() === null) {
-          store.showNotice(t("notice.blankFork"));
-        }
-      },
-    },
-    {
       id: "park",
       label: t("dialog.stash.title"),
       hint: "P",
@@ -342,7 +300,8 @@ export function Shell(props: { store: FoveaStore }) {
       label: t("dialog.think.title"),
       hint: "T",
       icon: "✳",
-      keywords: ["think", "contemplate", "沉思"],
+      disabled: !online(),
+      keywords: ["think", "contemplate", "blank", "沉思"],
       run: startBlank,
     },
     {
@@ -479,31 +438,24 @@ export function Shell(props: { store: FoveaStore }) {
     });
   };
 
-  const openBranch = (seed: { messageId?: string } | null) => {
-    if (seed?.messageId) {
-      store.beginBranch(seed.messageId);
-      focusComposer();
-      return;
-    }
-    startBlank();
-  };
-
   const sidebar = (onNavigate?: () => void): JSX.Element => (
-    <Sidebar
+    <If when={instructionId() !== null} else={
+      <Sidebar
       store={store}
-      onOpenBranch={() => { onNavigate?.(); openBranch(null); }}
       onOpenThink={() => { onNavigate?.(); startBlank(); }}
       onOpenStash={() => { onNavigate?.(); stashOpen.set(true); }}
       onOpenDirective={() => { onNavigate?.(); directiveOpen.set(true); }}
       onOpenPalette={() => { onNavigate?.(); palette.set("commands"); }}
-      activeInstructionId={instructionId()}
-      onOpenInstruction={(id) => { onNavigate?.(); openDecision(id); }}
+      onOpenInstruction={openDecision}
       onFocusComposer={() => { if (instructionId() !== null) instructionId.set(null); focusComposer(); }}
       onOpenSettings={() => { onNavigate?.(); openSettings("appearance"); }}
       onOpenAgents={() => { onNavigate?.(); openSettings("workspace"); }}
       onOpenShortcuts={() => { onNavigate?.(); toggleShortcuts(); }}
       onNavigate={onNavigate}
     />
+    }>
+      <InstructionDetailDialog store={store} instructionId={instructionId() ?? ""} onClose={() => instructionId.set(null)} />
+    </If>
   );
 
   return (
@@ -531,17 +483,12 @@ export function Shell(props: { store: FoveaStore }) {
           onOpenPalette={() => palette.set("commands")}
           onToggleSidebar={toggleSidebar}
           onToggleRight={toggleRight}
-          onOpenHome={() => homeOpen.set(true)}
           onOpenConnect={() => connectOpen.set(true)}
           onOpenThink={startBlank}
           onOpenStash={() => stashOpen.set(true)}
-          onOpenBranch={() => openBranch(null)}
           onOpenDirective={() => directiveOpen.set(true)}
         />
 
-        <If when={!settingsOpen() && instructionId() === null && attentionGateAvailable()}>
-          <AttentionGate store={store} onOpen={openDecision} />
-        </If>
 
         <View class="relative flex-1 min-h-0 flex-row">
           <If
@@ -603,25 +550,8 @@ export function Shell(props: { store: FoveaStore }) {
                       class="flex-1 min-w-0 min-h-0 flex-col bg-background focus-visible:ring-2 focus-visible:ring-ring"
                       style={transitionStyle("background-color", "normal")}
                     >
-                      <If
-                        when={instructionId() !== null}
-                        else={
                           <View
                             class="flex-1 min-h-0 flex-row"
-                            onMouseMove={(event) => {
-                              if (event.pressedButton !== "right") drag = null;
-                              else drag ??= event.pagePosition;
-                            }}
-                            onMouseLeave={() => { drag = null; }}
-                            onMouseUp={(event) => {
-                              const start = drag;
-                              drag = null;
-                              if (!start || event.button !== "right") return;
-                              const dx = event.pagePosition.x - start.x;
-                              if (dx > 64 && dx > 2 * Math.abs(event.pagePosition.y - start.y)) {
-                                store.beginBranch();
-                              }
-                            }}
                           >
                             <Conversation
                               store={store}
@@ -629,22 +559,12 @@ export function Shell(props: { store: FoveaStore }) {
                               onResetSession={() => resetSessionOpen.set(true)}
                               onOpenWorkspaceSettings={() => openSettings("workspace")}
                               compact={compact()}
-                              onOpenBranch={(seed) => openBranch(seed)}
                               onOpenPark={() => stashOpen.set(true)}
                               onMergeParent={openMerge}
                               focusRequest={composerFocus}
                               onAreaFocus={(next) => { area = next; }}
-                              onOpenInstruction={openDecision}
                             />
                           </View>
-                        }
-                      >
-                        <InstructionDetailDialog
-                          store={store}
-                          instructionId={instructionId() ?? ""}
-                          onClose={closeDecision}
-                        />
-                      </If>
                     </View>
                   </ResizablePanel>
 
@@ -691,7 +611,6 @@ export function Shell(props: { store: FoveaStore }) {
               section={settingsSection()}
               onSection={(section) => settingsSection.set(section)}
               onOpenConnect={() => connectOpen.set(true)}
-              onOpenHome={() => homeOpen.set(true)}
             />
           </If>
 
@@ -703,7 +622,6 @@ export function Shell(props: { store: FoveaStore }) {
             >
               <View class="h-12 shrink-0 flex-row items-center gap-2 border-b border-rule-soft px-3">
                 <IconButton testID="compact-nav-close" onPress={() => mobileNav.set(false)} label={t("common.back")} mark="←" />
-                <Text class="text-(--size-title) font-semibold text-ink">{store.home()?.name ?? ""}</Text>
               </View>
               <View class="flex-1 min-h-0">{sidebar(() => mobileNav.set(false))}</View>
             </View>
@@ -726,7 +644,6 @@ export function Shell(props: { store: FoveaStore }) {
         open={connectOpen()}
         onOpenChange={(open) => connectOpen.set(open)}
       />
-      <HomeDialog store={store} open={homeOpen()} onOpenChange={(open) => homeOpen.set(open)} />
       <StashDialog store={store} open={stashOpen()} onOpenChange={(open) => stashOpen.set(open)} />
       <ReturnNoteDialog
         store={store}

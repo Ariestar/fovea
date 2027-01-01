@@ -2575,3 +2575,23 @@ fn attention_prioritizes_a_human_decision_that_blocks_more_downstream_work() {
     assert_eq!(human[0]["id"], blocking.as_str());
     assert_eq!(human[1]["id"], no_dependents.as_str());
 }
+
+#[test]
+fn legacy_homes_consolidate_into_one_scheduler_workspace() {
+    let db = TempDb::new("consolidate");
+    let mut s = db.open();
+    let first = create_basic(&mut s, "home-a", "Primary work");
+    let second = create_basic(&mut s, "home-b", "Legacy work");
+    s.consolidate_homes("home-a").unwrap();
+    let listed = ok(&mut s, "home-a", "instructions.list", json!({}));
+    let ids = listed["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(ids.contains(&first.as_str()));
+    assert!(ids.contains(&second.as_str()));
+    let legacy = ok(&mut s, "home-b", "instructions.list", json!({}));
+    assert_eq!(legacy["instructions"], json!([]));
+}

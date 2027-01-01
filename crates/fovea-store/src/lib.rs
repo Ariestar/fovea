@@ -51,7 +51,7 @@ pub use error::StoreError;
 pub use execution::RunHistoryPage;
 pub use model::{
     AgentProfile, AgentSession, ConversationScope, Home, Line, MergeRecord, Message, MessageRole,
-    MessageSearchHit, Project, QueuedPromptRecord, RunRecord, RunStatus,
+    MessageSearchHit, Project, ProjectReference, QueuedPromptRecord, RunRecord, RunStatus,
 };
 pub use queue::{QueuedConfigValue, QueuedPromptRequest};
 pub use store::{CREDENTIALS_FILE_NAME, ExportSummary, ImportSummary, MessageHistoryPage, Store};

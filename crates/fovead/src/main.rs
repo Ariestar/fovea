@@ -92,6 +92,9 @@ async fn main() -> Result<()> {
     seed_agents(&mut store, &config.agents)?;
     config.validate_workers(&store)?;
     let mut scheduler = fovea_scheduler::Scheduler::open(config.data_dir.join("scheduler.db"))?;
+    let workspace_id = store.default_home()?.id;
+    scheduler.consolidate_homes(&workspace_id)?;
+    fovead::rpc::consolidate_attention_metadata(store.data_root(), &workspace_id)?;
     config.apply_grants(&mut scheduler)?;
     let db = Arc::new(Mutex::new(State { store, scheduler }));
     let sessions = Sessions::with_session_sink({

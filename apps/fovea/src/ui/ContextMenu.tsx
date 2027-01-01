@@ -22,7 +22,6 @@ export interface MessageMenuOptions {
   canBranch: boolean;
   onCopy: () => void;
   onForkMessage: () => void;
-  onBlankBranch: () => void;
   onPark: () => void;
 }
 export function messageMenuItems(options: MessageMenuOptions): (MenuItem | false)[] {
@@ -32,10 +31,6 @@ export function messageMenuItems(options: MessageMenuOptions): (MenuItem | false
     options.canBranch && {
       label: t("menu.forkMessage"),
       onSelect: options.onForkMessage,
-    },
-    options.canBranch && {
-      label: t("menu.blankFork"),
-      onSelect: options.onBlankBranch,
     },
     options.canBranch && { type: "separator" as const },
     { label: t("menu.park"), onSelect: options.onPark },
@@ -60,7 +55,6 @@ export interface WorkspaceMenuOptions {
   onRename: () => void;
   onDelete: () => void;
   onNewFile?: () => void;
-  stage?: { staged: boolean; onToggle: () => void };
 }
 
 /** Native file context menu for the workspace explorer. */
@@ -70,14 +64,6 @@ export function openWorkspaceMenu(options: WorkspaceMenuOptions): void {
       ? [{ label: t("workspace.newFileHere"), onSelect: options.onNewFile }]
       : [{ label: t("workspace.open"), onSelect: options.onOpen }]),
     { label: t("menu.copyPath"), onSelect: options.onCopyPath },
-    ...(options.stage
-      ? [
-          {
-            label: options.stage.staged ? t("workspace.unstageShort") : t("workspace.stageShort"),
-            onSelect: options.stage.onToggle,
-          },
-        ]
-      : []),
     ...(options.canEdit
       ? [
           { type: "separator" as const },

@@ -14,8 +14,8 @@ function joined(app: App): string {
 }
 
 async function connect(app: App): Promise<void> {
-  await app.waitFor("id:home-chip");
-  await app.waitUntil(() => joined(app).includes("Studio"));
+  await app.waitFor("id:project-chip");
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
 }
 
 test("Sidebar renders the branch hierarchy and selects a child branch", async () => {
@@ -91,15 +91,15 @@ test("closing directive details clears the source marker without changing the dr
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", reducedMotion: true });
   await connect(app);
   await app.type("id:composer", "preserve this draft");
-  const source = "id:attention-gate-open";
+  const source = "id:attention-item-instr_docs";
   await app.waitFor(source);
   await app.press(source);
   await app.waitFor("id:instruction-detail-title");
-  expect(app.shows("id:attention-gate")).toBe(false);
+  expect(app.shows("id:attention-needs")).toBe(false);
   await app.keyboard.press("escape");
   await app.waitFor("id:instruction-detail-title", { state: "gone" });
-  await app.waitFor("id:attention-gate");
-  expect(app.shows("id:attention-gate-open")).toBe(true);
+  await app.waitFor("id:attention-needs");
+  expect(app.shows("id:attention-item-instr_docs")).toBe(true);
   expect(app.value("id:composer")).toBe("preserve this draft");
 });
 
@@ -289,10 +289,7 @@ test("Composer switches model and permission mode, and binds a project worktree"
   await app.waitFor("id:project-option-project_docs");
   await app.press("id:project-option-project_docs");
   await app.waitUntil(() => app.texts("id:project-chip").join(" ").includes("docs-site"));
-  await app.press("id:worktree-chip");
-  await app.waitFor("id:context-worktree-new");
-  await app.press("id:context-worktree-new");
-  await app.waitUntil(() => app.texts("id:context-worktree").join(" ").includes("fovea/line_attention"));
+  expect(app.shows("id:worktree-chip")).toBe(false);
   expect(app.texts("id:project-chip").join(" ")).toContain("docs-site");
 });
 
@@ -501,7 +498,7 @@ test("Files rename an open file and delete it only after explicit confirmation",
   await app.waitFor("id:workspace-entry-GUIDE.md", { state: "gone" });
 });
 
-test("Git tab stages, unstages, commits and attaches review notes to reply", async () => {
+test("Git tab only reads changes and attaches review notes to reply", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
   await app.waitUntil(() => joined(app).includes("Attention shell"));
@@ -518,79 +515,7 @@ test("Git tab stages, unstages, commits and attaches review notes to reply", asy
   await app.waitUntil(() => (app.value("id:composer") ?? "").includes("[Code review notes]"));
   expect(app.value("id:composer")).toContain("src/main.ts");
 
-  await app.press("id:git-stage-all");
-  await app.waitFor("id:git-unstage-src/main.ts");
-  await app.waitFor("id:git-unstage-all");
-  await app.press("id:git-unstage-all");
-  await app.waitFor("id:git-stage-src/main.ts");
-  await app.press("id:git-stage-src/main.ts");
-  await app.waitFor("id:git-unstage-src/main.ts");
-  await app.press("id:git-unstage-src/main.ts");
-  await app.waitFor("id:git-stage-src/main.ts");
-  await app.press("id:git-stage-src/main.ts");
-  await app.waitFor("id:git-unstage-src/main.ts");
-
-  await app.type("id:git-commit-message", "fix: verify git review flow");
-  await app.press("id:git-commit");
-  await app.waitUntil(() => joined(app).includes("Working tree clean"));
-  expect(joined(app)).toContain("0 staged");
-  await app.waitFor("id:git-push");
-  await app.press("id:git-push");
-  await app.waitFor("id:git-push", { state: "gone" });
-});
-
-test("Git branch menu blocks switching a dirty tree and switches after committing", async () => {
-  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
-  await connect(app);
-  await app.waitUntil(() => joined(app).includes("Attention shell"));
-  await app.press("id:toggle-right");
-  await app.press("id:right-tab-git");
-  await app.waitFor("id:git-branch-menu");
-  expect(app.texts("id:git-branch-menu").join(" ")).toContain("feat/attention-shell");
-  await app.waitFor("id:git-pr-status");
-  await app.waitUntil(() => app.texts("id:git-pr-checks").join(" ").includes("2/3"));
-
-  await app.press("id:git-branch-menu");
-  await app.waitFor("id:git-branch-option-main");
-  await app.press("id:git-branch-option-main");
-  await app.waitUntil(() => joined(app).includes("uncommitted changes"));
-  expect(app.texts("id:git-branch-menu").join(" ")).toContain("feat/attention-shell");
-
-  await app.press("id:git-stage-src/main.ts");
-  await app.waitFor("id:git-unstage-src/main.ts");
-  await app.type("id:git-commit-message", "chore: clean before switch");
-  await app.press("id:git-commit");
-  await app.waitUntil(() => joined(app).includes("Working tree clean"));
-  await app.press("id:git-branch-menu");
-  await app.waitFor("id:git-branch-option-main");
-  await app.press("id:git-branch-option-main");
-  await app.waitUntil(() => app.texts("id:git-branch-menu").join(" ").includes("main"));
-  expect(app.texts("id:git-branch-menu").join(" ")).not.toContain("feat/attention-shell");
-});
-
-test("Git branch manager renames the current branch and safely deletes another", async () => {
-  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
-  await connect(app);
-  await app.waitUntil(() => joined(app).includes("Attention shell"));
-  await app.press("id:toggle-right");
-  await app.press("id:right-tab-git");
-  await app.waitFor("id:git-branch-menu");
-  await app.press("id:git-branch-manage-toggle");
-  await app.waitFor("id:git-branch-rename-input");
-  await app.clear("id:git-branch-rename-input");
-  await app.type("id:git-branch-rename-input", "feat/renamed");
-  await app.press("id:git-branch-rename");
-  await app.waitUntil(() => app.texts("id:git-branch-menu").join(" ").includes("feat/renamed"));
-  await app.waitFor("id:git-worktree-feat/renamed");
-  await app.press("id:git-worktree-prune");
-  await app.waitFor("id:git-branch-delete-main");
-  await app.press("id:git-branch-delete-main");
-  await app.waitFor("id:git-branch-delete-main");
-  await app.press("id:git-branch-delete-main");
-  await app.waitFor("id:git-branch-delete-main", { state: "gone" });
-  await app.press("id:git-branch-menu");
-  await app.waitUntil(() => app.shows("id:git-branch-option-feat/renamed"));
-  expect(app.shows("id:git-branch-option-main")).toBe(false);
+  for (const id of ["git-stage-all", "git-commit", "git-push", "git-pr-toggle", "git-branch-new-toggle", "git-hunk-stage"]) expect(app.shows(`id:${id}`)).toBe(false);
 });
 
 test("Git history lists recent commits and opens a commit patch", async () => {
@@ -615,13 +540,11 @@ test("Git history lists recent commits and opens a commit patch", async () => {
 test("full-page settings exposes conversation, shortcuts, connection, storage and about", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
-  await app.waitUntil(() => joined(app).includes("后台运行"));
+  await app.waitUntil(() => joined(app).includes("需要决定"));
   await app.press("id:open-settings");
   await app.waitFor("id:settings-page");
   await app.press("id:settings-tab-conversation");
-  await app.waitFor("id:setting-machine-activity");
-  await app.press("id:setting-machine-activity");
-  expect(app.accessibility("id:setting-machine-activity")?.selected).toBe(false);
+  await app.waitFor("id:setting-composer-context");
 
   await app.press("id:settings-tab-notifications");
   await app.waitFor("id:setting-notifications-enabled");
@@ -633,7 +556,7 @@ test("full-page settings exposes conversation, shortcuts, connection, storage an
 
   await app.press("id:settings-tab-connection");
   await app.waitFor("id:settings-open-connect");
-  expect(joined(app)).toContain("Studio");
+  expect(joined(app)).not.toContain("Studio");
   expect(joined(app)).toContain("已连接");
 
   await app.press("id:settings-tab-storage");
@@ -649,7 +572,7 @@ test("full-page settings exposes conversation, shortcuts, connection, storage an
   await app.press("id:settings-close");
   await app.waitFor("id:settings-page", { state: "gone" });
   expect(joined(app)).not.toContain("后台运行");
-  expect(joined(app)).toContain("待你处理");
+  expect(joined(app)).toContain("需要决定");
 });
 
 test("Workbench settings discovers and adds a local ACP adapter", async () => {
@@ -723,11 +646,7 @@ test("Workbench settings adds a project and an agent", async () => {
   expect(joined(app)).toContain("/workspace/fovea-demo");
 
   expect(app.shows("id:project-name-input")).toBe(false);
-  await app.press("id:project-new-toggle");
-  await app.type("id:project-name-input", "new-proj");
-  await app.type("id:project-path-input", "/workspace/new-proj");
-  await app.press("id:project-add");
-  await app.waitUntil(() => joined(app).includes("/workspace/new-proj"));
+  await app.waitFor("id:project-open-folder");
 
   await app.press("id:workbench-tab-agents");
   await app.press("id:agent-new-toggle");
@@ -735,37 +654,27 @@ test("Workbench settings adds a project and an agent", async () => {
   await app.type("id:agent-name-input", "Added Agent");
   await app.type("id:agent-executable-input", "/usr/local/bin/added-agent");
   await app.type("id:agent-model-input", "added-model");
-  await app.press("id:agent-project-option-2");
+  await app.press("id:agent-project-option-0");
   await app.press("id:agent-save");
   await app.waitUntil(() => joined(app).includes("Added Agent"));
   await app.press("id:settings-close");
   await app.waitUntil(() => !app.shows("id:workbench-tab-projects"));
 });
 
-test("A new Home can add a project and agent, create a branch, and send", async () => {
+test("Settings offers clone, rejects embedded credentials and supports adding an agent", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
   await app.waitUntil(() => joined(app).includes("Attention shell"));
-
-  await app.press("id:home-chip");
-  await app.waitFor("id:home-create-toggle");
-  await app.press("id:home-create-toggle");
-  await app.waitFor("id:home-name");
-  await app.type("id:home-name", "Fresh Home");
-  await app.press("id:home-create-submit");
-  await app.waitUntil(() => joined(app).includes("Fresh Home"));
-  await app.waitUntil(() => joined(app).includes("Claude Code"));
 
   await app.press("id:open-settings");
   await app.waitFor("id:open-workbench");
   await app.press("id:open-workbench");
   await app.waitFor("id:workbench-tab-projects");
   expect(app.shows("id:project-name-input")).toBe(false);
-  await app.press("id:project-new-toggle");
-  await app.type("id:project-name-input", "fresh-project");
-  await app.type("id:project-path-input", "/workspace/fresh-project");
-  await app.press("id:project-add");
-  await app.waitUntil(() => joined(app).includes("/workspace/fresh-project"));
+  await app.press("id:project-clone");
+  await app.type("id:project-url", "https://user@example.org/org/repo.git");
+  await app.press("id:project-clone");
+  await app.waitUntil(() => joined(app).includes("不含凭据"));
   await app.press("id:workbench-tab-agents");
   await app.press("id:agent-new-toggle");
   await app.waitFor("id:agent-name-input");
@@ -778,7 +687,7 @@ test("A new Home can add a project and agent, create a branch, and send", async 
   await app.press("id:settings-close");
   await app.waitUntil(() => !app.shows("id:workbench-tab-projects"));
 
-  await app.press("id:new-branch-top");
+  await app.press("id:open-think");
   await app.waitFor("id:blank-line");
   await app.press("id:rename-branch-title");
   await app.waitFor("id:rename-branch-input");
@@ -847,45 +756,30 @@ test("Terminal shortcut toggles the workspace without changing the draft", async
   expect(app.value("id:composer")).toBe("keep this");
 });
 
-test("A decision has one page-level entry and stays available when navigation closes", async () => {
+test("Decisions stay in the sidebar without replacing the conversation", async () => {
   const app = await open(ENTRY, { width: 1100, height: 760, platform: "windows", reducedMotion: true });
   await connect(app);
-  await app.waitFor("id:attention-gate-open");
-  expect(app.shows("id:attention-item-instr_docs")).toBe(false);
+  await app.waitFor("id:attention-item-instr_docs");
   expect(app.shows("id:conversation-decision")).toBe(false);
-  await app.press("id:toggle-sidebar");
-  await app.waitFor("id:attention-gate-open");
-  await app.press("id:attention-gate-open");
+  await app.press("id:attention-item-instr_docs");
   await app.waitFor("id:instruction-detail-title");
-  expect(app.shows("id:attention-gate")).toBe(false);
+  expect(app.shows("id:composer")).toBe(true);
+  expect(app.shows("id:attention-needs")).toBe(false);
 });
 
-test("Composer context selects a linked worktree for the conversation", async () => {
+test("Composer keeps worktree management hidden while the task uses the project checkout", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", reducedMotion: true });
   await connect(app);
-  await app.waitFor("id:worktree-chip");
-  await app.press("id:worktree-chip");
-  await app.waitFor("id:context-worktree-review_worktree");
-  await app.press("id:context-worktree-review_worktree");
-  await app.waitUntil(() => app.texts("id:context-worktree").join(" ").includes("review/worktree"));
-  await app.waitUntil(() => app.texts("id:context-branch").join(" ").includes("review/worktree"));
+  await app.waitFor("id:branch-chip");
+  expect(app.shows("id:worktree-chip")).toBe(false);
 });
 
-test("Composer context switches a clean checkout to another branch", async () => {
+test("Composer shows existing branches without a creation form", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", reducedMotion: true });
   await connect(app);
-  await app.press("id:toggle-right");
-  await app.press("id:right-tab-git");
-  await app.waitFor("id:git-stage-all");
-  await app.press("id:git-stage-all");
-  await app.type("id:git-commit-message", "chore: clean before context switch");
-  await app.press("id:git-commit");
-  await app.waitUntil(() => joined(app).includes("Working tree clean"));
-  await app.press("id:workspace-close");
   await app.press("id:branch-chip");
   await app.waitFor("id:context-branch-main");
-  await app.press("id:context-branch-main");
-  await app.waitUntil(() => app.texts("id:context-branch").join(" ").includes("main"));
+  expect(app.shows("id:context-new-branch")).toBe(false);
 });
 
 test("F6 cycles visible areas in both directions and skips closed panels", async () => {
@@ -1072,7 +966,6 @@ test("Compact workspace preserves title controls and routes decisions back to th
   const app = await open(ENTRY, { width: 600, height: 760, platform: "windows", reducedMotion: true });
   await connect(app);
   await app.press("id:toggle-right");
-  await app.waitFor("id:attention-gate-open");
   const toggle = app.layout("id:toggle-right")!;
   expect(app.layout("id:compact-workspace-page")!.y >= toggle.y + toggle.height).toBe(true);
   await app.press("id:toggle-sidebar");
@@ -1081,7 +974,8 @@ test("Compact workspace preserves title controls and routes decisions back to th
   await app.press("id:toggle-right");
   await app.waitFor("id:compact-workspace-page");
   expect(app.shows("id:compact-nav-page")).toBe(false);
-  await app.press("id:attention-gate-open");
+  await app.press("id:toggle-sidebar");
+  await app.press("id:attention-item-instr_docs");
   await app.waitFor("id:instruction-detail-title");
   expect(app.shows("id:compact-workspace-page")).toBe(false);
 });
@@ -1131,7 +1025,7 @@ test("Git review moves next to Changes when maximized", async () => {
   await app.press("id:git-filter-staged");
   await app.waitFor("id:git-change-src/main.ts", { state: "gone" });
   await app.press("id:git-filter-unstaged");
-  await app.waitFor("id:git-stage-src/main.ts");
+  await app.waitFor("id:git-change-src/main.ts");
 });
 
 
@@ -1147,4 +1041,49 @@ test("Branch history opens in the transcript without navigating away from the co
   expect(app.value("id:composer")).toBe("Keep this draft");
   await app.press("id:branch-activity-line_dark");
   await app.waitUntil(() => !joined(app).includes("暂无执行记录"));
+});
+
+test("Reading width follows both edges without moving the center", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.waitFor("id:reading-right");
+  const initial = app.layout("id:composer")!;
+  await app.drag("id:reading-right", { x: -72 });
+  await app.waitUntil(() => app.layout("id:composer")!.width < initial.width - 100);
+  const narrow = app.layout("id:composer")!;
+  expect(Math.abs(narrow.x * 2 + narrow.width - initial.x * 2 - initial.width) < 2).toBe(true);
+  await app.drag("id:reading-left", { x: -48 });
+  await app.waitUntil(() => app.layout("id:composer")!.width > narrow.width + 60);
+});
+
+test("Evidence follows a focused run and stays pinned when requested", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.waitFor("id:right-panel");
+  await app.waitFor("id:message-msg_a2");
+  for (let step = 0; step < 40 && !app.shows("id:overview-run-evidence"); step += 1) {
+    await app.keyboard.press("tab");
+  }
+  await app.waitFor("id:overview-run-evidence");
+  await app.waitFor("id:overview-run-diff-run-history-1");
+  await app.press("id:right-follow-toggle");
+  await app.waitUntil(() => app.texts("id:right-follow-label").join("").includes("已固定"));
+  await app.press("id:right-follow-toggle");
+  await app.waitUntil(() => app.texts("id:right-follow-label").join("").includes("跟随"));
+});
+
+test("Composer attaches reference projects read-only and allows explicit writable access", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:project-chip");
+  await app.waitFor("id:reference-project-project_docs");
+  await app.press("id:reference-project-project_docs");
+  await app.waitUntil(() => app.texts("id:reference-access-project_docs").join("").trim().length > 0);
+  expect(app.texts("id:reference-access-project_docs").join("")).toContain("只读");
+  expect(app.shows("id:context-references")).toBe(true);
+  await app.press("id:reference-access-project_docs");
+  await app.waitUntil(() => app.texts("id:reference-access-project_docs").join("").includes("可修改"));
+  await app.press("id:reference-project-project_docs");
+  await app.waitUntil(() => !app.shows("id:context-references"));
 });

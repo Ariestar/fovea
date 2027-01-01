@@ -55,6 +55,7 @@ interface FixtureScope {
   workspaceGeneration: number;
   worktreePath: string | null;
   worktreeBranch: string | null;
+  referenceProjects: { projectId: string; access: "read_only" | "writable" }[];
   agentId: string | null;
   model: string | null;
   permissionMode: "ask" | "full_access" | null;
@@ -761,7 +762,7 @@ export class FakeTransport implements TransportLike {
         this.requireHome(homeId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "conversationId", "projectId", "isolate", "worktreePath", "worktreeBranch", "workspaceGeneration"],
+          ["homeId", "conversationId", "projectId", "isolate", "worktreePath", "worktreeBranch", "referenceProjects", "workspaceGeneration"],
           "conversations.bindProject",
         );
         const line = this.line(String(params.conversationId ?? ""));
@@ -782,15 +783,36 @@ export class FakeTransport implements TransportLike {
         }
         const current = this.scopeOf(line.id);
         if ((params.workspaceGeneration ?? 0) !== current.workspaceGeneration) throw new Error("SCOPE_CHANGED");
+        let nextReferences = current.referenceProjects ?? [];
+        if ("referenceProjects" in params) {
+          if (!Array.isArray(params.referenceProjects)) throw new Error("referenceProjects must be project references");
+          const seen = new Set<string>();
+          nextReferences = params.referenceProjects.map((item) => {
+            if (!item || typeof item !== "object") throw new Error("invalid project reference");
+            const raw = item as Record<string, unknown>;
+            const id = typeof raw.projectId === "string" ? raw.projectId : "";
+            const access = raw.access;
+            if (!id || seen.has(id) || (access !== "read_only" && access !== "writable")) throw new Error("invalid project reference");
+            seen.add(id);
+            if (!this.projects.some((project) => project.id === id && project.homeId === homeId)) throw new Error("project not found");
+            return { projectId: id, access: access as "read_only" | "writable" };
+          });
+          if (nextReferences.some((item) => item.projectId === projectId)) throw new Error("primary project cannot also be a reference");
+          if (!projectId && nextReferences.length > 0) throw new Error("reference projects require a primary project");
+        } else if (!projectId) {
+          nextReferences = [];
+        }
+        if (nextReferences.some((item) => item.projectId === projectId)) throw new Error("primary project cannot also be a reference");
         const nextPath = isolate ? `/workspace/worktrees/${line.id}` : worktreePath;
         const nextBranch = isolate ? `fovea/${line.id}` : worktreeBranch;
-        const changed = current.projectId !== projectId || current.worktreePath !== nextPath || current.worktreeBranch !== nextBranch;
+        const changed = current.projectId !== projectId || current.worktreePath !== nextPath || current.worktreeBranch !== nextBranch || JSON.stringify(current.referenceProjects ?? []) !== JSON.stringify(nextReferences);
         const next: FixtureScope = {
           ...current,
           workspaceGeneration: current.workspaceGeneration + (changed ? 1 : 0),
           projectId,
           worktreePath: nextPath,
           worktreeBranch: nextBranch,
+          referenceProjects: nextReferences,
         };
         this.scopes.set(line.id, next);
         return { ...next };
@@ -1576,6 +1598,11 @@ export class FakeTransport implements TransportLike {
           })),
         };
       }
+      case "runDiff.get": {
+        this.rejectUnknownFields(params, ["runId"], "runDiff.get");
+        if (params.runId !== "run-history-1") return null;
+        return { rev: "aaaaaaa", params: { homeId: "home_studio", agentId: "agent_claude" } };
+      }
       case "git.snapshot": {
         this.requireHome(homeId);
         this.rejectUnknownFields(
@@ -1853,6 +1880,7 @@ export class FakeTransport implements TransportLike {
         projectId: null,
         worktreePath: null,
         worktreeBranch: null,
+        referenceProjects: [],
         agentId: null,
         model: null,
         permissionMode: null,

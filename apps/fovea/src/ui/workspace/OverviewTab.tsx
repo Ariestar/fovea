@@ -2,12 +2,17 @@ import { effect, Scroll, Text, untracked, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Badge, Glyph, Press, hint } from "../atoms";
 import type { FoveaStore } from "../../store";
+import { RunDiffView } from "../conversation/RunBlock";
 
 /** Evidence for the current workspace: changed files and pull-request checks only. */
 export function OverviewTab(props: { store: FoveaStore }) {
   const store = props.store;
   const git = store.workbench.gitStatus;
   const pr = store.workbench.gitPrStatus;
+  const evidenceRun = () => {
+    const id = store.evidenceRunId();
+    return id ? store.persistedRunsFor().find((run) => run.id === id) ?? null : null;
+  };
   const openGit = () => {
     store.rightTab.set("git");
     void store.workbench.loadGitDiff(null);
@@ -27,6 +32,12 @@ export function OverviewTab(props: { store: FoveaStore }) {
           <Text testID="workspace-evidence-error" class="text-(--size-label) text-danger">
             {store.workbench.workspaceError() ?? ""}
           </Text>
+        </If>
+        <If when={evidenceRun()}>
+          <View testID="overview-run-evidence" class="gap-1.5">
+            <Text class="text-(--size-label) font-medium text-ink">{t("overview.runEvidence")}</Text>
+            <RunDiffView store={store} runId={() => evidenceRun()!.id} testIDPrefix="overview-run-diff" height={180} />
+          </View>
         </If>
         <If when={git()?.isGit}>
           <View class="gap-1">

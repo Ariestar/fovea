@@ -2,8 +2,8 @@ import { open, test } from "nsh/test";
 
 test("renaming and dragging preserve the active shell and its close target", async () => {
   const app = await open("./src/testing/app-entry.tsx", { width: 1440, height: 900, platform: "windows" });
-  await app.waitFor("id:home-chip");
-  await app.waitUntil(() => app.texts().join("\n").includes("Studio"));
+  await app.waitFor("id:project-chip");
+  await app.waitUntil(() => app.texts().join("\n").includes("Attention shell"));
   await app.waitUntil(() => app.texts().join("\n").includes("Attention shell"));
   await app.press("id:toggle-right");
   await app.press("id:right-tab-terminal");

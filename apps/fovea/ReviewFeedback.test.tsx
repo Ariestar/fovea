@@ -2,7 +2,7 @@ import { expect, open, test } from "nsh/test";
 
 test("editor and Git feedback append together without replacing the draft", async () => {
   const app = await open("./src/testing/app-entry.tsx", { width: 1400, height: 900, platform: "windows" });
-  await app.waitFor("id:home-chip");
+  await app.waitFor("id:project-chip");
   await app.waitUntil(() => app.texts().join(" ").includes("Attention shell"));
   await app.type("id:composer", "Existing draft");
   await app.press("id:toggle-right");

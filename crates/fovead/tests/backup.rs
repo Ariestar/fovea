@@ -29,14 +29,21 @@ fn rpc_exports_and_imports_a_home_bundle_without_restarting() {
     let target = tempfile::tempdir().unwrap();
     let mut target_store = Store::open(target.path()).unwrap();
     let imported = rpc(&mut target_store, "homes.import", json!({"path": path})).unwrap();
-    assert_eq!(imported["home"]["id"], home);
     let homes = rpc(&mut target_store, "homes.list", json!({})).unwrap();
+    assert_eq!(homes.as_array().unwrap().len(), 1);
+    assert_eq!(imported["home"]["id"], homes[0]["id"]);
+    let lines = rpc(
+        &mut target_store,
+        "conversations.list",
+        json!({"homeId": homes[0]["id"]}),
+    )
+    .unwrap();
     assert!(
-        homes
+        lines
             .as_array()
             .unwrap()
             .iter()
-            .any(|item| item["id"] == home)
+            .any(|line| line["title"] == "Backup me")
     );
 }
 

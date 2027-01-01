@@ -23,7 +23,7 @@ function messageIds(app: App): string[] {
 }
 
 async function connect(app: App): Promise<void> {
-  await app.waitFor("id:home-chip");
+  await app.waitFor("id:project-chip");
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
 }
 

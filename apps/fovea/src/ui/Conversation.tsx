@@ -11,11 +11,10 @@ import { Glyph, Press } from "./atoms";
 import { MorphSource, openMorphPage } from "./Morph";
 import { transcriptBranches } from "./conversation/rows";
 import type { FoveaStore } from "../store";
-import { chatWidthMax } from "../theme";
+import { readingWidth } from "../theme";
 
 export interface ConversationProps {
   store: FoveaStore;
-  onOpenBranch: (seed: { messageId?: string } | null) => void;
   compact: boolean;
   /** Opens the Park panel supplied by Shell. */
   onOpenPark: () => void;
@@ -30,8 +29,6 @@ export interface ConversationProps {
   onResetSession?: () => void;
   /** Opens Workspace & Agents settings from the empty state. */
   onOpenWorkspaceSettings?: () => void;
-  /** Opens the full directive detail for an inline attention decision. */
-  onOpenInstruction?: (instructionId: string) => void;
 }
 
 interface ForkGesture {
@@ -209,12 +206,6 @@ export function Conversation(props: ConversationProps) {
       store.showNotice(t("conversation.forkNotice"));
     }
   };
-  const blankBranch = () => {
-    store.beginBranch();
-    if (store.draftParentId() && store.conversationId() === null) {
-      store.showNotice(t("conversation.blankForkNotice"));
-    }
-  };
   const openMenu = (messageId: string, at?: Point) => {
     const text = store.currentMessages().find((message) => message.id === messageId)?.text ?? "";
     openMessageMenu({
@@ -227,7 +218,6 @@ export function Conversation(props: ConversationProps) {
         );
       },
       onForkMessage: () => forkFromMessage(messageId),
-      onBlankBranch: blankBranch,
       onPark: props.onOpenPark,
     });
   };
@@ -291,9 +281,33 @@ export function Conversation(props: ConversationProps) {
     expandedTools.update((all) => ({ ...all, [callId]: value ?? !all[callId] }));
   };
 
+  const paneWidth = signal(0);
+  const widthHandle = (side: -1 | 1) => {
+    let origin = 0;
+    let width = 0;
+    return (
+      <View testID={side === -1 ? "reading-left" : "reading-right"}
+        class="absolute top-0 bottom-0 w-2 items-center justify-center opacity-0 hover:opacity-100"
+        style={{ cursor: "ew-resize", [side === -1 ? "left" : "right"]: Math.max(0, (paneWidth() - store.chatWidth()) / 2 - 4) }}
+        onStartShouldSetResponder={() => true}
+        onResponderGrant={(event) => {
+          origin = event.pageX;
+          width = Math.min(store.chatWidth(), paneWidth());
+        }}
+        onResponderMove={(event) => {
+          const next = Math.round(width + side * (event.pageX - origin) * 2);
+          store.chatWidth.set(Math.max(readingWidth.min, Math.min(next, Math.floor(paneWidth()), readingWidth.max)));
+        }}
+        onResponderRelease={() => store.setChatWidth(store.chatWidth())}
+        onResponderTerminate={() => store.setChatWidth(store.chatWidth())}>
+        <View class="h-12 w-0.5 rounded-full bg-muted-foreground" />
+      </View>
+    );
+  };
   return (
     <View
-      class="flex-1 min-w-0 flex-col bg-background"
+      class="relative flex-1 min-w-0 flex-col bg-background"
+      onLayout={({ bounds }) => paneWidth.set(bounds.size.width)}
       onMouseMove={onPaneMouseMove}
       onMouseUp={onPaneMouseUp}
       onMouseLeave={clearGesture}
@@ -364,7 +378,7 @@ export function Conversation(props: ConversationProps) {
               listRef = node;
             }}
             header={
-              <View class="w-full self-center" style={{ maxWidth: chatWidthMax(store.chatWidth()) }}>
+              <View class="w-full self-center" style={{ maxWidth: store.chatWidth() }}>
                 <ConversationOrigin
                   store={store}
                   onMergeParent={props.onMergeParent}
@@ -389,7 +403,7 @@ export function Conversation(props: ConversationProps) {
           </List>
         }
       >
-        <View testID="blank-line" class="flex-1 w-full self-center px-4 justify-end" style={{ maxWidth: 720 }}>
+        <View testID="blank-line" class="flex-1 w-full self-center px-4 justify-end" style={{ maxWidth: store.chatWidth() }}>
           <If
             when={store.parentOf()}
             else={
@@ -432,7 +446,7 @@ export function Conversation(props: ConversationProps) {
       </If>
 
       <View onFocusIn={() => props.onAreaFocus("composer")} class="shrink-0 items-center bg-background px-4 pt-2 pb-[calc(env(keyboard-inset-height)+14px)]">
-        <View class="w-full flex-col gap-2" style={{ maxWidth: rows().length ? chatWidthMax(store.chatWidth()) : 720 }}>
+        <View class="w-full flex-col gap-2" style={{ maxWidth: store.chatWidth() }}>
           <Composer
             store={store}
             onOpenPark={props.onOpenPark}
@@ -442,6 +456,10 @@ export function Conversation(props: ConversationProps) {
         </View>
       </View>
       <If when={!props.compact && !rows().length && !store.parentOf()}><View class="flex-1" /></If>
+      <If when={!props.compact && paneWidth() > readingWidth.min}>
+        {widthHandle(-1)}
+        {widthHandle(1)}
+      </If>
     </View>
   );
 }

@@ -22,7 +22,7 @@ function joined(app: App): string {
 
 test("closing the window with the local daemon attached hides to background and reopening restores it", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
-  await app.waitFor("id:home-chip");
+  await app.waitFor("id:project-chip");
   await app.waitUntil(() => joined(app).includes("Attention shell"));
   expect(app.window("main").state()?.visible).toBe(true);
 
@@ -45,7 +45,7 @@ test("closing the window with the local daemon attached hides to background and 
 test("explicit quit request exits the app with the local daemon running", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   if (!supportsLifecycleAssertions(app)) return;
-  await app.waitFor("id:home-chip");
+  await app.waitFor("id:project-chip");
   await app.waitUntil(() => joined(app).includes("Attention shell"));
   await app.quitRequest();
   expect(app.quit()).toBe(true);
@@ -54,7 +54,7 @@ test("explicit quit request exits the app with the local daemon running", async 
 test("explicit quit stops the owned daemon before exiting", async () => {
   const app = await open(LIFECYCLE, { width: 1200, height: 840, platform: "windows" });
   if (!supportsLifecycleAssertions(app)) return;
-  await app.waitFor("id:home-chip");
+  await app.waitFor("id:project-chip");
   await app.waitUntil(() => joined(app).includes("Attention shell"));
   expect(app.storage()["test.daemonStops"]).toBeUndefined();
   await app.window("main").pressClose();

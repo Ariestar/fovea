@@ -11,7 +11,8 @@
     "notifications": true,
     "process": {
       "execute": [
-        "fovead"
+        "fovead",
+        "git"
       ]
     },
     "network": {

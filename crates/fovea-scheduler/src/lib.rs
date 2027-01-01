@@ -264,7 +264,7 @@ mod model;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -436,6 +436,60 @@ impl Scheduler {
     ///
     /// Never reachable through [`Scheduler::rpc`]. Idempotent; re-granting
     /// refreshes the timestamp.
+    /// Moves all legacy Home-scoped scheduler rows into one workspace.
+    ///
+    /// Instruction IDs are globally unique. Condition and artifact keys that
+    /// collide across Homes abort the migration before anything is committed.
+    pub fn consolidate_homes(&mut self, canonical: &str) -> anyhow::Result<()> {
+        validate_home(canonical)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (table, sql) in [
+            (
+                "conditions",
+                "SELECT 1 FROM conditions a JOIN conditions b ON a.key = b.key WHERE a.home_id <> ?1 AND b.home_id = ?1 LIMIT 1",
+            ),
+            (
+                "artifact_versions",
+                "SELECT 1 FROM artifact_versions a JOIN artifact_versions b ON a.artifact_id = b.artifact_id AND a.version = b.version WHERE a.home_id <> ?1 AND b.home_id = ?1 LIMIT 1",
+            ),
+        ] {
+            let conflict = tx.query_row(sql, [canonical], |_| Ok(())).optional()?;
+            if conflict.is_some() {
+                anyhow::bail!("legacy scheduler {table} key conflict during workspace migration");
+            }
+        }
+        tx.execute(
+            "UPDATE instructions SET home_id = ?1 WHERE home_id <> ?1",
+            [canonical],
+        )?;
+        tx.execute(
+            "UPDATE conditions SET home_id = ?1 WHERE home_id <> ?1",
+            [canonical],
+        )?;
+        tx.execute(
+            "UPDATE artifact_versions SET home_id = ?1 WHERE home_id <> ?1",
+            [canonical],
+        )?;
+        tx.execute(
+            "UPDATE attempts SET home_id = ?1 WHERE home_id <> ?1",
+            [canonical],
+        )?;
+        tx.execute(
+            "UPDATE acceptance_records SET home_id = ?1 WHERE home_id <> ?1",
+            [canonical],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO permissions (home_id, capability, granted_at)
+             SELECT ?1, capability, granted_at FROM permissions WHERE home_id <> ?1",
+            [canonical],
+        )?;
+        tx.execute("DELETE FROM permissions WHERE home_id <> ?1", [canonical])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn grant_permission(&mut self, home_id: &str, capability: &str) -> anyhow::Result<()> {
         validate_home(home_id)?;
         self.write(|conn| engine::grant_permission(conn, home_id, capability))

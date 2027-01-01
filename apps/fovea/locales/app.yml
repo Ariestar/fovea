@@ -49,8 +49,8 @@ settings.nav.workspace:
   en: Workspace & Agents
   zh-CN: 工作区与 Agent
 settings.nav.connection:
-  en: Connection & Home
-  zh-CN: 连接与 Home
+  en: Connection
+  zh-CN: 连接
 settings.nav.storage:
   en: Storage & data
   zh-CN: 存储与数据
@@ -258,8 +258,8 @@ settings.about.boundary:
   en: Data boundary
   zh-CN: 数据边界
 settings.about.boundaryValue:
-  en: Local-first · isolated per Home
-  zh-CN: Local-first · 按 Home 隔离
+  en: Local storage
+  zh-CN: 本地存储
 
 common.back:
   en: Back
@@ -369,7 +369,7 @@ dialog.branch.selected:
   zh-CN: 已选 %{count} 条
 dialog.branch.newDefault:
   en: New branch
-  zh-CN: 新分支
+  zh-CN: 新对话
 dialog.branch.untitled:
   en: Untitled branch
   zh-CN: 未命名分支
@@ -485,7 +485,7 @@ worktree.running:
   en: Running
   zh-CN: 运行中
 worktree.needs:
-  en: Needs you
+  en: Needs attention
   zh-CN: 待处理
 worktree.parked:
   en: Parked
@@ -988,7 +988,7 @@ composer.forkDraft:
   zh-CN: 分叉草稿
 composer.blankDraft:
   en: New branch draft
-  zh-CN: 新分支草稿
+  zh-CN: 对话草稿
 composer.inheritedFrom:
   en: "%{kind} · from %{title}"
   zh-CN: "%{kind} · 承自 %{title}"
@@ -1439,7 +1439,7 @@ a11y.renameBranch:
   zh-CN: 重命名当前分支
 a11y.newBranch:
   en: New branch
-  zh-CN: 新分支
+  zh-CN: 新对话
 a11y.openWorktree:
   en: Open Worktree
   zh-CN: 打开 Worktree
@@ -1943,7 +1943,7 @@ sidebar.wake:
   en: Wake
   zh-CN: 恢复
 attention.needs:
-  en: Needs you
+  en: Needs attention
   zh-CN: 待你处理
 attention.machine:
   en: Quietly running
@@ -2129,14 +2129,14 @@ workbench.ledger.accountDetail:
   en: Login, plan and quota are not exposed by ACP
   zh-CN: ACP 未暴露登录、套餐与配额信息
 settings.storage.exportHome:
-  en: Home bundle
-  zh-CN: Home 备份
+  en: Backup
+  zh-CN: 备份
 settings.storage.export:
   en: Export
   zh-CN: 导出
 settings.storage.importHome:
-  en: Import Home
-  zh-CN: 导入 Home
+  en: Import backup
+  zh-CN: 导入备份
 settings.storage.import:
   en: Import
   zh-CN: 导入
@@ -2144,8 +2144,8 @@ settings.storage.exported:
   en: Exported bundle
   zh-CN: 已导出备份
 settings.storage.importDone:
-  en: Home bundle imported
-  zh-CN: 已导入 Home 备份
+  en: Backup imported
+  zh-CN: 已导入 备份
 settings.storage.exportFailed:
   en: "Export failed: %{message}"
   zh-CN: "导出失败：%{message}"
@@ -2428,3 +2428,63 @@ sidebar.expandBranch:
 sidebar.collapseBranch:
   en: Collapse branch
   zh-CN: 收起分支
+project.openFolder:
+  en: Open Folder…
+  zh-CN: 打开文件夹…
+project.clone:
+  en: Clone Repository…
+  zh-CN: Clone Repository…
+project.destination:
+  en: Choose parent folder
+  zh-CN: 选择存放目录
+project.invalidUrl:
+  en: Enter an HTTPS repository URL without credentials.
+  zh-CN: 请填写不含凭据的 HTTPS 仓库地址。
+project.cloneFailed:
+  en: "Clone failed: %{message}"
+  zh-CN: "Clone 失败：%{message}"
+attention.judgment:
+  en: Needs judgment
+  zh-CN: 需要决定
+attention.digest:
+  en: Digest ready
+  zh-CN: 等待审阅
+attention.more:
+  en: Show remaining %{count}
+  zh-CN: 显示其余 %{count} 项
+attention.less:
+  en: Show less
+  zh-CN: 收起
+attention.later:
+  en: Later
+  zh-CN: 稍后
+workspace.following:
+  en: Following
+  zh-CN: 跟随
+workspace.pinned:
+  en: Pinned
+  zh-CN: 已固定
+workspace.followingHint:
+  en: Follow evidence for the selected message
+  zh-CN: 跟随当前选中消息的证据
+workspace.pinnedHint:
+  en: Keep the current workspace content
+  zh-CN: 固定当前工作区内容
+overview.runEvidence:
+  en: Selected run
+  zh-CN: 当前执行
+composer.inContext:
+  en: Projects in context
+  zh-CN: 上下文项目
+composer.referenceAccess:
+  en: Toggle reference project access
+  zh-CN: 切换引用项目权限
+composer.readOnly:
+  en: Read-only
+  zh-CN: 只读
+composer.writable:
+  en: Writable
+  zh-CN: 可修改
+store.referencesNeedProject:
+  en: Choose a primary project before adding reference projects.
+  zh-CN: 请先选择主项目，再添加引用项目。

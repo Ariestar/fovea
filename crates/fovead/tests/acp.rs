@@ -196,6 +196,10 @@ struct Daemon {
 }
 
 impl Daemon {
+    fn data_dir(&self) -> PathBuf {
+        self._temp.path().join("data")
+    }
+
     fn agent_dir(&self, id: &str) -> &Path {
         self.agent_dirs
             .get(id)
@@ -1463,6 +1467,27 @@ async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected
             AgentSpec::new("basic", &home_id, "basic"),
         ])
         .await;
+    // Concurrent writable tasks require a real Git checkout to isolate into.
+    let shared = daemon.agent_dir("hold").to_path_buf();
+    let git = |args: &[&str]| {
+        let output = StdCommand::new("git")
+            .arg("-C")
+            .arg(&shared)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Fovea Test"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    std::fs::write(shared.join("README.md"), "initial\n").unwrap();
+    git(&["add", "README.md"]);
+    git(&["commit", "-q", "-m", "initial"]);
     let mut client = daemon.connect().await;
 
     // Two agents on different conversations both hold their first prompt open.
@@ -1478,6 +1503,18 @@ async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected
         ))
         .await;
     client.expect_silent(Duration::from_millis(150)).await;
+
+    // The second independent task was moved into its own registered worktree.
+    let second_scope = {
+        let store = Store::open(daemon.data_dir()).expect("reopen store");
+        store
+            .get_scope(&home_id, &conv2)
+            .unwrap()
+            .expect("conv2 scope")
+    };
+    let isolated = second_scope.worktree_path.expect("conv2 isolated worktree");
+    assert_ne!(PathBuf::from(&isolated), shared.canonicalize().unwrap());
+    assert!(PathBuf::from(&isolated).is_dir());
 
     // A different agent on the first conversation is not blocked by the held runs.
     client
@@ -1513,16 +1550,9 @@ async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected
     assert!(busy.get("seq").is_none());
 
     // A duplicate run id is rejected even on an idle key.
-    client
-        .send(prompt_frame(
-            "hold-a",
-            &home_id,
-            &conv2,
-            "basic",
-            "duplicate",
-            None,
-        ))
-        .await;
+    let mut duplicate_prompt = prompt_frame("hold-a", &home_id, &conv2, "basic", "duplicate", None);
+    duplicate_prompt["workspaceGeneration"] = json!(second_scope.workspace_generation);
+    client.send(duplicate_prompt).await;
     let duplicate = client.next().await;
     assert_eq!(duplicate["type"], "error");
     assert_eq!(duplicate["id"], "hold-a");

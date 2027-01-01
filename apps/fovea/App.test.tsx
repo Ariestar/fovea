@@ -8,8 +8,8 @@ function joined(app: App): string {
   return app.texts().join("\n");
 }
 async function connect(app: App): Promise<void> {
-  await app.waitFor("id:home-chip");
-  await app.waitUntil(() => joined(app).includes("Studio"));
+  await app.waitFor("id:project-chip");
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
 }
 
 async function connectWithDialog(app: App): Promise<void> {
@@ -18,7 +18,7 @@ async function connectWithDialog(app: App): Promise<void> {
   await app.type("id:connect-url", URL);
   await app.type("id:connect-token", TOKEN);
   await app.press("id:connect-submit");
-  await app.waitUntil(() => joined(app).includes("Studio"));
+  await app.waitUntil(() => joined(app).includes("Attention shell"));
 }
 test("offline parks the idea locally, without a fake reply or a Park panel error", async () => {
   const app = await open(OFFLINE, { width: 1200, height: 840, platform: "windows" });
@@ -77,21 +77,15 @@ test("connects on a phone, picks an Agent scope, streams a reply, and cancels qu
 test("without an Agent, Send keeps the draft and does not execute or fake a reply", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
-  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
-  await app.press("id:home-chip");
-  await app.waitUntil(() => joined(app).includes("新建 Home"));
-  await app.press("id:home-create-toggle");
-  await app.waitFor("id:home-name");
-  await app.type("id:home-name", "空空间");
-  await app.submit("id:home-name");
-  await app.waitUntil(() => joined(app).includes("空空间"));
-  // Installed ACP adapters are provisioned automatically; remove it to test the no-Agent path.
+  await app.press("id:open-think");
+  await app.waitFor("id:blank-line");
   await app.waitUntil(() => app.texts("id:agent-chip").join("").includes("Claude Code"));
   await app.press("id:open-settings");
   await app.waitFor("id:open-workbench");
   await app.press("id:open-workbench");
   await app.press("id:workbench-tab-agents");
   await app.waitUntil(() => joined(app).includes("Claude Code"));
+  await app.press("删除 Agent Reviewer");
   await app.press("删除 Agent Claude Code");
   await app.waitUntil(() => joined(app).includes("暂无 Agent"));
   await app.press("id:settings-close");
@@ -116,7 +110,7 @@ test("forks from a message through the right-click menu and keeps its selected c
   );
   const labels = (app.menu() ?? []).map((item) => item.label);
   expect(labels).toContain("从此消息分出子 Agent");
-  expect(labels).toContain("新建空白子分支");
+  expect(labels).not.toContain("新建空白子分支");
   expect(labels).toContain("暂存想法");
   await app.chooseMenuItem("从此消息分出子 Agent");
   await app.waitFor("id:blank-line");
@@ -133,7 +127,7 @@ test("forks from a message through the right-click menu and keeps its selected c
   await app.waitFor("id:right-tab-files");
   expect(joined(app)).toContain("工作区");
 });
-test("message context menu closes, starts a blank branch, and opens Park", async () => {
+test("message context menu closes and opens Park", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
@@ -141,14 +135,6 @@ test("message context menu closes, starts a blank branch, and opens Park", async
   await app.waitUntil(() => (app.menu() ?? []).length > 0);
   await app.closeMenu();
   await app.waitUntil(() => app.menu() === null);
-  await app.rightClick("id:message-msg_a2");
-  await app.waitUntil(() => (app.menu() ?? []).length > 0);
-  await app.chooseMenuItem("新建空白子分支");
-  await app.waitFor("id:blank-line");
-  await app.waitUntil(() => joined(app).includes("新分支草稿"));
-  expect(joined(app)).not.toContain("上下文 1 条");
-  await app.press("id:parent-line");
-  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
   await app.rightClick("id:message-msg_a1");
   await app.waitUntil(() => (app.menu() ?? []).length > 0);
   await app.chooseMenuItem("暂存想法");
@@ -157,7 +143,7 @@ test("message context menu closes, starts a blank branch, and opens Park", async
 test("creates a blank branch from the topbar and starts it without a repository", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
-  await app.press("id:new-branch-top");
+  await app.press("id:open-think");
   await app.waitFor("id:blank-line");
   await app.press("id:rename-branch-title");
   await app.waitFor("id:rename-branch-input");
@@ -175,21 +161,25 @@ test("creates a blank branch from the topbar and starts it without a repository"
   await app.submit("id:composer");
   await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
 });
-test("a quick fork starts empty, keeps both drafts and takes its title from the first message", async () => {
+test("a message fork starts empty, keeps both drafts and takes its title from the first message", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
-  await app.waitFor("id:quick-fork");
+  await app.waitFor("id:message-msg_a1");
   await app.type("id:composer", "保留父分支草稿");
-  await app.press("id:quick-fork");
+  await app.rightClick("id:message-msg_a1");
+  await app.waitUntil(() => (app.menu() ?? []).length > 0);
+  await app.chooseMenuItem("从此消息分出子 Agent");
   await app.waitFor("id:parent-line");
   expect(app.value("id:composer")).toBe("");
   await app.type("id:composer", "跨设备交接");
   await app.press("id:parent-line");
   await app.waitUntil(() => app.value("id:composer") === "保留父分支草稿");
-  await app.press("id:quick-fork");
+  await app.rightClick("id:message-msg_a1");
+  await app.waitUntil(() => (app.menu() ?? []).length > 0);
+  await app.chooseMenuItem("从此消息分出子 Agent");
   await app.waitUntil(() => app.value("id:composer") === "跨设备交接");
   await app.submit("id:composer");
-  await app.waitUntil(() => app.shows("id:quick-fork") && joined(app).includes("跨设备交接"));
+  await app.waitUntil(() => !app.shows("id:blank-line") && joined(app).includes("跨设备交接"));
   expect(app.shows("id:cancel-run")).toBe(false);
 });
 test("permission requests, plan and collapsed tool details use the new ACP events", async () => {
@@ -301,15 +291,10 @@ test("message context menu is reachable with the keyboard", async () => {
   expect(opened).toBe(true);
   expect(app.menu()).toBe(null);
 });
-test("switches Home and its branches", async () => {
+test("does not expose runtime storage as navigation", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
-  await app.press("id:home-chip");
-  await app.waitUntil(() => joined(app).includes("第二空间"));
-  await app.press("text:第二空间");
-  await app.waitUntil(() => joined(app).includes("第二空间的分支"));
-  await app.waitUntil(() => joined(app).includes("换一个 Home"));
-  expect(app.texts("id:agent-chip").join("")).toContain("Second Agent");
+  expect(app.shows("id:home-chip")).toBe(false);
 });
 test("attention queue shows needsHuman first, folds settled, and cancels a directive", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
@@ -317,17 +302,18 @@ test("attention queue shows needsHuman first, folds settled, and cancels a direc
   await app.waitUntil(() => joined(app).includes("PR 合并后更新发布文档"));
   expect(app.shows("id:attention-queue")).toBe(true);
   const text = joined(app);
-  expect(text).toContain("缺少权限 · doc.update");
-  expect(text).toContain("需要宿主授予 doc.update 后才能执行");
-  expect(text).toContain("等三份分支结论齐全");
-  expect(text).toContain("等待 · pr-88");
-  expect(text.indexOf("PR 合并后更新发布文档")).toBeLessThan(text.indexOf("等三份分支结论齐全"));
-  // Settled rows stay folded until asked for.
-  expect(joined(app)).not.toContain("归档注意力原型决策");
-  await app.press("id:attention-settled-toggle");
-  await app.waitUntil(() => joined(app).includes("归档注意力原型决策"));
+  expect(text).toContain("需要决定");
+  expect(text).toContain("doc.update");
+  expect(text).not.toContain("需要宿主授予 doc.update 后才能执行");
+  // Machine-only waits and running work never become attention.
+  expect(text).not.toContain("等三份分支结论齐全");
+  expect(text).not.toContain("等待 · pr-88");
+  expect(text).toContain("等待审阅");
+  expect(text).toContain("归档注意力原型决策");
+  await app.press("id:attention-later-result:instr_archive");
+  await app.waitUntil(() => !joined(app).includes("归档注意力原型决策"));
   // Details show real criteria, conditions and the attempt budget.
-  await app.press("id:attention-gate-open");
+  await app.press("id:attention-item-instr_docs");
   await app.waitFor("id:instruction-detail-title");
   await app.waitUntil(() => joined(app).includes("docs build passes"));
   expect(joined(app)).toContain("All links resolve");
@@ -337,11 +323,10 @@ test("attention queue shows needsHuman first, folds settled, and cancels a direc
   // Cancelling calls instructions.cancel and moves the real item to settled.
   await app.press("id:instruction-cancel");
   await app.waitUntil(() => !app.shows("id:instruction-detail-title"));
-  await app.waitUntil(() => app.texts("id:attention-reason-instr_docs").join("").includes("已取消"));
   expect(app.shows("id:attention-needs")).toBe(false);
-  expect(joined(app)).toContain("归档注意力原型决策");
+  expect(joined(app)).not.toContain("PR 合并后更新发布文档");
 });
-test("creates a conditional directive and cancels it from its detail", async () => {
+test("created conditional directives wait quietly outside attention", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await connect(app);
   await app.waitUntil(() => joined(app).includes("PR 合并后更新发布文档"));
@@ -354,18 +339,8 @@ test("creates a conditional directive and cancels it from its detail", async () 
   await app.type("id:directive-attempts", "2");
   await app.press("id:directive-submit");
   await app.waitUntil(() => !app.shows("id:directive-title"));
-  await app.waitUntil(() => joined(app).includes("清理发布检查清单"));
-  await app.waitUntil(() => joined(app).includes("等待 · pr-99"));
-  await app.press("text:清理发布检查清单");
-  await app.waitFor("id:instruction-detail-title");
-  await app.waitUntil(() => joined(app).includes("checklist reviewed"));
-  expect(joined(app)).toContain("publish");
-  expect(joined(app)).toContain("pr-99");
-  expect(joined(app)).toContain("已用 0 / 2 · 剩余 2");
-  await app.press("id:instruction-cancel");
-  await app.waitUntil(() => !app.shows("id:instruction-detail-title"));
-  await app.waitUntil(() => !joined(app).includes("清理发布检查清单"));
-  expect(joined(app)).toContain("等三份分支结论齐全");
+  expect(joined(app)).not.toContain("清理发布检查清单");
+  expect(joined(app)).not.toContain("等三份分支结论齐全");
 });
 test("merges a child branch into its parent with real assistant summary and readback", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
@@ -404,18 +379,6 @@ test("merges a child branch into its parent with real assistant summary and read
   await app.press("id:parent-line");
   await app.waitUntil(() => joined(app).includes("收到。先做最小的一步，证据留在右侧。"));
   expect(joined(app)).toContain("Merge");
-});
-test("attention queue stays hidden in a Home without directives", async () => {
-  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
-  await connect(app);
-  await app.waitUntil(() => joined(app).includes("PR 合并后更新发布文档"));
-  await app.press("id:home-chip");
-  await app.waitUntil(() => joined(app).includes("第二空间"));
-  await app.press("text:第二空间");
-  await app.waitUntil(() => joined(app).includes("第二空间的分支"));
-  await app.waitUntil(() => !app.shows("id:attention-queue"));
-  expect(joined(app)).not.toContain("待你处理");
-  expect(joined(app)).not.toContain("后台运行");
 });
 test("global shortcuts open Park, Contemplate and the command palette without stealing typing", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
@@ -523,7 +486,7 @@ test("command palette copies the current branch transcript as Markdown", async (
 
 test("launches connected through the local daemon without the connection form", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
-  await app.waitFor("id:home-chip");
+  await app.waitFor("id:project-chip");
   await app.waitUntil(() => joined(app).includes("Attention shell"));
   expect(app.shows("id:connection")).toBe(false);
   expect(app.shows("id:connect-url")).toBe(false);

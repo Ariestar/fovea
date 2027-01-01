@@ -17,7 +17,7 @@ import type {
   Run,
 } from "../../model";
 import type { FoveaStore } from "../../store";
-import { chatWidthMax, dimLevels } from "../../theme";
+import { dimLevels } from "../../theme";
 import { t } from "nsh/i18n";
 
 /**
@@ -65,7 +65,7 @@ export function RowCell(props: {
       focusable={kind() === "message"}
       class={`w-full self-center rounded-(--radius-control) ${armed() ? "bg-surface" : ""}`}
       style={{
-        maxWidth: chatWidthMax(props.store.chatWidth()),
+        maxWidth: props.store.chatWidth(),
         opacity: props.spotDim(props.row()) ? dimLevels.quiet : props.row().dim ? 0.5 : 1,
         ...transitionStyle("background-color, opacity", "normal"),
       }}

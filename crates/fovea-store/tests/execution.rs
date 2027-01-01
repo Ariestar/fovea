@@ -37,6 +37,7 @@ fn projects_agents_scopes_sessions_and_runs_round_trip_through_bundles() {
         project_id: Some(project.id.clone()),
         worktree_path: Some("/tmp/worktree".to_string()),
         worktree_branch: Some(format!("fovea/{}", line.id)),
+        reference_projects: Vec::new(),
         workspace_generation: 0,
         agent_id: Some(agent.id.clone()),
         model: Some("override".to_string()),

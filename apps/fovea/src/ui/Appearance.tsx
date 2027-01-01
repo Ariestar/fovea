@@ -4,8 +4,8 @@ import { languageName, localePreference, setLocalePreference } from "../i18n";
 import type { FoveaStore } from "../store";
 import { SettingChoice } from "./controls";
 import type { Choice } from "./controls";
-import { chatWidthOptions, modes, stylesFor } from "../theme";
-import type { ChatWidth } from "../theme";
+import { readingWidth, modes, stylesFor } from "../theme";
+import { Slider } from "nsh-ui";
 import { SectionGroup } from "./system";
 
 function LanguageSetting(props: { store: FoveaStore }) {
@@ -37,11 +37,6 @@ export function Appearance(props: { store: FoveaStore }) {
     modes.map((mode) => ({
       value: mode.value,
       title: t(`appearance.mode.${mode.value}` as "appearance.mode.system"),
-    }));
-  const widthItems = (): Choice[] =>
-    chatWidthOptions.map((option) => ({
-      value: option.value,
-      title: t(`appearance.chatWidth.${option.value}` as "appearance.chatWidth.comfortable"),
     }));
   const styleItems = (items: Choice[]): Choice[] =>
     items.map((item) => ({
@@ -76,13 +71,13 @@ export function Appearance(props: { store: FoveaStore }) {
         </Each>
       </SectionGroup>
       <SectionGroup title={t("settings.appearance.reading")}>
-        <SettingChoice
-          testID="chat-width"
-          label={t("appearance.chatWidth")}
-          value={store.chatWidth()}
-          items={widthItems()}
-          onChange={(value) => store.setChatWidth(value as ChatWidth)}
-        />
+        <View class="px-4 py-3 gap-2">
+          <Text class="text-(--size-label) text-ink">{t("appearance.chatWidth")} · {store.chatWidth()} pt</Text>
+          <Slider testID="chat-width" accessibilityLabel={t("appearance.chatWidth")}
+            min={readingWidth.min} max={readingWidth.max} step={1} value={store.chatWidth()}
+            onChange={({ value }) => { if (typeof value === "number") store.chatWidth.set(value); }}
+            onChangeEnd={({ value }) => { if (typeof value === "number") store.setChatWidth(value); }} />
+        </View>
       </SectionGroup>
     </View>
   );

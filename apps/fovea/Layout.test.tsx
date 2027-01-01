@@ -17,7 +17,7 @@ test("Compact title and settings controls fit the minimum desktop width", async 
   const title = visibleFrame(app, "rename-branch-title");
   const search = visibleFrame(app, "top-search");
   expect(title.x + title.width <= search.x + 1).toBe(true);
-  expect(app.texts("id:home-chip").join("")).toContain("Studio");
+  expect(app.shows("id:home-chip")).toBe(false);
   await app.press("id:toggle-sidebar");
   await app.press("id:open-settings");
   await app.waitFor("id:appearance-mode");
@@ -50,14 +50,14 @@ test("Three panes keep the model readable and send actions on the trailing edge"
   visibleFrame(app, "permission-badge");
   visibleFrame(app, "project-chip");
   visibleFrame(app, "branch-chip");
-  visibleFrame(app, "worktree-chip");
+  expect(app.shows("id:worktree-chip")).toBe(false);
   expect(app.accessibility("id:toggle-right")?.selected).toBe(true);
 });
 
 
 test("Narrow workbench keeps the Agent list visible and creation cancellable", async () => {
   const app = await open(ENTRY, { width: 380, height: 740, platform: "windows", reducedMotion: true });
-  await app.waitFor("id:home-chip");
+  await app.waitFor("id:project-chip");
   await app.press("id:toggle-sidebar");
   await app.press("id:open-settings");
   await app.press("id:settings-section");

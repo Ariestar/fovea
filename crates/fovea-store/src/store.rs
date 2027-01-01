@@ -24,7 +24,7 @@ const CATALOG_FILE: &str = "catalog.json";
 const CATALOG_VERSION: u32 = 1;
 const HOMES_DIR: &str = "homes";
 const HOME_DB_FILE: &str = "home.db";
-const HOME_SCHEMA_VERSION: i64 = 5;
+const HOME_SCHEMA_VERSION: i64 = 7;
 const DEFAULT_HOME_NAME: &str = "Home";
 /// Reserved file inside a Home directory for local credentials.
 ///
@@ -100,7 +100,8 @@ CREATE TABLE IF NOT EXISTS conversation_scopes (
     agent_id TEXT,
     model TEXT,
     permission_mode TEXT CHECK (permission_mode IN ('ask', 'full_access') OR permission_mode IS NULL),
-    workspace_generation INTEGER NOT NULL DEFAULT 0 CHECK (workspace_generation BETWEEN 0 AND 4294967295)
+    workspace_generation INTEGER NOT NULL DEFAULT 0 CHECK (workspace_generation BETWEEN 0 AND 4294967295),
+    reference_projects TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS agent_sessions (
     conversation_id TEXT NOT NULL REFERENCES lines(id) ON DELETE CASCADE,
@@ -208,7 +209,13 @@ impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let data_root = path.as_ref().to_path_buf();
         let catalog = match load_catalog(&data_root)? {
-            Some(catalog) => catalog,
+            Some(mut catalog) => {
+                upgrade_legacy_schema(&data_root, &catalog)?;
+                if catalog.homes.len() > 1 {
+                    consolidate_homes(&data_root, &mut catalog)?;
+                }
+                catalog
+            }
             None => initialize_first_home(&data_root)?,
         };
         let store = Self {
@@ -737,12 +744,28 @@ impl Store {
         &mut self,
         bundle_path: impl AsRef<Path>,
     ) -> Result<ImportSummary, StoreError> {
-        let summary = Self::import_home(&self.data_root, bundle_path)?;
-        let catalog = load_catalog(&self.data_root)?.ok_or_else(|| StoreError::InvalidCatalog {
-            path: catalog_path(&self.data_root),
-            reason: "catalog missing after import".to_string(),
-        })?;
+        let mut summary = Self::import_home(&self.data_root, bundle_path)?;
+        let mut catalog =
+            load_catalog(&self.data_root)?.ok_or_else(|| StoreError::InvalidCatalog {
+                path: catalog_path(&self.data_root),
+                reason: "catalog missing after import".to_string(),
+            })?;
+        if catalog.homes.len() > 1 {
+            consolidate_homes(&self.data_root, &mut catalog)?;
+        }
+        let canonical =
+            self.catalog
+                .homes
+                .first()
+                .cloned()
+                .ok_or_else(|| StoreError::InvalidCatalog {
+                    path: catalog_path(&self.data_root),
+                    reason: "single workspace missing".to_string(),
+                })?;
         self.catalog = catalog;
+        summary.home = self.default_home()?;
+        summary.default_home_id = canonical.id;
+        summary.became_default = false;
         Ok(summary)
     }
 
@@ -919,6 +942,264 @@ fn import_payload_with_hook(
         default_home_id: next.default_home_id.unwrap_or_default(),
         became_default,
     })
+}
+
+/// Consolidates every legacy Home database into the single workspace database.
+///
+/// The canonical database is the legacy default Home; other Homes are attached and
+/// copied in one transaction per source. Duplicate project paths reuse the canonical
+/// project, colliding project IDs receive a new ID, and every other entity ID must be
+/// globally unique (otherwise the migration stops before changing the catalog).
+/// Legacy directories remain untouched as recovery backups.
+fn consolidate_homes(data_root: &Path, catalog: &mut Catalog) -> Result<(), StoreError> {
+    let canonical = catalog
+        .default_home_id
+        .clone()
+        .or_else(|| catalog.homes.first().map(|home| home.id.clone()))
+        .ok_or_else(|| StoreError::InvalidCatalog {
+            path: catalog_path(data_root),
+            reason: "cannot consolidate a catalog without a default home".to_string(),
+        })?;
+    let canonical_path = home_db_path(data_root, &canonical);
+    let mut conn = Connection::open(&canonical_path)?;
+    configure_conn(&conn)?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version != HOME_SCHEMA_VERSION {
+        return Err(StoreError::CorruptHome {
+            home_id: canonical.clone(),
+            reason: format!(
+                "unsupported database schema version {version} (this build requires {HOME_SCHEMA_VERSION})"
+            ),
+        });
+    }
+    for home in catalog.homes.iter().filter(|home| home.id != canonical) {
+        let source_path = home_db_path(data_root, &home.id);
+        if !source_path.is_file() {
+            return Err(StoreError::CorruptHome {
+                home_id: home.id.clone(),
+                reason: format!("database file is missing: {}", source_path.display()),
+            });
+        }
+        conn.execute("DETACH DATABASE legacy_src", [])
+            .or_else(|error| {
+                if error.to_string().contains("no such database") {
+                    Ok(0)
+                } else {
+                    Err(error)
+                }
+            })?;
+        conn.execute(
+            "ATTACH DATABASE ?1 AS legacy_src",
+            params![source_path.to_string_lossy()],
+        )?;
+        let source_version: i64 =
+            conn.query_row("PRAGMA legacy_src.user_version", [], |row| row.get(0))?;
+        if source_version != HOME_SCHEMA_VERSION {
+            let _ = conn.execute("DETACH DATABASE legacy_src", []);
+            return Err(StoreError::CorruptHome {
+                home_id: home.id.clone(),
+                reason: format!(
+                    "unsupported database schema version {source_version} (this build requires {HOME_SCHEMA_VERSION})"
+                ),
+            });
+        }
+        let copied = (|| -> Result<(), StoreError> {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
+            for (table, key, label) in [
+                ("lines", "id", "conversation"),
+                ("messages", "id", "message"),
+                ("merges", "id", "merge"),
+                ("agents", "id", "agent"),
+                ("conversation_scopes", "line_id", "conversation scope"),
+                ("agent_sessions", "conversation_id", "agent session"),
+                ("runs", "id", "run"),
+                ("queued_prompts", "id", "queued prompt"),
+            ] {
+                let sql = format!(
+                    "SELECT {key} FROM main.{table} WHERE {key} IN (SELECT {key} FROM legacy_src.{table}) LIMIT 1"
+                );
+                if let Some(id) = tx
+                    .query_row(&sql, [], |row| row.get::<_, String>(0))
+                    .optional()?
+                {
+                    return Err(StoreError::CorruptHome {
+                        home_id: home.id.clone(),
+                        reason: format!(
+                            "migration conflict: {label} ID '{id}' exists in both homes"
+                        ),
+                    });
+                }
+            }
+            tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS project_map (old_id TEXT PRIMARY KEY, new_id TEXT NOT NULL); DELETE FROM project_map;")?;
+            {
+                let mut read = tx.prepare(
+                    "SELECT id, name, path, created_at FROM legacy_src.projects ORDER BY created_at, id",
+                )?;
+                let rows: Vec<(String, String, String, String)> = read
+                    .query_map([], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                drop(read);
+                for (id, name, path, created_at) in rows {
+                    let by_path: Option<String> = tx
+                        .query_row(
+                            "SELECT id FROM main.projects WHERE path = ?1",
+                            params![path],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if let Some(existing) = by_path {
+                        tx.execute(
+                            "INSERT INTO temp.project_map (old_id, new_id) VALUES (?1, ?2)",
+                            params![id, existing],
+                        )?;
+                        continue;
+                    }
+                    let target_id = if tx
+                        .query_row(
+                            "SELECT 1 FROM main.projects WHERE id = ?1",
+                            params![id],
+                            |_| Ok(()),
+                        )
+                        .optional()?
+                        .is_some()
+                    {
+                        format!("project_{}", Uuid::new_v4())
+                    } else {
+                        id.clone()
+                    };
+                    tx.execute(
+                        "INSERT INTO main.projects (id, name, path, created_at) VALUES (?1, ?2, ?3, ?4)",
+                        params![target_id, name, path, created_at],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO temp.project_map (old_id, new_id) VALUES (?1, ?2)",
+                        params![id, target_id],
+                    )?;
+                }
+            }
+            tx.execute_batch(
+                "INSERT INTO main.lines (id, title, parent_line_id, selected_message_ids, created_at)
+                 SELECT id, title, parent_line_id, selected_message_ids, created_at FROM legacy_src.lines;
+                 INSERT INTO main.messages (id, line_id, seq, role, content, created_at)
+                 SELECT id, line_id, seq, role, content, created_at FROM legacy_src.messages;
+                 INSERT INTO main.merges (id, source_line_id, target_line_id, summary, message_ids, created_at)
+                 SELECT id, source_line_id, target_line_id, summary, message_ids, created_at FROM legacy_src.merges;
+                 INSERT INTO main.agents (id, name, executable, args, project_id, model, permission_mode, created_at)
+                 SELECT a.id, a.name, a.executable, a.args,
+                        COALESCE((SELECT m.new_id FROM temp.project_map m WHERE m.old_id = a.project_id), a.project_id),
+                        a.model, a.permission_mode, a.created_at
+                 FROM legacy_src.agents a;
+                 INSERT INTO main.conversation_scopes (line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation, reference_projects)
+                 SELECT s.line_id,
+                        COALESCE((SELECT m.new_id FROM temp.project_map m WHERE m.old_id = s.project_id), s.project_id),
+                        s.worktree_path, s.worktree_branch, s.agent_id, s.model, s.permission_mode, s.workspace_generation, s.reference_projects
+                 FROM legacy_src.conversation_scopes s;
+                 INSERT INTO main.agent_sessions (conversation_id, agent_id, cwd, session_id, updated_at)
+                 SELECT conversation_id, agent_id, cwd, session_id, updated_at FROM legacy_src.agent_sessions;
+                 INSERT INTO main.runs (id, line_id, user_message_id, assistant_message_id, agent_id, model, permission_mode, status, error, text, tools, plan, created_at, updated_at)
+                 SELECT id, line_id, user_message_id, assistant_message_id, agent_id, model, permission_mode, status, error, text, tools, plan, created_at, updated_at FROM legacy_src.runs;
+                 INSERT INTO main.run_chunks (run_id, seq, kind, payload, created_at)
+                 SELECT run_id, seq, kind, payload, created_at FROM legacy_src.run_chunks;",
+            )?;
+            {
+                let mut read = tx.prepare(
+                    "SELECT id, line_id, request_json, status, reason, created_at FROM legacy_src.queued_prompts ORDER BY created_at, id",
+                )?;
+                let rows: Vec<(String, String, String, String, Option<String>, String)> = read
+                    .query_map([], |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                drop(read);
+                for (id, line_id, request_json, status, reason, created_at) in rows {
+                    let mut request: serde_json::Value = serde_json::from_str(&request_json)
+                        .map_err(|error| StoreError::CorruptHome {
+                            home_id: home.id.clone(),
+                            reason: format!("queued prompt {id} has invalid JSON: {error}"),
+                        })?;
+                    if let Some(object) = request.as_object_mut() {
+                        object.insert(
+                            "homeId".into(),
+                            serde_json::Value::String(canonical.clone()),
+                        );
+                        if let Some(project_id) = object
+                            .get("projectId")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                        {
+                            let mapped: Option<String> = tx
+                                .query_row(
+                                    "SELECT new_id FROM temp.project_map WHERE old_id = ?1",
+                                    params![project_id],
+                                    |row| row.get(0),
+                                )
+                                .optional()?;
+                            if let Some(mapped) = mapped {
+                                object
+                                    .insert("projectId".into(), serde_json::Value::String(mapped));
+                            }
+                        }
+                    }
+                    tx.execute(
+                        "INSERT INTO main.queued_prompts (id, line_id, request_json, status, reason, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![id, line_id, serde_json::to_string(&request).map_err(|error| StoreError::InvalidInput(error.to_string()))?, status, reason, created_at],
+                    )?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })();
+        let _ = conn.execute("DETACH DATABASE legacy_src", []);
+        copied?;
+    }
+    let canonical_home = catalog
+        .homes
+        .iter()
+        .find(|home| home.id == canonical)
+        .cloned()
+        .ok_or_else(|| StoreError::InvalidCatalog {
+            path: catalog_path(data_root),
+            reason: "canonical home missing from catalog".to_string(),
+        })?;
+    let mut next = catalog.clone();
+    next.homes = vec![canonical_home];
+    next.default_home_id = Some(canonical);
+    save_catalog(data_root, &next)?;
+    *catalog = next;
+    Ok(())
+}
+
+/// Upgrades version 5 databases by adding project references. Unknown versions
+/// remain rejected by the normal schema validator.
+fn upgrade_legacy_schema(data_root: &Path, catalog: &Catalog) -> Result<(), StoreError> {
+    for home in &catalog.homes {
+        let path = home_db_path(data_root, &home.id);
+        if !path.is_file() {
+            continue;
+        }
+        let conn = Connection::open(&path)?;
+        configure_conn(&conn)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 5 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE conversation_scopes ADD COLUMN reference_projects TEXT NOT NULL DEFAULT '[]';
+                 PRAGMA user_version = 7;",
+            )?;
+            tx.commit()?;
+        }
+    }
+    Ok(())
 }
 
 fn initialize_first_home(data_root: &Path) -> Result<Catalog, StoreError> {
@@ -1152,10 +1433,12 @@ fn write_home_db(dir: &Path, payload: &BundlePayload) -> Result<(), StoreError> 
         }
         let mut insert_scope = tx.prepare(
             "INSERT INTO conversation_scopes
-             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation, reference_projects)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for scope in &payload.scopes {
+            let references = serde_json::to_string(&scope.reference_projects)
+                .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
             insert_scope.execute(params![
                 scope.line_id,
                 scope.project_id,
@@ -1164,7 +1447,8 @@ fn write_home_db(dir: &Path, payload: &BundlePayload) -> Result<(), StoreError> 
                 scope.agent_id,
                 scope.model,
                 scope.permission_mode,
-                scope.workspace_generation
+                scope.workspace_generation,
+                references
             ])?;
         }
         let mut insert_run = tx.prepare(
@@ -1929,7 +2213,7 @@ mod tests {
         assert!(!summary.became_default);
         assert_eq!(summary.default_home_id, original_home.id);
         let store = Store::open(&target).unwrap();
-        assert_eq!(store.list_homes().len(), 2);
+        assert_eq!(store.list_homes().len(), 1);
         assert_eq!(store.default_home().unwrap().id, original_home.id);
     }
 }

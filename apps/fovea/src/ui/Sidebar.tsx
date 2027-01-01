@@ -15,12 +15,10 @@ import type { FoveaStore } from "../store";
 
 export interface SidebarProps {
   store: FoveaStore;
-  onOpenBranch: () => void;
   onOpenThink: () => void;
   onOpenStash: () => void;
   onOpenDirective: () => void;
   onOpenPalette: () => void;
-  activeInstructionId: string | null;
   onOpenInstruction: (instructionId: string) => void;
   onFocusComposer: () => void;
   onOpenSettings: () => void;
@@ -164,20 +162,6 @@ export function Sidebar(props: SidebarProps) {
       </Press>
 
       <View class="flex-col gap-2" style={dimStyle(store.spotlight(), "panel")}>
-        <If when={store.connection() === "online"}>
-          <Press
-            variant="secondary"
-            size="md"
-            row
-            onPress={props.onOpenBranch}
-            testID="new-branch-top"
-            label={t("a11y.newBranch")}
-            class="w-full h-9 px-3 gap-2 border border-rule-soft"
-          >
-            <Glyph mark="＋" class="text-ink" />
-            <Text class="text-(--size-label) font-medium text-ink flex-1">{t("a11y.newBranch")}</Text>
-          </Press>
-        </If>
         <View class="flex-col gap-0.5">
           <Press row
             onPress={props.onOpenThink}
@@ -214,7 +198,6 @@ export function Sidebar(props: SidebarProps) {
       <Scroll fadingEdgeLength={12} class="flex-1 min-h-0" contentClass="flex-col gap-3 pb-1">
         <AttentionQueue
           store={store}
-          activeInstructionId={props.activeInstructionId}
           onOpenInstruction={props.onOpenInstruction}
           onFocusPermission={() => { props.onNavigate?.(); props.onFocusComposer(); }}
         />

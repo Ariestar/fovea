@@ -46,6 +46,7 @@ use state::{Inner, State};
 pub struct Sessions {
     inner: Arc<Inner>,
     bindings: Arc<BindingLocks>,
+    task_admission: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for Sessions {
@@ -87,6 +88,10 @@ type BindingLocks =
 
 impl Sessions {
     /// Serialize rebinding with prompt admission for one Home and conversation only.
+    pub(crate) async fn task_guard(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.task_admission.clone().lock_owned().await
+    }
+
     pub(crate) async fn binding_guard(
         &self,
         home: &str,
@@ -110,6 +115,7 @@ impl Sessions {
     fn with_runner(config: Config, runner: Runner) -> Self {
         Self {
             bindings: Arc::default(),
+            task_admission: Arc::default(),
             inner: Arc::new(Inner {
                 runner,
                 state: Mutex::new(State::new(config)),
@@ -123,6 +129,7 @@ impl Sessions {
         let runner: Runner = Arc::new(actor::spawn_acp);
         Self {
             bindings: Arc::default(),
+            task_admission: Arc::default(),
             inner: Arc::new(Inner {
                 runner,
                 state: Mutex::new(State::new(Config::default())),

@@ -210,22 +210,9 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
       });
       return;
     }
-    const change = store.workbench.gitStatus()?.files.find((item) => item.path === id);
     openWorkspaceMenu({
       at: event.pagePosition,
       canEdit: !dirty(),
-      ...(change
-        ? {
-            stage: {
-              staged: change.staged,
-              onToggle: () => {
-                if (owner !== store.terminalScopeKey()) return;
-                if (change.staged) void store.workbench.unstageGitFile(id);
-                else void store.workbench.stageGitFile(id);
-              },
-            },
-          }
-        : {}),
       onOpen: () => openEntry(id),
       onCopyPath: () => {
         void Clipboard.writeText(id).then(

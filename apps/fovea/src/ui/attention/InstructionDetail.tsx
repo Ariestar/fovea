@@ -79,7 +79,7 @@ export function InstructionDetailDialog(props: {
       sharedBounds={reduceMotion() ? undefined : `attention:${props.instructionId}`}
       sharedResize="clip"
       sharedTransition={branchTransition.enter}
-      class="flex-1 min-h-0 bg-background"
+      class="flex-1 min-h-0 bg-sidebar"
       style={transitionStyle("background-color", "normal")}
     >
       <If
@@ -100,9 +100,9 @@ export function InstructionDetailDialog(props: {
           </View>
         }
       >
-        <Scroll class="flex-1 min-h-0" contentClass="items-center px-5 py-6">
+        <Scroll class="flex-1 min-h-0" contentClass="px-3 py-3">
           <View
-            class="w-full max-w-[680px] self-center flex-col gap-5 rounded-(--radius-panel) border border-rule-soft bg-card px-5 pt-5 pb-6 shadow-sm"
+            class="w-full flex-col gap-3"
             style={{
               ...detailMotion.style,
               transformOrigin: "0% 0%",
@@ -117,7 +117,7 @@ export function InstructionDetailDialog(props: {
             <View class="flex-row items-start gap-2.5">
               <Text
                 testID="instruction-detail-title"
-                class="flex-1 min-w-0 text-(--size-heading) font-semibold tracking-[-0.025em] leading-[1.25] text-ink"
+                class="flex-1 min-w-0 text-(--size-title) font-semibold tracking-[-0.025em] leading-[1.25] text-ink"
                 style={{ numberOfLines: 3 }}
               >
                 {current().title}
@@ -158,7 +158,7 @@ export function InstructionDetailDialog(props: {
             </If>
 
             <If when={current().requiredCapability || current().neededCapability}>
-              <View class="flex-row items-center gap-2 border-t border-rule-soft pt-4.5">
+              <View class="flex-row flex-wrap items-center gap-2 border-t border-rule-soft pt-4.5">
                 <Text class="text-(--size-caption) font-medium text-subtle">{t("directive.requiredCapability")}</Text>
                 <Text
                   testID="instruction-capability"
@@ -305,7 +305,7 @@ export function InstructionDetailDialog(props: {
               </If>
             </View>
 
-            <View class="flex-row items-center gap-2 border-t border-rule-soft pt-4.5">
+            <View class="flex-row flex-wrap items-center gap-2 border-t border-rule-soft pt-4.5">
               <SectionLabel text={t("directive.attempts")} />
               <Text
                 testID="instruction-attempts"

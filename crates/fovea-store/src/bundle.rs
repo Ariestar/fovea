@@ -300,6 +300,30 @@ pub(crate) fn validate_payload(payload: &BundlePayload) -> Result<(), String> {
                 scope.line_id
             ));
         }
+        let mut reference_ids = HashSet::new();
+        for reference in &scope.reference_projects {
+            reference
+                .validate()
+                .map_err(|error| format!("scope {}: {error}", scope.line_id))?;
+            if scope.project_id.as_deref() == Some(reference.project_id.as_str()) {
+                return Err(format!(
+                    "scope {} lists its primary project as a reference",
+                    scope.line_id
+                ));
+            }
+            if !reference_ids.insert(reference.project_id.as_str()) {
+                return Err(format!(
+                    "scope {} repeats reference project {}",
+                    scope.line_id, reference.project_id
+                ));
+            }
+            if !project_ids.contains(reference.project_id.as_str()) {
+                return Err(format!(
+                    "scope {} references unknown project {}",
+                    scope.line_id, reference.project_id
+                ));
+            }
+        }
         if let Some(mode) = &scope.permission_mode {
             validate_permission_mode(mode).map_err(|e| format!("scope {}: {e}", scope.line_id))?;
         }

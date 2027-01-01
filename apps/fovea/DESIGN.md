@@ -100,8 +100,9 @@ Nested surfaces are concentric: an inner control inside a 14 px card with 4 pt i
 - One shared 48 pt custom title bar aligned to real pane boundaries. The brand cell shares the sidebar width and surface; the path and global actions sit in the reading surface.
 - The three-pane desktop shell is `sidebar | conversation anchor | workspace inspector`, separated by resizable handles.
 - The conversation anchor is the stable focal point. The workspace inspector hosts recursive dock leaves and tabs.
-- When a primary decision exists, one page-level Attention Gate sits directly below the title bar across the application shell. It is the single main entry for that decision; sidebar attention excludes it. Opening a decision on desktop opens the inspector on Evidence, and closing restores the previous inspector visibility.
-- Composer owns the only Project / Branch / Worktree scope controls. Each is an independently clickable chip with its own picker; the inspector never repeats a branch chip.
+- The product has one implicit workspace; legacy multi-Home data is consolidated automatically and Home is not a navigation or configuration concept.
+- Attention lives in the left sidebar as Needs judgment and Digest ready. Default to three items per section with expansion, fifteen-minute deferral and persistent read state; machine progress never enters the queue. Opening a decision preserves the conversation and workspace.
+- Composer owns Project and Branch selection. The Project menu also attaches referenced projects; read-only is the default and writable access is an explicit per-project toggle. Worktree appears only when the task is actually isolated; concurrent writable tasks are isolated by the daemon before launch. Git surfaces are for inspection and feedback; creation and writes belong to the agent.
 - Compact windows turn navigation and the inspector into full-page surfaces.
 - Settings, shortcuts, merge, PR detail and directive detail are full-page surfaces, not floating popups. Escape returns to the origin.
 
@@ -118,7 +119,7 @@ Nested surfaces are concentric: an inner control inside a 14 px card with 4 pt i
 - Pane header: 44 pt, `body` semibold title, quiet layout/width/close actions.
 - Dock tabs use one shared underline indicator in `ink`; active tab uses `ink` medium; inactive uses `muted-foreground`.
 - Drag states: edge drop zones show a quiet highlight; focus dim lowers non-focused leaves to 0.75 opacity.
-- Evidence is a flat inspector. It shows only changed files and pull-request checks; decisions and agent narration stay in the anchor and gate.
+- Evidence is a flat inspector for changed files, pull-request checks and the selected run diff. Follow mode tracks the focused message; Pinned keeps current evidence unchanged. Decisions and narration stay in the conversation and sidebar.
 
 ### Forms
 
@@ -187,12 +188,13 @@ Tokens live in `src/ui/motion.ts`.
 | Reading layout | Typography and width reflow directly; no per-line entrance, scale or tracking animation. | Identical |
 | Transcript arrival and streaming | Normal rise per message; append deltas without restarting row motion; counts update in place | Static rows |
 | Composer choices and command palette | Native popup and dismissal, check in a reserved trailing lane; no success colours for selection | No extra travel |
-| Context scope picker | Native popover from the composer chip; branch/worktree rows use selection wash and check; blocked changes show one inline reason | Static scope labels |
-| Attention gate | Sits below the title bar as one page-level decision entry; opening swaps the anchor to decision detail and reveals Evidence on desktop with standard layout transition | Same static gate |
+| Context selectors | Project and Branch native popovers; Worktree appears only when bound. Folder and clone destinations use system dialogs. |
+| Reading width | Drag either edge symmetrically without easing. Release persists the width. Hover reveals the handle; keyboard users have the same slider in Appearance. |
+| Sidebar decisions | Open in place with the existing shared bounds transition; Escape returns to the queue. Reduced motion skips the transition. |
 | Spotlight, inspector and split focus | Normal opacity transition; side panes enter from their respective edges | Direct opacity and layout |
 | Workspace tabs | Native line selection; stable icon lanes, scroll overflow and keyboard traversal | Direct selection |
 | Drag and release | Highlight the actual destination, clear on leave or cancellation, commit once on drop | Direct feedback |
-| Overview evidence | Reflow on explicit navigation only. Never animate polling, or report missing data as clean | Static |
+| Overview evidence | Follow/Pinned state edits in place; diff loading settles without a page transition. Never animate polling or report missing data as clean | Static |
 | Settings, projects, agents and document pages | Shared bounds from origin where available; normal section rise, fast layout on editor disclosure | Direct swap |
 
 No ambient motion or sound. Use one command search entry per visible shell. A missing optional field takes no space. Keep primary action weight for sending or submitting; a neutral check signals a choice, not a successful operation.

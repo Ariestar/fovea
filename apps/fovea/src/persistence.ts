@@ -1,4 +1,4 @@
-import { selectedStyles, type ChatWidth, type StyleSelection } from "./theme";
+import { readingWidth, validReadingWidth, selectedStyles, type ChatWidth, type StyleSelection } from "./theme";
 import { Storage } from "nsh";
 import type { ReadingPosition, StashItem } from "./model";
 import { defaultDockLayouts, normalizeDockLayouts, type DockLayoutDocument } from "./runtime/dock";
@@ -58,6 +58,12 @@ export interface UiPrefs {
   dismissedAgents: string[];
   /** Reading column width on the conversation transcript. */
   chatWidth: ChatWidth;
+  /** Attention identities deferred by the user until an epoch timestamp. */
+  attentionDeferred: Record<string, number>;
+  /** Delivered results already read or dismissed by the user. */
+  attentionRead: string[];
+  /** Follow selected conversation evidence unless the workspace is pinned. */
+  rightFollow: boolean;
   /** Keep machine-only tasks visible under Attention in the sidebar. */
   showMachineActivity: boolean;
   /** Keep project/branch/context metadata under the composer after a thread starts. */
@@ -98,8 +104,11 @@ export function initialPrefs(): UiPrefs {
     stash: [],
     snoozed: [],
     dismissedAgents: [],
-    chatWidth: "comfortable",
-    showMachineActivity: true,
+    chatWidth: readingWidth.initial,
+    attentionDeferred: {},
+    attentionRead: [],
+    rightFollow: true,
+    showMachineActivity: false,
     showComposerContext: true,
     notificationsEnabled: false,
     sidebarWidth: 236,
@@ -270,7 +279,11 @@ function themeValue(value: unknown): ThemeMode {
 }
 
 function chatWidthValue(value: unknown): ChatWidth {
-  if (value === "comfortable" || value === "wide" || value === "full") return value;
+  if (validReadingWidth(value)) return value;
+  // Convert saved presets to their original point widths before the next save.
+  if (value === "comfortable") return 800;
+  if (value === "wide") return 1040;
+  if (value === "full") return 1400;
   invalid("chatWidth");
 }
 
@@ -324,6 +337,9 @@ export function parsePrefs(text: string): UiPrefs {
     snoozed: stringArray(raw.snoozed, "snoozed"),
     dismissedAgents: stringArray(raw.dismissedAgents, "dismissedAgents"),
     chatWidth: chatWidthValue(raw.chatWidth),
+    attentionDeferred: raw.attentionDeferred === undefined ? {} : numbers(raw.attentionDeferred, "attentionDeferred"),
+    attentionRead: raw.attentionRead === undefined ? [] : stringArray(raw.attentionRead, "attentionRead"),
+    rightFollow: raw.rightFollow === undefined ? true : booleanValue(raw.rightFollow, "rightFollow"),
     showMachineActivity: booleanValue(raw.showMachineActivity, "showMachineActivity"),
     showComposerContext: booleanValue(raw.showComposerContext, "showComposerContext"),
     notificationsEnabled: booleanValue(raw.notificationsEnabled, "notificationsEnabled"),

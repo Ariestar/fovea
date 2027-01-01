@@ -21,11 +21,9 @@ export interface TopbarProps {
   onCloseSettings: () => void;
   onToggleSidebar: () => void;
   onToggleRight: () => void;
-  onOpenHome: () => void;
   onOpenConnect: () => void;
   onOpenThink: () => void;
   onOpenStash: () => void;
-  onOpenBranch: () => void;
   onOpenDirective: () => void;
 }
 
@@ -77,28 +75,6 @@ export function Topbar(props: TopbarProps) {
               mark={props.compact || !props.sidebarVisible ? "☰" : "◧"}
               label={props.compact || !props.sidebarVisible ? t("a11y.showSidebar") : t("a11y.hideSidebar")}
             />
-
-            <If when={online()}>
-              <MorphSource
-                id="topbar:home"
-                class={props.compact ? "shrink min-w-0 max-w-[18%] flex-row items-center" : "shrink min-w-0 max-w-[30%] flex-row items-center"}
-              >
-                <Press
-                  onPress={() => openMorphPage("topbar:home", props.onOpenHome)}
-                  testID="home-chip"
-                  label={`${t("a11y.switchHome")} · ${store.home()?.name ?? ""}`}
-                  tooltip={hint(`${t("a11y.switchHome")} · ${store.home()?.name ?? ""}`)}
-                  class={props.compact ? "h-7 px-1" : "h-7 px-2 gap-1 min-w-0 justify-start rounded-(--radius-control)"}
-                >
-                  <Text class="shrink min-w-0 text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
-                    {store.home()?.name ?? t("settings.home.disconnected")}
-                  </Text>
-                  <If when={!props.compact}><Glyph mark="▾" /></If>
-                </Press>
-              </MorphSource>
-
-              <Text class="text-(--size-caption) text-subtle">/</Text>
-            </If>
 
             <View testID="topbar-path" class="flex-row items-center gap-1 min-w-0 flex-1 pr-0.5" style={pathMotion.style}>
               <If when={parent()}>
@@ -156,14 +132,6 @@ export function Topbar(props: TopbarProps) {
             </If>
 
             <If when={!props.compact && !props.sidebarVisible}>
-              <If when={online()}>
-                <IconButton
-                  testID="new-branch-top"
-                  mark="＋"
-                  label={t("a11y.newBranch")}
-                  onPress={props.onOpenBranch}
-                />
-              </If>
               <IconButton
                 testID="top-think"
                 mark="✳"
@@ -186,10 +154,6 @@ export function Topbar(props: TopbarProps) {
                     onPress={() => openMorphPage("topbar:directive", props.onOpenDirective)}
                   />
                 </MorphSource>
-            </If>
-
-            <If when={online() && store.conversation()}>
-              <IconButton testID="quick-fork" mark="⑂" label={t("a11y.newChildBranch")} onPress={() => store.beginBranch()} />
             </If>
 
             <View class="w-px h-4 bg-rule mx-1" />

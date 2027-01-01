@@ -36,12 +36,6 @@ function ConversationSettings(props: { store: FoveaStore }) {
   return (
     <SectionGroup>
       <ToggleRow
-        testID="setting-machine-activity"
-        label={t("settings.conversation.machineActivity")}
-        checked={props.store.showMachineActivity()}
-        onChange={(next) => props.store.setShowMachineActivity(next)}
-      />
-      <ToggleRow
         testID="setting-composer-context"
         label={t("settings.conversation.composerContext")}
         checked={props.store.showComposerContext()}
@@ -81,7 +75,6 @@ function NotificationSettings(props: { store: FoveaStore }) {
 function ConnectionSettings(props: {
   store: FoveaStore;
   onOpenConnect: () => void;
-  onOpenHome: () => void;
 }) {
   const store = props.store;
   const status = () =>
@@ -113,38 +106,11 @@ function ConnectionSettings(props: {
             </Text>
           </View>
         </If>
-        <InfoRow label={t("settings.connection.home")} value={store.home()?.name ?? t("settings.state.none")} />
         <InfoRow label={t("settings.connection.endpoint")} value={store.endpoint() || t("settings.state.notConnected")} mono />
         <InfoRow label={t("settings.connection.agents")} value={String(store.agents().length)} />
         <InfoRow label={t("settings.connection.projects")} value={String(store.projects().length)} />
         <InfoRow label={t("settings.connection.conversations")} value={String(store.conversations().length)} />
       </SectionGroup>
-      <If when={store.homes().length > 0}>
-        <SectionGroup title={t("settings.connection.homesGroup")}>
-          <Each of={store.homes()} key={(home) => home.id}>
-            {(home) => (
-              <Press
-                row
-                testID={`settings-home-${home().id}`}
-                label={`${t("a11y.switchHome")} · ${home().name}`}
-                disabled={home().id === store.homeId()}
-                onPress={() => void store.selectHome(home().id)}
-                class={`min-h-12 shrink-0 justify-start gap-2 rounded-none border-b border-rule-soft px-4 last:border-b-0 ${
-                  home().id === store.homeId() ? "bg-selection" : ""
-                }`}
-              >
-                <Glyph mark="⌂" class={home().id === store.homeId() ? "text-primary" : "text-subtle"} />
-                <Text class="flex-1 text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
-                  {home().name}
-                </Text>
-                <If when={home().id === store.homeId()}>
-                  <Text class="text-(--size-caption) font-medium text-primary">{t("settings.connection.current")}</Text>
-                </If>
-              </Press>
-            )}
-          </Each>
-        </SectionGroup>
-      </If>
       <SectionGroup>
         <ActionRow
           testID="settings-open-connect"
@@ -152,14 +118,6 @@ function ConnectionSettings(props: {
           label={t("settings.connection.manage")}
           action={t("settings.connection.open")}
           onPress={props.onOpenConnect}
-        />
-        <ActionRow
-          testID="settings-open-home"
-          morphKey="settings:home"
-          label={t("settings.connection.homeRow")}
-          action={t("settings.connection.switch")}
-          onPress={props.onOpenHome}
-          disabled={store.connection() !== "online"}
         />
       </SectionGroup>
     </View>
@@ -298,7 +256,6 @@ function SettingsSectionBody(props: {
   store: FoveaStore;
   section: () => SettingsSection;
   onOpenConnect: () => void;
-  onOpenHome: () => void;
 }) {
   const section = props.section;
   const motion = createKeyedMotion(section, { intent: "rise", speed: "normal" });
@@ -325,7 +282,6 @@ function SettingsSectionBody(props: {
         <ConnectionSettings
           store={props.store}
           onOpenConnect={props.onOpenConnect}
-          onOpenHome={props.onOpenHome}
         />
       </If>
       <If when={section() === "storage"}>
@@ -344,7 +300,6 @@ export function SettingsPage(props: {
   section: SettingsSection;
   onSection: (section: SettingsSection) => void;
   onOpenConnect: () => void;
-  onOpenHome: () => void;
 }) {
   const store = props.store;
   const section = () => props.section;
@@ -452,7 +407,6 @@ export function SettingsPage(props: {
             store={store}
             section={section}
             onOpenConnect={props.onOpenConnect}
-            onOpenHome={props.onOpenHome}
           />
         </View>
       </Scroll>

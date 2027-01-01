@@ -7,9 +7,9 @@ use serde_json::Value;
 
 use crate::error::StoreError;
 use crate::model::{
-    AgentProfile, ConversationScope, Message, MessageRole, Project, RunRecord, RunStatus,
-    new_agent_id, new_project_id, now_rfc3339, validate_agent_executable, validate_permission_mode,
-    validate_project_path,
+    AgentProfile, ConversationScope, Message, MessageRole, Project, ProjectReference, RunRecord,
+    RunStatus, new_agent_id, new_project_id, now_rfc3339, validate_agent_executable,
+    validate_permission_mode, validate_project_path,
 };
 use crate::store::{Store, insert_message};
 
@@ -384,6 +384,23 @@ impl Store {
             validate_permission_mode(mode).map_err(StoreError::InvalidInput)?;
         }
         validate_optional_model(&scope.model)?;
+        let mut reference_ids = HashSet::new();
+        for reference in &scope.reference_projects {
+            reference.validate().map_err(StoreError::InvalidInput)?;
+            if scope.project_id.as_deref() == Some(reference.project_id.as_str()) {
+                return Err(StoreError::InvalidInput(
+                    "primary project cannot also be a reference".into(),
+                ));
+            }
+            if !reference_ids.insert(reference.project_id.as_str()) {
+                return Err(StoreError::InvalidInput(
+                    "reference projects must be unique".into(),
+                ));
+            }
+            self.get_project(home_id, &reference.project_id)?;
+        }
+        let references_json = serde_json::to_string(&scope.reference_projects)
+            .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
         let mut conn = self.open_home_conn(home_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let exists: Option<i64> = tx
@@ -406,6 +423,7 @@ impl Store {
         if current.project_id != saved.project_id
             || current.worktree_path != saved.worktree_path
             || current.worktree_branch != saved.worktree_branch
+            || current.reference_projects != saved.reference_projects
         {
             saved.workspace_generation = saved
                 .workspace_generation
@@ -414,8 +432,8 @@ impl Store {
         }
         tx.execute(
             "INSERT INTO conversation_scopes
-             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation, reference_projects)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(line_id) DO UPDATE SET
                project_id = excluded.project_id,
                worktree_path = excluded.worktree_path,
@@ -423,9 +441,10 @@ impl Store {
                agent_id = excluded.agent_id,
                model = excluded.model,
                permission_mode = excluded.permission_mode,
-               workspace_generation = excluded.workspace_generation",
+               workspace_generation = excluded.workspace_generation,
+               reference_projects = excluded.reference_projects",
             params![saved.line_id, saved.project_id, saved.worktree_path, saved.worktree_branch,
-                    saved.agent_id, saved.model, saved.permission_mode, saved.workspace_generation],
+                    saved.agent_id, saved.model, saved.permission_mode, saved.workspace_generation, references_json],
         )?;
         tx.commit()?;
         Ok(saved)
@@ -935,29 +954,76 @@ fn validate_agent_input(
     })
 }
 
+fn parse_reference_projects(
+    text: &str,
+    line_id: &str,
+) -> Result<Vec<ProjectReference>, StoreError> {
+    let references: Vec<ProjectReference> =
+        serde_json::from_str(text).map_err(|error| StoreError::CorruptHome {
+            home_id: line_id.to_string(),
+            reason: format!("conversation scope has invalid reference_projects JSON: {error}"),
+        })?;
+    for reference in &references {
+        reference
+            .validate()
+            .map_err(|reason| StoreError::CorruptHome {
+                home_id: line_id.to_string(),
+                reason,
+            })?;
+    }
+    Ok(references)
+}
+
 fn scope_by_line(
     conn: &rusqlite::Connection,
     line_id: &str,
 ) -> Result<Option<ConversationScope>, StoreError> {
-    conn.query_row(
-        "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation
-         FROM conversation_scopes WHERE line_id = ?1",
-        params![line_id],
-        |row| {
+    let row = conn
+        .query_row(
+            "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation, reference_projects
+             FROM conversation_scopes WHERE line_id = ?1",
+            params![line_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, u32>(7)?,
+                    row.get::<_, String>(8)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(
+        |(
+            line_id,
+            project_id,
+            worktree_path,
+            worktree_branch,
+            agent_id,
+            model,
+            permission_mode,
+            workspace_generation,
+            refs,
+        )| {
             Ok(ConversationScope {
-                line_id: row.get(0)?,
-                project_id: row.get(1)?,
-                worktree_path: row.get(2)?,
-                worktree_branch: row.get(3)?,
-                agent_id: row.get(4)?,
-                model: row.get(5)?,
-                permission_mode: row.get(6)?,
-                workspace_generation: row.get(7)?,
+                line_id: line_id.clone(),
+                project_id,
+                worktree_path,
+                worktree_branch,
+                reference_projects: parse_reference_projects(&refs, &line_id)?,
+                agent_id,
+                model,
+                permission_mode,
+                workspace_generation,
             })
         },
     )
-    .optional()
-    .map_err(Into::into)
+    .transpose()
 }
 
 pub(crate) fn read_all_projects(conn: &rusqlite::Connection) -> Result<Vec<Project>, StoreError> {
@@ -982,22 +1048,32 @@ pub(crate) fn read_all_scopes(
     conn: &rusqlite::Connection,
 ) -> Result<Vec<ConversationScope>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation
+        "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation, reference_projects
          FROM conversation_scopes ORDER BY line_id",
     )?;
     let rows = stmt.query_map([], |row| {
-        Ok(ConversationScope {
-            line_id: row.get(0)?,
-            project_id: row.get(1)?,
-            worktree_path: row.get(2)?,
-            worktree_branch: row.get(3)?,
-            agent_id: row.get(4)?,
-            model: row.get(5)?,
-            permission_mode: row.get(6)?,
-            workspace_generation: row.get(7)?,
-        })
+        Ok((
+            ConversationScope {
+                line_id: row.get(0)?,
+                project_id: row.get(1)?,
+                worktree_path: row.get(2)?,
+                worktree_branch: row.get(3)?,
+                reference_projects: Vec::new(),
+                agent_id: row.get(4)?,
+                model: row.get(5)?,
+                permission_mode: row.get(6)?,
+                workspace_generation: row.get(7)?,
+            },
+            row.get::<_, String>(8)?,
+        ))
     })?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    let mut scopes = Vec::new();
+    for row in rows {
+        let (mut scope, refs) = row?;
+        scope.reference_projects = parse_reference_projects(&refs, &scope.line_id)?;
+        scopes.push(scope);
+    }
+    Ok(scopes)
 }
 
 pub(crate) fn read_all_runs(conn: &rusqlite::Connection) -> Result<Vec<RunRecord>, StoreError> {

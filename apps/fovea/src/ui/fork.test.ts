@@ -21,31 +21,28 @@ test("right-drag arms only past the horizontal threshold with little vertical dr
   expect(isForkDrag({ x: 100, y: 100 }, { x: 300, y: 180 })).toBe(false);
 });
 
-test("message menu offers fork, blank branch and Park, with branching disabled offline", () => {
+test("message menu offers fork and Park, with branching disabled offline", () => {
   const calls: string[] = [];
   const online = messageMenuItems({
     canBranch: true,
     onCopy: () => calls.push("copy"),
     onForkMessage: () => calls.push("fork"),
-    onBlankBranch: () => calls.push("blank"),
     onPark: () => calls.push("park"),
   }).filter((item) => item !== false) as Array<Record<string, any>>;
   expect(online.filter((item) => item.type !== "separator").map((item) => item.label)).toEqual([
     "复制消息",
     "从此消息分出子 Agent",
-    "新建空白子分支",
     "暂存想法",
   ]);
   for (const item of online) {
     if (typeof item.onSelect === "function") item.onSelect();
   }
-  expect(calls).toEqual(["copy", "fork", "blank", "park"]);
+  expect(calls).toEqual(["copy", "fork", "park"]);
 
   const offline = messageMenuItems({
     canBranch: false,
     onCopy: () => calls.push("copy"),
     onForkMessage: () => calls.push("fork"),
-    onBlankBranch: () => calls.push("blank"),
     onPark: () => calls.push("park"),
   }).filter((item) => item !== false) as Array<Record<string, any>>;
   expect(offline.map((item) => item.label)).toEqual(["复制消息", "暂存想法"]);

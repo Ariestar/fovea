@@ -445,29 +445,40 @@ fn export_import_roundtrip_preserves_ids_content_forks_and_sources() {
     );
     drop(target);
     let source_reopened = Store::open(&source_root).unwrap();
-    assert_eq!(
-        source_reopened.list_homes(),
-        vec![home_one.clone(), work.clone()]
-    );
+    assert_eq!(source_reopened.list_homes(), vec![home_one.clone()]);
     assert_eq!(source_reopened.default_home().unwrap(), home_one);
+    let canonical = home_one.id.as_str();
     assert_eq!(
-        source_reopened.list_lines(&work.id).unwrap(),
-        vec![idea_a.clone(), idea_b.clone(), idea_c.clone()]
+        source_reopened.list_lines(canonical).unwrap(),
+        vec![
+            personal_line.clone(),
+            idea_a.clone(),
+            idea_b.clone(),
+            idea_c.clone()
+        ]
     );
     assert_eq!(
-        source_reopened.list_messages(&work.id, &idea_a.id).unwrap(),
+        source_reopened
+            .list_messages(canonical, &idea_a.id)
+            .unwrap(),
         vec![a1, a2, a3]
     );
     assert_eq!(
-        source_reopened.list_messages(&work.id, &idea_b.id).unwrap(),
+        source_reopened
+            .list_messages(canonical, &idea_b.id)
+            .unwrap(),
         vec![b1]
     );
     assert_eq!(
         source_reopened
-            .list_messages(&home_one.id, &personal_line.id)
+            .list_messages(canonical, &personal_line.id)
             .unwrap(),
         vec![personal_msg]
     );
+    assert!(matches!(
+        source_reopened.list_lines(&work.id),
+        Err(StoreError::HomeNotFound(_))
+    ));
     let _ = source_store;
 }
 
@@ -497,52 +508,44 @@ fn import_into_initialized_target_adds_home_and_keeps_existing_default() {
 
     let target = Store::open(&target_root).unwrap();
     assert_eq!(target.default_home().unwrap(), local_home);
+    assert_eq!(target.list_homes(), vec![local_home.clone()]);
+    let canonical = local_home.id.as_str();
     assert_eq!(
-        target.list_homes(),
-        vec![local_home.clone(), fixture.home.clone()]
+        target.list_lines(canonical).unwrap(),
+        vec![
+            local_line.clone(),
+            fixture.parent_line.clone(),
+            fixture.forked_line.clone()
+        ]
     );
     assert_eq!(
-        target.list_lines(&local_home.id).unwrap(),
-        vec![local_line.clone()]
-    );
-    assert_eq!(
-        target
-            .list_messages(&local_home.id, &local_line.id)
-            .unwrap(),
+        target.list_messages(canonical, &local_line.id).unwrap(),
         vec![local_message]
     );
-    // Fork fields and messages inside the imported Home are preserved.
     assert_eq!(
-        target.list_lines(&fixture.home.id).unwrap(),
-        vec![fixture.parent_line.clone(), fixture.forked_line.clone()]
-    );
-    assert_eq!(
-        target
-            .get_line(&fixture.home.id, &fixture.forked_line.id)
-            .unwrap(),
+        target.get_line(canonical, &fixture.forked_line.id).unwrap(),
         fixture.forked_line
     );
     assert_eq!(
         target
-            .list_messages(&fixture.home.id, &fixture.parent_line.id)
+            .list_messages(canonical, &fixture.parent_line.id)
             .unwrap(),
         fixture.parent_messages
     );
     assert_eq!(
         target
-            .list_messages(&fixture.home.id, &fixture.forked_line.id)
+            .list_messages(canonical, &fixture.forked_line.id)
             .unwrap(),
         fixture.fork_messages
     );
     assert_eq!(
-        target.list_merges(&fixture.home.id, None).unwrap(),
+        target.list_merges(canonical, None).unwrap(),
         vec![fixture.merge.clone()]
     );
 
-    // Imported data behaves like native data: fork again and keep receiving messages.
     let f3 = target
         .add_message(
-            &fixture.home.id,
+            canonical,
             &fixture.forked_line.id,
             MessageRole::User,
             "fork continues",
@@ -551,7 +554,7 @@ fn import_into_initialized_target_adds_home_and_keeps_existing_default() {
     assert_eq!(f3.seq, 3);
     let grand = target
         .fork_line(
-            &fixture.home.id,
+            canonical,
             &fixture.forked_line.id,
             "Grand fork",
             std::slice::from_ref(&f3.id),
@@ -561,19 +564,13 @@ fn import_into_initialized_target_adds_home_and_keeps_existing_default() {
         grand.parent_line_id.as_deref(),
         Some(fixture.forked_line.id.as_str())
     );
-
-    // The two Homes remain isolated from each other.
+    assert_eq!(
+        target.get_line(canonical, &local_line.id).unwrap(),
+        local_line
+    );
     assert!(matches!(
-        target
-            .get_line(&local_home.id, &fixture.forked_line.id)
-            .unwrap_err(),
-        StoreError::LineNotFound(_)
-    ));
-    assert!(matches!(
-        target
-            .get_line(&fixture.home.id, &local_line.id)
-            .unwrap_err(),
-        StoreError::LineNotFound(_)
+        target.get_line(&fixture.home.id, &fixture.forked_line.id),
+        Err(StoreError::HomeNotFound(_))
     ));
     let _ = fixture.store;
 }

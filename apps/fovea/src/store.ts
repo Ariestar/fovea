@@ -1,4 +1,4 @@
-import { chatWidths, selectedStyles, type ChatWidth, type Scheme } from "./theme";
+import { selectedStyles, type ChatWidth, type Scheme } from "./theme";
 import { Notifications, batch, signal } from "nsh";
 import { getRunDiffSnapshot, loadRunDiffSnapshots, rememberRunDiffSnapshot } from "./runDiffSnapshots";
 import { currentWindow, isAvailable as hasDesktop } from "nsh/desktop";
@@ -47,6 +47,7 @@ import type {
   PendingMessage,
   PersistedRun,
   ProjectInfo,
+  ProjectReference,
   ReadingPosition,
   Run,
   RunNote,
@@ -197,6 +198,7 @@ export class FoveaStore {
   readonly focusedMessageId = signal<string | null>(null);
   /** Last transcript message that received keyboard focus. */
   readonly lastFocusedMessageId = signal<string | null>(null);
+  readonly evidenceRunId = signal<string | null>(null);
   readonly messageSearching = signal(false);
   readonly persistedRuns = signal<Record<string, PersistedRun[]>>({});
   /** Cursor state for lazy-loading older persisted runs per conversation. */
@@ -205,6 +207,7 @@ export class FoveaStore {
   readonly draftProjectId = signal<string | null>(null);
   readonly draftIsolateWorktree = signal(false);
   readonly draftWorktree = signal<{ path: string; branch: string } | null>(null);
+  readonly draftReferences = signal<ProjectReference[]>([]);
   readonly draftModel = signal<string | null>(null);
   readonly draftPermissionMode = signal<PermissionMode | null>(null);
   /** Active tab of the right panel (Context / Files / Git / Terminal). */
@@ -247,6 +250,9 @@ export class FoveaStore {
   get theme() { return this.preferences.theme; }
   get chatWidth() { return this.preferences.chatWidth; }
   get showMachineActivity() { return this.preferences.showMachineActivity; }
+  get attentionDeferred() { return this.preferences.attentionDeferred; }
+  get attentionRead() { return this.preferences.attentionRead; }
+  get rightFollow() { return this.preferences.rightFollow; }
   get showComposerContext() { return this.preferences.showComposerContext; }
   get notificationsEnabled() { return this.preferences.notificationsEnabled; }
   get readingPositionCount() { return this.preferences.readingPositionCount; }
@@ -696,6 +702,18 @@ export class FoveaStore {
 
 
 
+  followMessageEvidence(messageId: string): void {
+    const conversationId = this.conversationId();
+    if (!conversationId) return;
+    const run = this.persistedRunsFor(conversationId).find(
+      (item) => item.userMessageId === messageId || item.assistantMessageId === messageId,
+    );
+    this.evidenceRunId.set(run?.id ?? null);
+    if (!run) return;
+    void this.loadRunDiff(run.id);
+    if (this.rightFollow()) this.rightTab.set("overview");
+  }
+
   notify(title: string, body: string, id: string): void {
     this.preferences.notify(title, body, id);
   }
@@ -703,6 +721,10 @@ export class FoveaStore {
   saveReadingPosition(key: string, position: ReadingPosition): void { this.preferences.saveReadingPosition(key, position); }
   clearReadingPositions(): void { this.preferences.clearReadingPositions(); }
   setChatWidth(width: ChatWidth): void { this.preferences.setChatWidth(width); }
+  setRightFollow(value: boolean): void { this.preferences.setRightFollow(value); }
+  deferAttention(id: string, until: number): void { this.preferences.deferAttention(id, until); }
+  markAttentionRead(id: string): void { this.preferences.markAttentionRead(id); }
+  clearAttentionRead(): void { this.preferences.clearAttentionRead(); }
   setShowMachineActivity(value: boolean): void { this.preferences.setShowMachineActivity(value); }
   setShowComposerContext(value: boolean): void { this.preferences.setShowComposerContext(value); }
   setNotificationsEnabled(value: boolean): void { this.preferences.setNotificationsEnabled(value); }

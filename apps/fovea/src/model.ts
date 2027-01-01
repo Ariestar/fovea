@@ -82,6 +82,30 @@ export interface PermissionPrompt {
 }
 
 /** A conversation as fovead's store keeps it (`Line`). */
+export type ReferenceAccess = "read_only" | "writable";
+
+export interface ProjectReference {
+  projectId: string;
+  access: ReferenceAccess;
+}
+
+export function parseProjectReferences(value: unknown): ProjectReference[] | null {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) return null;
+  const seen = new Set<string>();
+  const result: ProjectReference[] = [];
+  for (const item of value) {
+    const raw = asRecord(item);
+    if (!raw) return null;
+    const projectId = asString(raw.projectId);
+    const access = raw.access;
+    if (!projectId || (access !== "read_only" && access !== "writable") || seen.has(projectId)) return null;
+    seen.add(projectId);
+    result.push({ projectId, access });
+  }
+  return result;
+}
+
 export interface Conversation {
   id: string;
   title: string;
@@ -92,6 +116,7 @@ export interface Conversation {
   workspaceGeneration?: number;
   worktreePath?: string;
   worktreeBranch?: string;
+  referenceProjects?: ProjectReference[];
   agentId?: string;
   model?: string;
   permissionMode?: PermissionMode;
@@ -217,6 +242,8 @@ export function toConversation(value: unknown): Conversation | null {
   const projectId = optionalString("projectId");
   const worktreePath = optionalString("worktreePath");
   const worktreeBranch = optionalString("worktreeBranch");
+  const referenceProjects = parseProjectReferences(raw.referenceProjects);
+  if (referenceProjects === null) return null;
   const agentId = optionalString("agentId");
   const model = optionalString("model");
   if (
@@ -250,6 +277,7 @@ export function toConversation(value: unknown): Conversation | null {
     ...(workspaceGeneration !== undefined ? { workspaceGeneration } : {}),
     ...(worktreePath ? { worktreePath } : {}),
     ...(worktreeBranch ? { worktreeBranch } : {}),
+    ...(referenceProjects.length ? { referenceProjects } : {}),
     ...(agentId ? { agentId } : {}),
     ...(model ? { model } : {}),
     ...(permissionMode ? { permissionMode } : {}),
@@ -313,6 +341,7 @@ export interface ScopeFields {
   projectId: string | null;
   worktreePath: string | null;
   worktreeBranch: string | null;
+  referenceProjects: ProjectReference[];
   agentId: string | null;
   model: string | null;
   permissionMode: PermissionMode | null;
@@ -327,11 +356,14 @@ export function toScopeFields(value: unknown): ScopeFields {
     if (!parsed) throw new Error("invalid scope permissionMode");
     mode = parsed;
   }
+  const references = parseProjectReferences(raw.referenceProjects);
+  if (references === null) throw new Error("invalid scope referenceProjects");
   return {
     workspaceGeneration: readWorkspaceGeneration(raw.workspaceGeneration),
     projectId: asString(raw.projectId),
     worktreePath: asString(raw.worktreePath),
     worktreeBranch: asString(raw.worktreeBranch),
+    referenceProjects: references,
     agentId: asString(raw.agentId),
     model: asString(raw.model),
     permissionMode: mode,
