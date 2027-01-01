@@ -30,6 +30,8 @@ test("offline parks the idea locally, without a fake reply or a Park panel error
   expect(app.shows("id:composer-notice")).toBe(false);
   expect(app.shows("id:model-chip")).toBe(false);
   expect(app.shows("id:project-chip")).toBe(false);
+  expect(app.shows("id:branch-chip")).toBe(false);
+  expect(app.shows("id:worktree-chip")).toBe(false);
   await app.type("id:composer", "离线记下这个想法");
   await app.press("id:send");
   await app.waitUntil(() => joined(app).includes("已暂存到本机"));
@@ -325,7 +327,7 @@ test("attention queue shows needsHuman first, folds settled, and cancels a direc
   await app.press("id:attention-settled-toggle");
   await app.waitUntil(() => joined(app).includes("归档注意力原型决策"));
   // Details show real criteria, conditions and the attempt budget.
-  await app.press("id:attention-item-instr_docs");
+  await app.press("id:attention-gate-open");
   await app.waitFor("id:instruction-detail-title");
   await app.waitUntil(() => joined(app).includes("docs build passes"));
   expect(joined(app)).toContain("All links resolve");

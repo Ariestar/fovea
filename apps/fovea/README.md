@@ -6,7 +6,7 @@
 
 需要：
 
-- [NSH](https://nsh.dev/) 0.11.x
+- [NSH](https://nsh.dev/) 0.12.x
 - Rust stable 工具链（原生宿主与 `fovead` 构建）
 - Bun（协议与后台集成测试）
 - 可选：pnpm（根目录任务脚本）
@@ -58,15 +58,15 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 - Home、分支、顶栏重命名当前分支、选中上下文分叉、手动合流记录与离线 Home 迁移。
 - 每个 Home 自带 Projects / Agents 配置：在设置 →「工作区与 Agent」中维护项目目录与 ACP Agent（可执行文件、参数、默认项目、模型、权限）；从 `fovead.json` 迁入的 Agent 首次启动时写入 Home，之后由存储与 UI 管理。新建 Home 也能直接配置项目与 Agent、创建首条分支并发送。
 - ACP Agent 会话：流式回复、折叠的流式思考（`agent_thought_chunk`）、工具调用、Plan、权限请求/决策、Ask/Full access 策略、取消；多个 Agent 会话独立运行。权限请求携带工具 kind、命令/参数详情、文件位置与统一 Diff 预览。模型选择通过 ACP `session/set_config_option` 应用，`config` / `available_commands_update` 声明按 `home::agent` 持久化并在重启后恢复，`commands` 事件把斜杠命令送到输入区；`available_commands_update` 声明的斜杠命令在输入 `/` 时按前缀过滤并可点击填入；`configOptions` 中的非模型 select 项（如 Reasoning）与 ACP `modes` 会话模式显示为输入区选择器，按对话持久化并在 prompt 前通过 `session/set_config_option` / `session/set_mode` 应用。
-- 对话执行范围：Composer 可切换项目、独立 Git Worktree、模型与 Ask / Full Access；范围持久化到对话，Workspace / Git / Terminal 与 Agent 进程按绑定的 worktree → project → Agent 默认项目解析工作目录，未隔离时回到项目目录。
+- 对话执行范围：Composer 底部提供三个独立可点击的 Project / Branch / Worktree 控件，每个控件打开自己的选择面板并可分别切换；切换 branch 在干净工作树上执行真实 Git checkout，选中已有 linked worktree 会把当前对话或草稿的执行目录绑定到该 worktree，New worktree 创建新的隔离 worktree；运行中 Agent 或未提交改动会阻止对应切换并显示原因。模型与 Ask / Full Access 仍在 Composer 中切换；Workspace / Git / Terminal 与 Agent 进程使用同一绑定的 worktree → project → Agent 默认项目路径。
 - ACP 会话与 Run 历史：命令面板可确认重置当前 Agent 会话 id（保留对话记录，下一条消息启动新会话）；按 `(conversation, agent, cwd)` 持久化 ACP session id，新进程启动时支持 `session/load` 恢复；Run 的正文、工具调用、Plan、状态与错误落库并在转写中恢复。主对话保留轨道节点，Agent 图标位于执行摘要的折叠位置：默认显示图标，悬停或键盘聚焦时变为方向箭头，点击展开或收起过程。Plan 与工具调用作为同一条正文轨道的较淡子层展开，子层从运行节点分出并汇入回答节点，使用更细的线条与更小的节点；仍在上运行时子层线以竖向虚线继续向下；已结束且有回答节点时直接汇入回答节点，没有后续节点时才以 Git 原点收束。工具详情在原步骤下展开。历史 Plan 与工具调用默认折叠，摘要显示进度、调用次数及失败项；窗口重新加载可发现活动 Run 并通过 `resume` 重挂载；daemon 重启会把未结束 Run 标记为中断。
 - 对话拓扑、Markdown 阅读、快速分叉、右键分叉菜单、证据查看与复制；焦点在消息上或全局 `Shift+F10` 均可打开消息操作菜单（含复制消息、分叉与 Park）。
-- 右栏 Workspace 是可持久化的递归 Dock：`Overview` / `Files` / `Git` / `Terminal` / `Preview` 面板可在任意水平或垂直方向递归拆分，标签支持拖拽跨窗格移动、拖入窗格边缘水平/垂直拆分、同窗格排序、关闭、添加与全窗口最大化；非焦点窗格自动 dim；对话始终是不可关闭的锚点，伴随面板切换保留上一上下文，关闭可返回；布局是用户可保存/切换/删除的文档（默认布局 + 自定义布局），窄窗格拒绝横向硬拆，支持一键重置为单窗格；默认 Overview，先看 Agent 运行、待处理决策、变更和 PR 检查；文件编辑器只在需要时打开。文件目录浏览、全工作区路径搜索与文本内容搜索、代码查看与编辑保存（`Editor`）、新建空文件、安全重命名与两步确认删除；Git 工作区状态、逐文件与全量 Diff（`DiffView`）、逐文件及全部暂存/取消暂存、commit、非强制 push、提交历史与 commit patch、本地分支切换（脏工作树或运行中 Agent 会拒绝）；数据来自当前对话绑定的 worktree / project（回退 Agent 默认项目）。路径限定在工作区内；文件读取与写入上限 512 KiB、Diff 512 KiB 截断；保存为原子替换并校验打开时的版本，文件被外部改动时拒绝覆盖；未跟踪文件也能查看新增内容 Diff。
+- 右栏 Workspace 是可持久化的递归 Dock：`Overview` / `Files` / `Git` / `Terminal` / `Preview` 面板可在任意水平或垂直方向递归拆分，标签支持拖拽跨窗格移动、拖入窗格边缘水平/垂直拆分、同窗格排序、关闭、添加与全窗口最大化；非焦点窗格自动 dim；对话始终是不可关闭的锚点，伴随面板切换保留上一上下文，关闭可返回；布局是用户可保存/切换/删除的文档（默认布局 + 自定义布局），窄窗格拒绝横向硬拆，支持一键重置为单窗格；默认 Evidence，只展示当前工作区的 Changes 与 PR checks；待处理决策只在页面级 Attention Gate 出现，不再在侧栏或 Overview 复制；文件编辑器只在需要时打开。文件目录浏览、全工作区路径搜索与文本内容搜索、代码查看与编辑保存（`Editor`）、新建空文件、安全重命名与两步确认删除；Git 工作区状态、逐文件与全量 Diff（`DiffView`）、逐文件及全部暂存/取消暂存、commit、非强制 push、提交历史与 commit patch、本地分支切换（脏工作树或运行中 Agent 会拒绝）；数据来自当前对话绑定的 worktree / project（回退 Agent 默认项目）。路径限定在工作区内；文件读取与写入上限 512 KiB、Diff 512 KiB 截断；保存为原子替换并校验打开时的版本，文件被外部改动时拒绝覆盖；未跟踪文件也能查看新增内容 Diff。
 - 桌面工作区可以上下分屏。宽度足够时，可临时加宽工作区，再恢复拖拽设定的宽度。文件树在没有文档时占满窗格，打开文件后可从路径栏收起或恢复。点击工作区分支名进入 Git，选中文件后先查看差异和批注，再提交。文件标签支持固定、拖动、前进与后退。编辑器和 Git 批注可一起追加到当前草稿。
 - 用 Control 加反引号切换终端面板。收起面板保留终端。双击或 `F2` 重命名，拖动或 `Alt+←/→` 排序。关闭运行中的终端需要确认。
 - `Terminal`：通过 `portable-pty` 在对话绑定的工作目录启动原生 Shell，输出由 `nsh/base` 的 `Terminal` 仿真渲染；输入在客户端按终端 FIFO 合批串行发送，尺寸同步；终端由 daemon 保留有界输出缓冲，断线重连后 `terminal.attach` 重放快照并继续推流，显式关闭或进程退出才结束。
 - 左侧搜索按标题过滤并搜索当前 Home 的消息内容；左侧按状态分成扁平的 `Working` / `Snoozed` / `Quiet` 三层：当前、运行中或有未读/错误的对话归 Working；其余归 Quiet；分支可 Snooze 到 Snoozed 并 Wake，状态随本机偏好持久化。
-- Attention 指令队列、条件指令创建/取消、注意力数据刷新；Needs you 同时列出当前真实权限请求，运行中可排队后续消息，完成后自动发送；系统通知默认关闭、显式授权且仅窗口不在前台时提醒。
+- Attention-first 布局：主决策固定在标题栏下方的页面级 Attention Gate，显示最近 deadline 的首个 needsHuman 指令、原因与提示；打开决策时桌面端自动展开 Evidence 面板，关闭后恢复。侧栏只列出其余 Attention 项与权限导航，已解决项折叠；条件指令创建/取消与注意力刷新继续保留；运行中可排队后续消息，完成后自动发送；系统通知默认关闭、显式授权且仅窗口不在前台时提醒。
 - 失败/断线提示支持一键重试上一条消息，通知设置提供测试通知。
 - 基于 `nsh-ui` 的 `ResizablePanelGroup`/`ResizablePanel` 可拖拽并持久化侧栏、右栏与文件树高度；统一控件层使用官方 `nsh-ui` 的 `Button`、`Tooltip`、`Select`、`Switch`、`Checkbox`、`Input`、`Textarea`、`Tabs`、`Command`、`Popover`、`DropdownMenu`、`Accordion`、`Tree` 与 `ResizablePanelGroup`，`nsh/base` 只保留编辑器、Diff、终端、TextView 与 TitleBar 等专用原生组件；完整矢量图标集与扩展设计 token 同步到 nsh-ui；空会话与空终端使用统一空状态卡片。
 - 全屏设置页：Appearance（含对话宽度与按模式配色）、Conversation、Notifications、Keyboard shortcuts、Workspace & Agents（项目/Agent 配置、项目目录检查、可执行文件 `--version` 检查、PATH 上 ACP adapter 自动发现、会话声明的模型展示）、Connection & Home（含本机 daemon 自动启动状态与诊断）、Storage & data、About。

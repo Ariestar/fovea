@@ -4,6 +4,8 @@ import { TitleBar } from "nsh/base";
 import type { JSX, ViewRef } from "nsh";
 import { DirectiveDialog, InstructionDetailDialog } from "./Attention";
 import { IconButton } from "./atoms";
+import { AttentionGate } from "./attention/AttentionGate";
+import { attentionGateAvailable } from "./attention/selection";
 import { CommandPalette } from "./CommandPalette";
 import { openMessageMenu } from "./ContextMenu";
 import { KeyboardShortcuts } from "./KeyboardShortcuts";
@@ -53,6 +55,28 @@ export function Shell(props: { store: FoveaStore }) {
   const spotlight = store.spotlight;
   const composerFocus = signal(0);
   const instructionId = signal<string | null>(null);
+  let evidenceOpenedForDecision = false;
+  const openDecision = (id: string) => {
+    instructionId.set(id);
+    if (compact()) {
+      mobileNav.set(false);
+      rightOpen.set(false);
+      return;
+    }
+    if (!rightOpen()) {
+      rightOpen.set(true);
+      evidenceOpenedForDecision = true;
+      store.rightTab.set("overview");
+    }
+    wideInspector.set(false);
+  };
+  const closeDecision = () => {
+    instructionId.set(null);
+    if (evidenceOpenedForDecision) {
+      evidenceOpenedForDecision = false;
+      rightOpen.set(false);
+    }
+  };
   const returnNoteOpen = signal(false);
   const resetSessionOpen = signal(false);
   const mergeSeed = signal<MergeSeed | null>(null);
@@ -473,7 +497,7 @@ export function Shell(props: { store: FoveaStore }) {
       onOpenDirective={() => { onNavigate?.(); directiveOpen.set(true); }}
       onOpenPalette={() => { onNavigate?.(); palette.set("commands"); }}
       activeInstructionId={instructionId()}
-      onOpenInstruction={(id) => { onNavigate?.(); instructionId.set(id); }}
+      onOpenInstruction={(id) => { onNavigate?.(); openDecision(id); }}
       onFocusComposer={() => { if (instructionId() !== null) instructionId.set(null); focusComposer(); }}
       onOpenSettings={() => { onNavigate?.(); openSettings("appearance"); }}
       onOpenAgents={() => { onNavigate?.(); openSettings("workspace"); }}
@@ -514,6 +538,10 @@ export function Shell(props: { store: FoveaStore }) {
           onOpenBranch={() => openBranch(null)}
           onOpenDirective={() => directiveOpen.set(true)}
         />
+
+        <If when={!settingsOpen() && instructionId() === null && attentionGateAvailable()}>
+          <AttentionGate store={store} onOpen={openDecision} />
+        </If>
 
         <View class="relative flex-1 min-h-0 flex-row">
           <If
@@ -601,13 +629,12 @@ export function Shell(props: { store: FoveaStore }) {
                               onResetSession={() => resetSessionOpen.set(true)}
                               onOpenWorkspaceSettings={() => openSettings("workspace")}
                               compact={compact()}
-                              sidebarVisible={desktopSidebar.mounted()}
                               onOpenBranch={(seed) => openBranch(seed)}
                               onOpenPark={() => stashOpen.set(true)}
                               onMergeParent={openMerge}
                               focusRequest={composerFocus}
                               onAreaFocus={(next) => { area = next; }}
-                              onOpenInstruction={(id) => instructionId.set(id)}
+                              onOpenInstruction={openDecision}
                             />
                           </View>
                         }
@@ -615,7 +642,7 @@ export function Shell(props: { store: FoveaStore }) {
                         <InstructionDetailDialog
                           store={store}
                           instructionId={instructionId() ?? ""}
-                          onClose={() => instructionId.set(null)}
+                          onClose={closeDecision}
                         />
                       </If>
                     </View>
@@ -688,7 +715,7 @@ export function Shell(props: { store: FoveaStore }) {
               class="flex-col bg-background"
               style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 90 }}
             >
-              <RightPanel store={store} open onClose={closeInspector} onOpenInstruction={(id) => { closeInspector(); instructionId.set(id); }} />
+              <RightPanel store={store} open onClose={closeInspector} />
             </View>
           </If>
         </View>
@@ -750,13 +777,7 @@ export function Shell(props: { store: FoveaStore }) {
             </View>
           </TitleBar>
           <View class="flex-1 min-h-0">
-            {DockPanelContent(store, maximizedDock() as DockPanel, {
-              visible: true,
-              onOpenInstruction: (id) => {
-                maximizedDock.set(null);
-                instructionId.set(id);
-              },
-            })}
+            {DockPanelContent(store, maximizedDock() as DockPanel, { visible: true })}
           </View>
         </View>
       </If>

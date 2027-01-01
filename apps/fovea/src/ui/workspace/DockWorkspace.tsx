@@ -44,8 +44,8 @@ function panelGlyph(panel: DockPanel): IconName {
   return panel === "overview" ? "◫" : panel === "files" ? "folder" : panel === "git" ? "⑃" : panel === "terminal" ? ">_" : "▣";
 }
 
-export function DockPanelContent(store: FoveaStore, panel: DockPanel, props: { visible: boolean; onOpenInstruction?: (id: string) => void }) {
-  if (panel === "overview") return <OverviewTab store={store} onOpenInstruction={props.onOpenInstruction} />;
+export function DockPanelContent(store: FoveaStore, panel: DockPanel, props: { visible: boolean }) {
+  if (panel === "overview") return <OverviewTab store={store} />;
   if (panel === "files") return <FilesTab store={store} active={() => props.visible} />;
   if (panel === "git") return <GitTab store={store} />;
   if (panel === "terminal") return <TerminalTab store={store} />;
@@ -66,7 +66,6 @@ function decodeDrag(value: unknown): { leafId: string; panel: DockPanel } | null
 interface DockCallbacks {
   visible: boolean;
   canSplit: (direction: DockSplit["direction"]) => boolean;
-  onOpenInstruction?: (id: string) => void;
   onActivate: (leafId: string, panel: DockPanel) => void;
   onClose: (panel: DockPanel) => void;
   canDropSplit: (value: unknown, targetLeafId: string) => boolean;
@@ -202,7 +201,7 @@ function DockLeafView(props: { leaf: () => DockLeaf; store: FoveaStore; callback
             />
           }
         >
-          {DockPanelContent(props.store, leaf().active as DockPanel, { visible: cb.visible, onOpenInstruction: cb.onOpenInstruction })}
+          {DockPanelContent(props.store, leaf().active as DockPanel, { visible: cb.visible })}
         </If>
         <Each of={edges} key={(edge) => edge}>
           {(edge) => (
@@ -259,7 +258,6 @@ function DockNodeView(props: { node: () => DockNode; store: FoveaStore; callback
 export function DockWorkspace(props: {
   store: FoveaStore;
   visible: boolean;
-  onOpenInstruction?: (id: string) => void;
 }) {
   const store = props.store;
   const tree = () => store.dockLayout();
@@ -321,7 +319,6 @@ export function DockWorkspace(props: {
   const callbacks: DockCallbacks = {
     visible: props.visible,
     canSplit: (direction) => direction === "horizontal" ? availableWidth() >= 640 : availableHeight() >= 420,
-    onOpenInstruction: props.onOpenInstruction,
     onActivate: (leafId, panel) => {
       focusedLeaf.set(leafId);
       const old = findLeaf(tree(), leafId);

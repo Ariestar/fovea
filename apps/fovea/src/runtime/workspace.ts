@@ -78,6 +78,7 @@ export class WorkspaceRuntime {
   private diffVersion = 0;
   private diagnosticsVersion = 0;
   private prVersion = 0;
+  private contextVersion = 0;
   private workspaceSearchVersion = 0;
 
   /** Invalidate the old screen synchronously, before issuing any request for a new binding. */
@@ -110,6 +111,7 @@ export class WorkspaceRuntime {
     this.diffVersion += 1;
     this.diagnosticsVersion += 1;
     this.prVersion += 1;
+    this.contextVersion += 1;
     this.diagnosticsLoading.set(false);
     this.gitPrLoading.set(false);
     this.stashWorkspaceDraft();
@@ -811,6 +813,48 @@ export class WorkspaceRuntime {
     } catch (error) {
       if (this.current(client, owner)) this.workspaceError.set(messageOf(error));
       return false;
+    }
+  }
+
+  /** Loads branches, current status and worktrees for the composer context picker. */
+  async loadContextOptions(): Promise<void> {
+    this.syncWorkspaceOwner();
+    const client = this.context.client();
+    const agent = this.context.agent();
+    const owner = this.ownerVersion;
+    if (!client || !agent || !this.current(client, owner)) return;
+    const version = ++this.contextVersion;
+    const current = () => version === this.contextVersion && this.current(client, owner);
+    const target = this.context.target(agent.id);
+    try {
+      const status = toGitStatus(await client.rpc<unknown>("git.status", target));
+      if (!current()) return;
+      if (!status) throw new Error("git response invalid");
+      if (!status.isGit) {
+        batch(() => {
+          this.gitStatus.set(status);
+          this.gitBranches.set([]);
+          this.gitWorktrees.set([]);
+          this.workspaceError.set(null);
+        });
+        return;
+      }
+      const [rawBranches, rawWorktrees] = await Promise.all([
+        client.rpc<unknown>("git.branches", target),
+        client.rpc<unknown>("git.worktrees", target),
+      ]);
+      if (!current()) return;
+      const branches = toGitBranches(rawBranches);
+      const worktrees = toGitWorktrees(rawWorktrees);
+      if (!branches || !worktrees) throw new Error("Git context response invalid");
+      batch(() => {
+        this.gitStatus.set(status);
+        this.gitBranches.set(branches);
+        this.gitWorktrees.set(worktrees);
+        this.workspaceError.set(null);
+      });
+    } catch (error) {
+      if (current()) this.workspaceError.set(messageOf(error));
     }
   }
 

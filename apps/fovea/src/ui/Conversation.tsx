@@ -17,7 +17,6 @@ export interface ConversationProps {
   store: FoveaStore;
   onOpenBranch: (seed: { messageId?: string } | null) => void;
   compact: boolean;
-  sidebarVisible: boolean;
   /** Opens the Park panel supplied by Shell. */
   onOpenPark: () => void;
   /** Opens the Merge into parent confirmation supplied by Shell. */
@@ -291,8 +290,6 @@ export function Conversation(props: ConversationProps) {
     if (callId.startsWith("activity:")) animateLayout("fast");
     expandedTools.update((all) => ({ ...all, [callId]: value ?? !all[callId] }));
   };
-  const primaryDecision = () => store.attention()?.needsHuman[0] ?? null;
-  const showDecision = () => !props.sidebarVisible && primaryDecision() !== null && windowSize().height >= 480;
 
   return (
     <View
@@ -331,29 +328,6 @@ export function Conversation(props: ConversationProps) {
             class="w-7 h-7 rounded-(--radius-control)"
           >
             <Glyph mark="×" />
-          </Press>
-        </View>
-      </If>
-
-      <If when={showDecision()}>
-        <View testID="conversation-decision" class="shrink-0 px-4 pt-3 items-center">
-          <Press
-            row
-            testID="conversation-decision-open"
-            label={`${t("attention.openDecision")} · ${primaryDecision()?.title ?? ""}`}
-            onPress={() => {
-              const decision = primaryDecision();
-              if (decision) props.onOpenInstruction?.(decision.id);
-            }}
-            class="w-full min-h-10 gap-2 rounded-(--radius-panel) border border-rule-soft bg-warn-bg px-3 py-2.5"
-            style={{ maxWidth: chatWidthMax(store.chatWidth()) }}
-          >
-            <Glyph mark="◇" class="text-warn" />
-            <Text class="flex-1 min-w-0 text-(--size-label) font-medium text-ink" style={{ numberOfLines: 2 }}>
-              {primaryDecision()?.title ?? ""}
-            </Text>
-            <Text class="text-(--size-caption) text-warn">{t("attention.openDecision")}</Text>
-            <Glyph mark="›" class="text-warn" />
           </Press>
         </View>
       </If>

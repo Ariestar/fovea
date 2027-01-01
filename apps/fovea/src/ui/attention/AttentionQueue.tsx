@@ -1,9 +1,10 @@
-import { effect, reduceMotion, signal, Text, View } from "nsh";
+import { effect, reduceMotion, signal, Text, View, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger } from "nsh-ui";
 import { Glyph, Press } from "../atoms";
 import { animateList, branchTransition, dimStyle, transitionStyle } from "../motion";
 import { attentionReason, toneTextClass } from "./format";
+import { attentionGateMinHeight, primaryDecisionFor } from "./selection";
 import type { InstructionView } from "../../model";
 import type { FoveaStore } from "../../store";
 
@@ -30,7 +31,10 @@ export function AttentionQueue(props: {
   const deadlineOf = (id: string) => store.attentionDeadlines()[id] ?? Number.POSITIVE_INFINITY;
   const sortByDeadline = <T extends { id: string }>(items: T[]) =>
     [...items].sort((left, right) => deadlineOf(left.id) - deadlineOf(right.id));
-  const needs = () => sortByDeadline(snapshot()?.needsHuman ?? []);
+  const needs = () =>
+    sortByDeadline(snapshot()?.needsHuman ?? []).filter(
+      (item) => windowSize().height < attentionGateMinHeight || item.id !== primaryDecisionFor(store)?.id,
+    );
   const permissions = () => store.pendingPermissions();
   const machine = () =>
     sortByDeadline(store.showMachineActivity() ? snapshot()?.machine ?? [] : []);

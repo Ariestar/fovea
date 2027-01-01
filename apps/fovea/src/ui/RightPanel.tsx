@@ -2,7 +2,7 @@ import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { currentWindow } from "nsh/desktop";
 import { Input, Popover } from "nsh-ui";
-import { Glyph, hint, IconButton, Press } from "./atoms";
+import { Glyph, IconButton, Press } from "./atoms";
 import { transitionStyle } from "./motion";
 import { DockWorkspace } from "./workspace/DockWorkspace";
 import { dockTreeHasSplit, leaves } from "../runtime/dock";
@@ -13,7 +13,6 @@ export interface RightPanelProps {
   onClose: () => void;
   /** False while the desktop panel is visually closed; pauses polling and tab side effects. */
   open?: boolean;
-  onOpenInstruction?: (id: string) => void;
   wide?: boolean;
   onToggleWide?: () => void;
 }
@@ -57,17 +56,7 @@ export function RightPanel(props: RightPanelProps) {
     >
       <View class="h-11 shrink-0 flex-row items-center gap-1 border-b border-rule-soft px-3">
         <Text class="text-(--size-body) font-semibold text-ink">{t("workspace.title")}</Text>
-        <View class="flex-1 min-w-0 flex-row items-center gap-1.5 justify-end">
-          <If when={!split() && tab() !== "git" && store.workbench.gitStatus()?.isGit && store.workbench.gitStatus()?.branch}>
-            <Press testID="right-open-git" label={t("workspace.tabGit")} tooltip={hint(t("workspace.tabGit"))}
-              class="min-w-0 shrink h-7 px-2 gap-1.5 rounded-(--radius-control) bg-surface" onPress={() => store.rightTab.set("git")}>
-              <Glyph mark="⑂" />
-              <Text testID="right-branch" class="shrink min-w-0 text-(--size-caption) font-mono text-muted-foreground" style={{ numberOfLines: 1 }}>
-                {store.workbench.gitStatus()?.branch ?? ""}
-              </Text>
-            </Press>
-          </If>
-        </View>
+        <View class="flex-1 min-w-0" />
         <Popover
           open={layoutOpen()}
           onOpenChange={(event) => layoutOpen.set(event.open)}
@@ -137,7 +126,7 @@ export function RightPanel(props: RightPanelProps) {
         <IconButton small testID="workspace-close" onPress={props.onClose} label={t("common.close")} mark="×" />
       </View>
       <If when={!store.maximizedDock()} else={<View class="flex-1 min-h-0" />}>
-        <DockWorkspace store={store} visible={visible()} onOpenInstruction={props.onOpenInstruction} />
+        <DockWorkspace store={store} visible={visible()} />
       </If>
     </View>
   );

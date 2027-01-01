@@ -262,6 +262,14 @@ export class FakeTransport implements TransportLike {
   private gitAhead = 1;
   private gitBranch = "feat/attention-shell";
   private gitBranches = ["feat/attention-shell", "main"];
+  private linkedWorktrees = [{
+    path: "/workspace/fovea-demo-wt-review",
+    head: "bbbbbbb",
+    branch: "review/worktree",
+    detached: false,
+    main: false,
+    current: false,
+  }];
   private counter = 0;
   private closed = false;
 
@@ -463,10 +471,24 @@ export class FakeTransport implements TransportLike {
     method: string,
   ): void {
     for (const key of Object.keys(params)) {
-      if (!allowed.includes(key)) {
+      const routingWorktree = key === "worktreePath" && allowed.includes("homeId") && allowed.includes("agentId");
+      if (!allowed.includes(key) && !routingWorktree) {
         throw new Error(`invalid params for ${method}: unknown field '${key}'`);
       }
     }
+  }
+
+  private branchForTarget(params: Record<string, unknown>): string {
+    const worktreePath = typeof params.worktreePath === "string" ? params.worktreePath : null;
+    if (worktreePath) {
+      return this.linkedWorktrees.find((item) => item.path === worktreePath)?.branch ?? this.gitBranch;
+    }
+    const conversationId = typeof params.conversationId === "string" ? params.conversationId : null;
+    if (conversationId && this.line(conversationId)) {
+      const scope = this.scopeOf(conversationId);
+      if (scope.worktreePath) return scope.worktreeBranch ?? this.gitBranch;
+    }
+    return this.gitBranch;
   }
 
   private handleRpc(request: RpcRequest): void {
@@ -739,7 +761,7 @@ export class FakeTransport implements TransportLike {
         this.requireHome(homeId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "conversationId", "projectId", "isolate", "workspaceGeneration"],
+          ["homeId", "conversationId", "projectId", "isolate", "worktreePath", "worktreeBranch", "workspaceGeneration"],
           "conversations.bindProject",
         );
         const line = this.line(String(params.conversationId ?? ""));
@@ -749,15 +771,26 @@ export class FakeTransport implements TransportLike {
         if (projectId && !project) throw new Error("project not found");
         const isolate = params.isolate === true;
         if (isolate && !project) throw new Error("isolate requires a project");
+        const worktreePath = typeof params.worktreePath === "string" ? params.worktreePath : null;
+        const worktreeBranch = typeof params.worktreeBranch === "string" ? params.worktreeBranch : null;
+        if (Boolean(worktreePath) !== Boolean(worktreeBranch)) throw new Error("worktree path and branch must be provided together");
+        if (isolate && worktreePath) throw new Error("isolate excludes explicit worktree");
+        if (worktreePath && !project) throw new Error("worktree requires a project");
+        if (worktreePath) {
+          const found = this.linkedWorktrees.find((item) => item.path === worktreePath && item.branch === worktreeBranch);
+          if (!found) throw new Error("target is not a registered worktree for this project");
+        }
         const current = this.scopeOf(line.id);
         if ((params.workspaceGeneration ?? 0) !== current.workspaceGeneration) throw new Error("SCOPE_CHANGED");
-        const changed = current.projectId !== projectId || Boolean(current.worktreePath) !== isolate;
+        const nextPath = isolate ? `/workspace/worktrees/${line.id}` : worktreePath;
+        const nextBranch = isolate ? `fovea/${line.id}` : worktreeBranch;
+        const changed = current.projectId !== projectId || current.worktreePath !== nextPath || current.worktreeBranch !== nextBranch;
         const next: FixtureScope = {
           ...current,
           workspaceGeneration: current.workspaceGeneration + (changed ? 1 : 0),
           projectId,
-          worktreePath: isolate ? `/workspace/worktrees/${line.id}` : null,
-          worktreeBranch: isolate ? `fovea/${line.id}` : null,
+          worktreePath: nextPath,
+          worktreeBranch: nextBranch,
         };
         this.scopes.set(line.id, next);
         return { ...next };
@@ -1357,7 +1390,7 @@ export class FakeTransport implements TransportLike {
         this.rejectUnknownFields(params, ["homeId", "agentId", "conversationId", "projectId"], "git.status");
         return {
           isGit: true,
-          branch: this.gitBranch,
+          branch: this.branchForTarget(params),
           hasUpstream: true,
           ahead: this.gitAhead,
           behind: 0,
@@ -1539,7 +1572,7 @@ export class FakeTransport implements TransportLike {
         return {
           branches: this.gitBranches.map((name) => ({
             name,
-            current: name === this.gitBranch,
+            current: name === this.branchForTarget(params),
           })),
         };
       }
@@ -1625,7 +1658,7 @@ export class FakeTransport implements TransportLike {
             detached: false,
             main: true,
             current: true,
-          })),
+          })).concat(this.linkedWorktrees.map((item) => ({ ...item }))),
         };
       }
       case "git.worktree.prune": {
@@ -1643,7 +1676,7 @@ export class FakeTransport implements TransportLike {
             detached: false,
             main: true,
             current: true,
-          })),
+          })).concat(this.linkedWorktrees.map((item) => ({ ...item }))),
         };
       }
       case "git.hunk": {
@@ -1674,10 +1707,17 @@ export class FakeTransport implements TransportLike {
             "working tree has uncommitted changes; commit them before switching branches",
           );
         }
-        this.gitBranch = branch;
+        const worktreePath = typeof params.worktreePath === "string" ? params.worktreePath : null;
+        if (worktreePath) {
+          const worktree = this.linkedWorktrees.find((item) => item.path === worktreePath);
+          if (!worktree) throw new Error("worktree not found");
+          worktree.branch = branch;
+        } else {
+          this.gitBranch = branch;
+        }
         return {
           isGit: true,
-          branch: this.gitBranch,
+          branch: branch,
           hasUpstream: true,
           ahead: this.gitAhead,
           behind: 0,

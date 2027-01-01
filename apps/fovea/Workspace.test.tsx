@@ -91,15 +91,15 @@ test("closing directive details clears the source marker without changing the dr
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", reducedMotion: true });
   await connect(app);
   await app.type("id:composer", "preserve this draft");
-  const source = "id:attention-item-instr_docs";
+  const source = "id:attention-gate-open";
   await app.waitFor(source);
-  expect(app.accessibility(source)?.expanded ?? false).toBe(false);
   await app.press(source);
   await app.waitFor("id:instruction-detail-title");
-  expect(app.accessibility(source)?.expanded).toBe(true);
+  expect(app.shows("id:attention-gate")).toBe(false);
   await app.keyboard.press("escape");
   await app.waitFor("id:instruction-detail-title", { state: "gone" });
-  expect(app.accessibility(source)?.expanded ?? false).toBe(false);
+  await app.waitFor("id:attention-gate");
+  expect(app.shows("id:attention-gate-open")).toBe(true);
   expect(app.value("id:composer")).toBe("preserve this draft");
 });
 
@@ -289,10 +289,10 @@ test("Composer switches model and permission mode, and binds a project worktree"
   await app.waitFor("id:project-option-project_docs");
   await app.press("id:project-option-project_docs");
   await app.waitUntil(() => app.texts("id:project-chip").join(" ").includes("docs-site"));
-  await app.press("id:project-chip");
-  await app.waitFor("id:worktree-toggle");
-  await app.press("id:worktree-toggle");
-  await app.waitFor("id:project-worktree-badge");
+  await app.press("id:worktree-chip");
+  await app.waitFor("id:context-worktree-new");
+  await app.press("id:context-worktree-new");
+  await app.waitUntil(() => app.texts("id:context-worktree").join(" ").includes("fovea/line_attention"));
   expect(app.texts("id:project-chip").join(" ")).toContain("docs-site");
 });
 
@@ -831,7 +831,7 @@ test("Review width and tree visibility preserve the open document and panel size
   await app.press("id:workspace-tab-close-README.md");
   await app.waitFor("id:workspace-entry-README.md");
   expect(app.shows("id:workspace-file-path")).toBe(false);
-  await app.press("id:right-open-git");
+  await app.press("id:right-tab-git");
   await app.waitFor("id:git-change-src/main.ts");
 });
 
@@ -847,18 +847,45 @@ test("Terminal shortcut toggles the workspace without changing the draft", async
   expect(app.value("id:composer")).toBe("keep this");
 });
 
-test("A decision has one visible entry and stays available when navigation closes", async () => {
+test("A decision has one page-level entry and stays available when navigation closes", async () => {
   const app = await open(ENTRY, { width: 1100, height: 760, platform: "windows", reducedMotion: true });
   await connect(app);
-  await app.waitFor("id:attention-item-instr_docs");
+  await app.waitFor("id:attention-gate-open");
+  expect(app.shows("id:attention-item-instr_docs")).toBe(false);
   expect(app.shows("id:conversation-decision")).toBe(false);
-  const row = app.layout("id:attention-item-instr_docs")!;
-  const reason = app.layout("id:attention-reason-instr_docs")!;
-  expect(reason.y + reason.height).toBeLessThanOrEqual(row.y + row.height);
   await app.press("id:toggle-sidebar");
-  await app.waitFor("id:conversation-decision-open");
-  await app.press("id:conversation-decision-open");
+  await app.waitFor("id:attention-gate-open");
+  await app.press("id:attention-gate-open");
   await app.waitFor("id:instruction-detail-title");
+  expect(app.shows("id:attention-gate")).toBe(false);
+});
+
+test("Composer context selects a linked worktree for the conversation", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.waitFor("id:worktree-chip");
+  await app.press("id:worktree-chip");
+  await app.waitFor("id:context-worktree-review_worktree");
+  await app.press("id:context-worktree-review_worktree");
+  await app.waitUntil(() => app.texts("id:context-worktree").join(" ").includes("review/worktree"));
+  await app.waitUntil(() => app.texts("id:context-branch").join(" ").includes("review/worktree"));
+});
+
+test("Composer context switches a clean checkout to another branch", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", reducedMotion: true });
+  await connect(app);
+  await app.press("id:toggle-right");
+  await app.press("id:right-tab-git");
+  await app.waitFor("id:git-stage-all");
+  await app.press("id:git-stage-all");
+  await app.type("id:git-commit-message", "chore: clean before context switch");
+  await app.press("id:git-commit");
+  await app.waitUntil(() => joined(app).includes("Working tree clean"));
+  await app.press("id:workspace-close");
+  await app.press("id:branch-chip");
+  await app.waitFor("id:context-branch-main");
+  await app.press("id:context-branch-main");
+  await app.waitUntil(() => app.texts("id:context-branch").join(" ").includes("main"));
 });
 
 test("F6 cycles visible areas in both directions and skips closed panels", async () => {
@@ -917,13 +944,14 @@ test("Settings search finds agent resources and opens their inventory", async ()
   expect(app.shows("id:settings-tab-about")).toBe(false);
 });
 
-test("Overview defaults to agent operations without opening the editor", async () => {
+test("Evidence shows workspace changes without repeating the transcript", async () => {
   const app = await open(ENTRY, { width: 1280, height: 820, platform: "windows" });
   await connect(app);
   await app.press("id:toggle-right");
   await app.waitFor("id:workspace-overview");
   expect(app.shows("id:workspace-file-editor")).toBe(false);
-  expect(app.texts("id:overview-agent").join(" ")).toContain("Claude Code");
+  expect(app.shows("id:overview-agent")).toBe(false);
+  expect(app.shows("id:overview-attention")).toBe(false);
   await app.waitFor("id:overview-changes");
   await app.press("id:overview-changes");
   await app.waitFor("id:git-change-src/main.ts");
@@ -1044,16 +1072,16 @@ test("Compact workspace preserves title controls and routes decisions back to th
   const app = await open(ENTRY, { width: 600, height: 760, platform: "windows", reducedMotion: true });
   await connect(app);
   await app.press("id:toggle-right");
-  await app.waitFor("id:overview-attention");
+  await app.waitFor("id:attention-gate-open");
   const toggle = app.layout("id:toggle-right")!;
   expect(app.layout("id:compact-workspace-page")!.y >= toggle.y + toggle.height).toBe(true);
   await app.press("id:toggle-sidebar");
   await app.waitFor("id:compact-nav-page");
   expect(app.shows("id:compact-workspace-page")).toBe(false);
   await app.press("id:toggle-right");
-  await app.waitFor("id:overview-attention");
+  await app.waitFor("id:compact-workspace-page");
   expect(app.shows("id:compact-nav-page")).toBe(false);
-  await app.press("id:overview-decision-instr_docs");
+  await app.press("id:attention-gate-open");
   await app.waitFor("id:instruction-detail-title");
   expect(app.shows("id:compact-workspace-page")).toBe(false);
 });

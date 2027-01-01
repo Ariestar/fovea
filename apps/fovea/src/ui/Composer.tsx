@@ -1,12 +1,12 @@
-import { effect, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { effect, reduceMotion, Scroll, signal, Text, untracked, View } from "nsh";
 import { DiffView } from "nsh/base";
-import { Badge, Chip, Glyph, Hairline, IconButton, Press } from "./atoms";
+import { Badge, Chip, Glyph, IconButton, hint, Press } from "./atoms";
 import { branchTransition, transitionStyle } from "./motion";
 import { MenuRow } from "./controls";
 import type { AgentInfo, PermissionPrompt } from "../model";
 import type { FoveaStore } from "../store";
 import { t } from "nsh/i18n";
-import { Checkbox, DropdownMenu, DropdownMenuCheckboxItem, Input, Popover, Textarea } from "nsh-ui";
+import { DropdownMenu, DropdownMenuCheckboxItem, Input, Popover, Textarea } from "nsh-ui";
 import type { TextareaRef } from "nsh-ui";
 export interface ComposerProps {
   store: FoveaStore;
@@ -123,6 +123,11 @@ function permissionOptionKindClass(kind: string): string {
 
 export function Composer(props: ComposerProps) {
   const store = props.store;
+  effect(() => {
+    const scope = store.terminalScopeKey();
+    if (!scope || store.connection() !== "online") return;
+    untracked(() => void store.loadWorkspaceContextOptions());
+  });
   let inputRef: TextareaRef | null = null;
   let handledFocus = props.focusRequest();
   const agentOpen = signal(false);
@@ -530,14 +535,13 @@ export function Composer(props: ComposerProps) {
           }
         >
           <View testID="composer-info" class="flex-1 min-w-[180px] flex-row items-center gap-2">
-            <If when={online()}><ProjectChip store={store} /></If>
-            <Text
-              testID="composer-branch"
-              class="flex-1 shrink min-w-0 text-(--size-caption) text-subtle"
-              style={{ numberOfLines: 1 }}
-            >
-              {branchLabel(store)}
-            </Text>
+            <If when={online()}><ComposerContext store={store} /></If>
+            <If when={!store.conversation()}>
+              <Text testID="composer-draft-context" class="shrink min-w-0 text-(--size-caption) text-subtle" style={{ numberOfLines: 1 }}>
+                {branchLabel(store)}
+              </Text>
+            </If>
+            <View class="flex-1 min-w-0" />
             <If when={contextLabel(store)}>
               {/* Mount a new endpoint even if the previous conversation already had a count. */}
               <If when={forkSource()} else={<ContextCount store={store} />}>
@@ -827,93 +831,291 @@ function ComposerConfigChips(props: { store: FoveaStore }) {
   );
 }
 
-function ProjectChip(props: { store: FoveaStore }) {
+function ComposerContext(props: { store: FoveaStore }) {
   const store = props.store;
-  const open = signal(false);
+  const projectOpen = signal(false);
+  const branchOpen = signal(false);
+  const worktreeOpen = signal(false);
+  const busy = signal(false);
+  const creating = signal(false);
+  const branchName = signal("");
   const project = () => store.effectiveProject();
-  const isolate = () => store.effectiveIsolate();
-  const choose = (projectId: string | null) => {
-    void store.setProject(projectId, false).then((ok) => {
-      if (ok) open.set(false);
-    });
+  const worktree = () => store.effectiveWorktree();
+  const pendingIsolate = () =>
+    store.conversationId() === null && store.draftIsolateWorktree();
+  const branches = () => store.workbench.gitBranches();
+  const worktrees = () => store.workbench.gitWorktrees();
+  const currentBranch = () => {
+    const status = store.workbench.gitStatus();
+    const current = branches().find((item) => item.current)?.name;
+    return status?.branch ?? current ?? worktree()?.branch ?? "";
   };
-  const toggleWorktree = () => {
+  const worktreeLabel = () => {
+    const current = worktree();
+    if (current) {
+      return current.branch ?? current.path.split(/[\\/]/).filter(Boolean).pop() ?? current.path;
+    }
+    return pendingIsolate() ? t("composer.newWorktree") : t("composer.mainCheckout");
+  };
+  const activeRun = () =>
+    Object.values(store.runs()).some((run) => run.homeId === store.homeId());
+  const editorDirty = () => store.workbench.workspaceDirty();
+  const treeDirty = () => (store.workbench.gitStatus()?.files.length ?? 0) > 0;
+  const blocked = () => busy() || activeRun() || !store.connection();
+  const branchBlocked = () => blocked() || editorDirty() || treeDirty();
+  const refresh = () => void store.loadWorkspaceContextOptions();
+  const chooseProject = async (projectId: string | null) => {
+    if (busy()) return;
+    busy.set(true);
+    const ok = await store.setProject(projectId, false);
+    busy.set(false);
+    if (ok) {
+      refresh();
+      projectOpen.set(false);
+    }
+  };
+  const switchBranch = async (name: string) => {
+    if (!name || name === currentBranch() || branchBlocked()) return;
+    busy.set(true);
+    const ok = await store.switchGitBranch(name);
+    busy.set(false);
+    if (ok) {
+      creating.set(false);
+      branchName.set("");
+      branchOpen.set(false);
+    }
+  };
+  const createBranch = async () => {
+    const name = branchName().trim();
+    if (!name || branchBlocked()) return;
+    busy.set(true);
+    const ok = await store.workbench.createGitBranch(name);
+    busy.set(false);
+    if (ok) {
+      await store.loadWorkspaceContextOptions();
+      creating.set(false);
+      branchName.set("");
+      branchOpen.set(false);
+    }
+  };
+  const chooseMain = async () => {
     const current = project();
-    if (!current) return;
-    void store.setProject(current.id, !isolate());
+    if (!current || busy()) return;
+    busy.set(true);
+    const ok = await store.setProject(current.id, false);
+    busy.set(false);
+    if (ok) {
+      await store.loadWorkspaceContextOptions();
+      worktreeOpen.set(false);
+    }
+  };
+  const chooseWorktree = async (path: string, branch: string) => {
+    const current = project();
+    if (!current || busy() || activeRun()) return;
+    busy.set(true);
+    const ok = await store.setProject(current.id, false, { path, branch });
+    busy.set(false);
+    if (ok) {
+      await store.loadWorkspaceContextOptions();
+      worktreeOpen.set(false);
+    }
+  };
+  const createWorktree = async () => {
+    const current = project();
+    if (!current || busy() || activeRun()) return;
+    busy.set(true);
+    const ok = await store.setProject(current.id, true);
+    busy.set(false);
+    if (ok) {
+      await store.loadWorkspaceContextOptions();
+      worktreeOpen.set(false);
+    }
   };
   return (
-    <Popover
-      open={open()}
-      onOpenChange={(event) => open.set(event.open)}
-      placement="top"
-      align="start"
-      class="w-[288px] p-2"
-      trigger={
-        <Chip
-          testID="project-chip"
-          label={t("composer.project")}
-          expanded={open()}
-          class="max-w-[42%]"
-        >
-          <Text class="shrink min-w-0 text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
-            {project()?.name ?? t("composer.noProject")}
-          </Text>
-          <If when={isolate()}>
-            <Glyph mark="⑃" testID="project-worktree-badge" class="text-warn" />
-          </If>
-          <Glyph mark="▾" class="text-subtle" />
-        </Chip>
-      }
-    >
-      <View class="flex-col gap-0.5">
-        <Text class="px-1.5 pt-0.5 pb-1 text-(--size-caption) text-subtle">
-          {t("composer.project")}
-        </Text>
-        <Each of={store.projects()} key={(item) => item.id}>
-          {(item) => (
-            <MenuRow
-              testID={`project-option-${item().id}`}
-              label={`${t("composer.project")} · ${item().name}`}
-              selected={project()?.id === item().id}
-              onPress={() => choose(item().id)}
-              class="min-h-10 py-1"
-            >
-              <View class="flex-col flex-1 min-w-0 gap-px">
-                <Text class="text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
-                  {item().name}
-                </Text>
-                <Text class="text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
-                  {item().path}
-                </Text>
-              </View>
+    <>
+      <Popover
+        open={projectOpen()}
+        onOpenChange={(event) => {
+          projectOpen.set(event.open);
+          if (event.open) refresh();
+        }}
+        placement="top"
+        align="start"
+        class="w-[300px] max-w-full p-2"
+        trigger={
+          <Chip testID="project-chip" label={t("composer.project")} expanded={projectOpen()} class="max-w-[160px] shrink">
+            <Glyph mark="folder" class="text-muted-foreground" />
+            <Text class="shrink min-w-0 text-(--size-label) font-medium text-ink" style={{ numberOfLines: 1 }}>
+              {project()?.name ?? t("composer.noProject")}
+            </Text>
+            <Glyph mark="▾" class="text-subtle" />
+          </Chip>
+        }
+      >
+        <View class="flex-col gap-0.5">
+          <Text class="px-1.5 pt-0.5 pb-1 text-(--size-caption) text-subtle">{t("composer.project")}</Text>
+          <Scroll class="max-h-[220px]" contentClass="gap-0.5">
+            <Each of={store.projects()} key={(item) => item.id}>
+              {(item) => (
+                <MenuRow testID={`project-option-${item().id}`}
+                  label={`${t("composer.project")} · ${item().name}`}
+                  selected={project()?.id === item().id} disabled={busy()}
+                  onPress={() => void chooseProject(item().id)} class="min-h-10 py-1">
+                  <View class="flex-col flex-1 min-w-0 gap-px">
+                    <Text class="text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>{item().name}</Text>
+                    <Text class="text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>{item().path}</Text>
+                  </View>
+                </MenuRow>
+              )}
+            </Each>
+            <MenuRow testID="project-option-none" label={t("a11y.noProject")} selected={!project()}
+              disabled={busy()} onPress={() => void chooseProject(null)}>
+              <Text class="text-(--size-label) text-muted-foreground">{t("composer.noProject")}</Text>
             </MenuRow>
-          )}
-        </Each>
-        <MenuRow
-          testID="project-option-none"
-          label={t("a11y.noProject")}
-          selected={!project()}
-          onPress={() => choose(null)}
+          </Scroll>
+        </View>
+      </Popover>
+      <If when={project()}>
+        <Popover
+          open={branchOpen()}
+          onOpenChange={(event) => {
+            branchOpen.set(event.open);
+            if (event.open) refresh();
+          }}
+          placement="top"
+          align="start"
+          class="w-[320px] max-w-full p-2"
+          trigger={
+            <Chip testID="branch-chip" label={t("composer.branchChip")} expanded={branchOpen()} class="max-w-[200px] shrink">
+              <Glyph mark="⑂" class="text-muted-foreground" />
+              <Text testID="context-branch" class="shrink min-w-0 text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
+                {currentBranch() || t("composer.noBranch")}
+              </Text>
+              <Glyph mark="▾" class="text-subtle" />
+            </Chip>
+          }
         >
-          <Text class="text-(--size-label) text-muted-foreground">{t("composer.noProject")}</Text>
-        </MenuRow>
-        <If when={project()}>
-          <Hairline />
-          <Checkbox testID="worktree-toggle" accessibilityLabel={t("worktree.title")}
-            checked={isolate()} onChange={toggleWorktree} class="min-h-10 px-2 gap-2">
-            <View class="flex-col flex-1 min-w-0 gap-px">
-              <Text class="text-(--size-label) text-ink">Worktree</Text>
-              <If when={store.conversation()?.worktreeBranch}>
-                <Text class="text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
-                  {store.conversation()?.worktreeBranch ?? ""}
-                </Text>
-              </If>
+          <View class="flex-col gap-0.5">
+            <View class="flex-row items-center gap-1 px-1.5 pt-0.5 pb-1">
+              <Text class="flex-1 text-(--size-caption) text-subtle">{t("composer.branches")}</Text>
+              <IconButton small testID="context-new-branch" mark="＋"
+                label={t("composer.newBranch")} disabled={branchBlocked()}
+                onPress={() => {
+                  creating.set(!creating());
+                  branchName.set("");
+                }} />
             </View>
-          </Checkbox>
-        </If>
-      </View>
-    </Popover>
+            <If when={creating()}>
+              <View class="flex-row items-center gap-1.5 px-1 pb-1">
+                <Input autoFocus size="sm" testID="context-new-branch-input"
+                  accessibilityLabel={t("a11y.branchName")} value={branchName()}
+                  placeholder={t("a11y.branchName")} onChange={(event) => branchName.set(event.value)}
+                  class="flex-1 min-w-0" />
+                <Press size="sm" testID="context-new-branch-submit" label={t("composer.createBranch")}
+                  disabled={!branchName().trim() || branchBlocked()} onPress={() => void createBranch()}>
+                  <Text class="text-(--size-label) text-ink">{t("composer.createBranch")}</Text>
+                </Press>
+              </View>
+            </If>
+            <If when={branchBlocked()}>
+              <Text class="px-1.5 pb-1 text-(--size-caption) text-subtle">
+                {activeRun()
+                  ? t("composer.runActive")
+                  : editorDirty()
+                    ? t("workspace.unsavedBlock")
+                    : treeDirty()
+                      ? t("composer.treeDirty")
+                      : ""}
+              </Text>
+            </If>
+            <If when={!branches().length}>
+              <Text class="px-1.5 py-1.5 text-(--size-label) text-muted-foreground">{t("workspace.notGit")}</Text>
+            </If>
+            <Scroll class="max-h-[240px]" contentClass="gap-0.5">
+              <Each of={branches()} key={(item) => item.name}>
+                {(item) => (
+                  <MenuRow testID={`context-branch-${testIdPart(item().name)}`}
+                    label={item().name} selected={item().name === currentBranch()}
+                    disabled={branchBlocked()}
+                    onPress={() => void switchBranch(item().name)}>
+                    <Text class="text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>{item().name}</Text>
+                  </MenuRow>
+                )}
+              </Each>
+            </Scroll>
+            <If when={store.workbench.workspaceError()}>
+              <Text class="px-1.5 py-1 text-(--size-caption) text-danger">{store.workbench.workspaceError() ?? ""}</Text>
+            </If>
+          </View>
+        </Popover>
+        <Popover
+          open={worktreeOpen()}
+          onOpenChange={(event) => {
+            worktreeOpen.set(event.open);
+            if (event.open) refresh();
+          }}
+          placement="top"
+          align="start"
+          class="w-[340px] max-w-full p-2"
+          trigger={
+            <Chip testID="worktree-chip" label={t("composer.worktreeChip")} expanded={worktreeOpen()} class="max-w-[210px] shrink">
+              <Glyph testID="context-worktree-badge" mark="⑃" class="text-muted-foreground" />
+              <Text testID="context-worktree" class="shrink min-w-0 text-(--size-label) text-muted-foreground" style={{ numberOfLines: 1 }}>
+                {worktreeLabel()}
+              </Text>
+              <Glyph mark="▾" class="text-subtle" />
+            </Chip>
+          }
+        >
+          <View class="flex-col gap-0.5">
+            <Text class="px-1.5 pt-0.5 pb-1 text-(--size-caption) text-subtle">{t("composer.worktrees")}</Text>
+            <Scroll class="max-h-[240px]" contentClass="gap-0.5">
+              <MenuRow testID="context-worktree-main" label={t("composer.mainCheckout")}
+                selected={!worktree() && !pendingIsolate()} disabled={busy()}
+                onPress={() => void chooseMain()}>
+                <View class="flex-col flex-1 min-w-0 gap-px">
+                  <Text class="text-(--size-label) text-ink">{t("composer.mainCheckout")}</Text>
+                  <Text class="text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
+                    {project()?.path ?? ""}
+                  </Text>
+                </View>
+              </MenuRow>
+              <Each of={worktrees().filter((item) => !item.main)} key={(item) => item.path}>
+                {(item) => (
+                  <MenuRow testID={`context-worktree-${testIdPart(item().branch ?? "detached")}`}
+                    label={item().branch ?? t("composer.detachedWorktree")}
+                    selected={worktree()?.path === item().path}
+                    disabled={busy() || activeRun() || !item().branch}
+                    onPress={() => {
+                      if (item().branch) void chooseWorktree(item().path, item().branch!);
+                    }}>
+                    <View class="flex-col flex-1 min-w-0 gap-px">
+                      <Text class="text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
+                        {item().branch ?? t("composer.detachedWorktree")}
+                      </Text>
+                      <Text class="text-(--size-caption) font-mono text-subtle" style={{ numberOfLines: 1 }}>
+                        {item().path}
+                      </Text>
+                    </View>
+                  </MenuRow>
+                )}
+              </Each>
+            </Scroll>
+            <If when={!worktree() && !pendingIsolate()}>
+              <View class="h-px bg-rule-soft my-1" />
+              <MenuRow testID="context-worktree-new" label={t("composer.newWorktree")}
+                disabled={busy() || activeRun()} onPress={() => void createWorktree()}>
+                <Glyph mark="＋" />
+                <Text class="flex-1 text-(--size-label) text-ink">{t("composer.newWorktree")}</Text>
+              </MenuRow>
+            </If>
+            <If when={store.workbench.workspaceError()}>
+              <Text class="px-1.5 py-1 text-(--size-caption) text-danger">{store.workbench.workspaceError() ?? ""}</Text>
+            </If>
+          </View>
+        </Popover>
+      </If>
+    </>
   );
 }
 

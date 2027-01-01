@@ -204,6 +204,7 @@ export class FoveaStore {
   readonly runHistory = signal<Record<string, HistoryCursorState>>({});
   readonly draftProjectId = signal<string | null>(null);
   readonly draftIsolateWorktree = signal(false);
+  readonly draftWorktree = signal<{ path: string; branch: string } | null>(null);
   readonly draftModel = signal<string | null>(null);
   readonly draftPermissionMode = signal<PermissionMode | null>(null);
   /** Active tab of the right panel (Context / Files / Git / Terminal). */
@@ -320,6 +321,7 @@ export class FoveaStore {
   private workspaceTarget(agentId: string): Record<string, unknown> {
     const conversationId = this.conversationId();
     const projectId = this.effectiveProject()?.id ?? null;
+    const worktree = conversationId === null ? this.draftWorktree() : null;
     return {
       homeId: this.homeId(),
       agentId,
@@ -327,7 +329,7 @@ export class FoveaStore {
         conversationId,
         expectedProjectId: projectId,
         workspaceGeneration: this.conversation()?.workspaceGeneration ?? 0,
-      } : { projectId }),
+      } : { projectId, ...(worktree ? { worktreePath: worktree.path } : {}) }),
     };
   }
 

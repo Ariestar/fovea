@@ -100,6 +100,8 @@ Nested surfaces are concentric: an inner control inside a 14 px card with 4 pt i
 - One shared 48 pt custom title bar aligned to real pane boundaries. The brand cell shares the sidebar width and surface; the path and global actions sit in the reading surface.
 - The three-pane desktop shell is `sidebar | conversation anchor | workspace inspector`, separated by resizable handles.
 - The conversation anchor is the stable focal point. The workspace inspector hosts recursive dock leaves and tabs.
+- When a primary decision exists, one page-level Attention Gate sits directly below the title bar across the application shell. It is the single main entry for that decision; sidebar attention excludes it. Opening a decision on desktop opens the inspector on Evidence, and closing restores the previous inspector visibility.
+- Composer owns the only Project / Branch / Worktree scope controls. Each is an independently clickable chip with its own picker; the inspector never repeats a branch chip.
 - Compact windows turn navigation and the inspector into full-page surfaces.
 - Settings, shortcuts, merge, PR detail and directive detail are full-page surfaces, not floating popups. Escape returns to the origin.
 
@@ -113,10 +115,10 @@ Nested surfaces are concentric: an inner control inside a 14 px card with 4 pt i
 
 ### Inspector and dock
 
-- Pane header: 44 pt, `body` semibold title, optional branch chip, quiet layout/width/close actions.
+- Pane header: 44 pt, `body` semibold title, quiet layout/width/close actions.
 - Dock tabs use one shared underline indicator in `ink`; active tab uses `ink` medium; inactive uses `muted-foreground`.
 - Drag states: edge drop zones show a quiet highlight; focus dim lowers non-focused leaves to 0.75 opacity.
-- Overview is a flat inspector. Decisions come first; agent identity, changes and PR evidence share one inset.
+- Evidence is a flat inspector. It shows only changed files and pull-request checks; decisions and agent narration stay in the anchor and gate.
 
 ### Forms
 
@@ -185,6 +187,8 @@ Tokens live in `src/ui/motion.ts`.
 | Reading layout | Typography and width reflow directly; no per-line entrance, scale or tracking animation. | Identical |
 | Transcript arrival and streaming | Normal rise per message; append deltas without restarting row motion; counts update in place | Static rows |
 | Composer choices and command palette | Native popup and dismissal, check in a reserved trailing lane; no success colours for selection | No extra travel |
+| Context scope picker | Native popover from the composer chip; branch/worktree rows use selection wash and check; blocked changes show one inline reason | Static scope labels |
+| Attention gate | Sits below the title bar as one page-level decision entry; opening swaps the anchor to decision detail and reveals Evidence on desktop with standard layout transition | Same static gate |
 | Spotlight, inspector and split focus | Normal opacity transition; side panes enter from their respective edges | Direct opacity and layout |
 | Workspace tabs | Native line selection; stable icon lanes, scroll overflow and keyboard traversal | Direct selection |
 | Drag and release | Highlight the actual destination, clear on leave or cancellation, commit once on drop | Direct feedback |

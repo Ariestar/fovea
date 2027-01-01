@@ -1064,15 +1064,51 @@ composer.modeUndeclared:
 composer.followAgentMode:
   en: "Agent · %{name}"
   zh-CN: "跟随 Agent · %{name}"
+composer.context:
+  en: Workspace context
+  zh-CN: 工作区上下文
+composer.branchChip:
+  en: Branch
+  zh-CN: Branch
+composer.worktreeChip:
+  en: Worktree
+  zh-CN: Worktree
+composer.noBranch:
+  en: No branch
+  zh-CN: No branch
+composer.branches:
+  en: Branches
+  zh-CN: Branches
+composer.worktrees:
+  en: Worktrees
+  zh-CN: Worktrees
+composer.mainCheckout:
+  en: Main checkout
+  zh-CN: Main checkout
+composer.newBranch:
+  en: New branch
+  zh-CN: New branch
+composer.createBranch:
+  en: Create branch
+  zh-CN: Create branch
+composer.newWorktree:
+  en: New worktree
+  zh-CN: New worktree
+composer.treeDirty:
+  en: Commit or stash changes before switching branch
+  zh-CN: 请先提交或暂存改动，再切换分支
+composer.runActive:
+  en: Finish or stop the active Run before changing branch
+  zh-CN: 请先完成或停止当前 Run，再切换分支
+composer.detachedWorktree:
+  en: detached HEAD
+  zh-CN: detached HEAD
 composer.project:
   en: Project
   zh-CN: 项目
 composer.noProject:
   en: No project
   zh-CN: 无项目
-composer.worktree:
-  en: Worktree
-  zh-CN: 独立 Git Worktree
 composer.permPending:
   en: "Working… %{name}"
   zh-CN: "处理中… %{name}"
@@ -2285,26 +2321,11 @@ agent.searchResources:
   en: Search commands, MCP and skills
   zh-CN: 搜索命令、MCP 和技能
 overview.title:
-  en: Overview
-  zh-CN: 概览
-overview.idle:
-  en: Ready
-  zh-CN: 就绪
-overview.openTerminal:
-  en: Open terminal
-  zh-CN: 打开终端
-overview.terminal:
-  en: Terminal
-  zh-CN: 终端
-overview.focusAgent:
-  en: Open files
-  zh-CN: 打开文件
-overview.files:
-  en: Files
-  zh-CN: 文件
-overview.attention:
-  en: Needs your attention
-  zh-CN: 待你处理
+  en: Evidence
+  zh-CN: 证据
+overview.noEvidence:
+  en: No workspace evidence yet
+  zh-CN: 暂无工作区证据
 overview.changes:
   en: Changes
   zh-CN: Changes

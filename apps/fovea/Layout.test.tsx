@@ -49,6 +49,8 @@ test("Three panes keep the model readable and send actions on the trailing edge"
   expect(Math.abs(send.x + send.width - input.x - input.width) <= 2).toBe(true);
   visibleFrame(app, "permission-badge");
   visibleFrame(app, "project-chip");
+  visibleFrame(app, "branch-chip");
+  visibleFrame(app, "worktree-chip");
   expect(app.accessibility("id:toggle-right")?.selected).toBe(true);
 });
 
