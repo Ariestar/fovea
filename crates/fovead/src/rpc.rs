@@ -743,10 +743,16 @@ mod tests {
     #[test]
     fn discovers_known_acp_adapters_on_path() {
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("claude-agent-acp.exe");
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let bin = dir.path().join(format!("claude-agent-acp{suffix}"));
         std::fs::write(&bin, b"stub").unwrap();
-        let opencode = dir.path().join("opencode.exe");
+        let opencode = dir.path().join(format!("opencode{suffix}"));
         std::fs::write(&opencode, b"stub").unwrap();
+        #[cfg(unix)]
+        for file in [&bin, &opencode] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let path = std::env::join_paths([dir.path()]).unwrap();
         let found = discover_agents_in(&path);
         assert_eq!(found.len(), 2);

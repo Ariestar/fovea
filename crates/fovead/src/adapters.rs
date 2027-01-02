@@ -205,7 +205,12 @@ mod tests {
             .path()
             .join(format!("claude{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&binary, []).unwrap();
-        assert_eq!(interactive_in("claude-agent-acp.exe", &path), Some(binary));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(interactive_in("claude-agent-acp", &path), Some(binary));
         assert!(interactive_in("unknown", &path).is_none());
     }
 }
