@@ -212,6 +212,7 @@ class PagedTransport implements TransportLike {
           machine: [],
           settled: [],
           counts: { needsHuman: 0, machine: 0, settled: 0 },
+          horizon: null,
         };
       case "runs.active":
         return [];

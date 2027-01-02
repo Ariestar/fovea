@@ -123,6 +123,7 @@ class StoreTransport implements TransportLike {
       machine,
       settled,
       counts: { needsHuman: needsHuman.length, machine: machine.length, settled: settled.length },
+      horizon: null,
     };
   }
   private buildInstruction(params: Record<string, unknown>, now: number): Record<string, unknown> {
@@ -164,6 +165,8 @@ class StoreTransport implements TransportLike {
       })),
       acceptanceCriteria: params.acceptanceCriteria,
       acceptanceState: "none",
+      outputArtifact: null,
+      latestAcceptance: null,
       specVersion: 1,
       lastError: null,
       createdAt: now,
@@ -416,6 +419,11 @@ test("reading anchors and display preferences survive preference round trips", (
   prefs.agentConfigByConversation = { "h1:c1": { thought_level: "high" } };
   prefs.agentModeByConversation = { "h1:c1": "plan" };
   prefs.returnNotes = { "h1:c1": "先看发布清单" };
+  prefs.attentionBudgetSeconds = 180;
+  prefs.attentionHistory = {
+    version: 1,
+    buckets: { "w:result:run:runCompleted": { handled: 2, deferred: 1, seconds: 90, samples: 2 } },
+  };
   prefs.sidebarWidth = 280;
   prefs.rightWidth = 420;
   const restored = parsePrefs(serializePrefs(prefs));
@@ -426,6 +434,8 @@ test("reading anchors and display preferences survive preference round trips", (
   expect(restored.agentConfigByConversation).toEqual({ "h1:c1": { thought_level: "high" } });
   expect(restored.agentModeByConversation).toEqual({ "h1:c1": "plan" });
   expect(restored.returnNotes).toEqual({ "h1:c1": "先看发布清单" });
+  expect(restored.attentionBudgetSeconds).toBe(180);
+  expect(restored.attentionHistory).toEqual(prefs.attentionHistory);
   expect(restored.sidebarWidth).toBe(280);
   expect(restored.rightWidth).toBe(420);
 });
@@ -660,6 +670,8 @@ function wireInstruction(
     dependencyStates: [],
     acceptanceCriteria: [{ id: "build", description: "build passes" }],
     acceptanceState: "none",
+    outputArtifact: null,
+    latestAcceptance: null,
     specVersion: 1,
     lastError: null,
     createdAt: 10,

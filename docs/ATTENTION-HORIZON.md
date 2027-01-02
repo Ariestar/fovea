@@ -4,7 +4,7 @@
 >
 > `docs/DESIGN.md` 已有的承诺：离开时说明哪些会继续、哪些会停、何时再看；回来给简短交接。不靠红点、动效和不确定更新吸引反复检查，也不把注意力保护做成一组需要人维护的模式。
 
-**状态**：设计草案（尚未实现）。交互演示：[attention-horizon.html](prototypes/attention-horizon.html)。
+**状态**：已实现单向时界、收尾闸门和返回交接。重复节律不在本轮范围内。交互演示：[attention-horizon.html](prototypes/attention-horizon.html)。
 
 ## 1. 一句话
 
@@ -60,7 +60,7 @@ type AttentionHorizon = {
 
 ## 3. attentionModel：同一份派生，多一个输入
 
-现有 `apps/fovea/src/ui/attention/selection.ts` 已从 permissions / instructions / settled instructions / run outcomes 派生 `decisions / results / deferred`，并复用 `attentionRead` / `attentionDeferred` 版本化 receipts。时界只给这个模型加一维输入：
+现有 `apps/fovea/src/attention/model.ts` 已从 permissions / instructions / settled instructions / run outcomes 派生 `decisions / results / deferred`，并复用 `attentionRead` / `attentionDeferred` 版本化 receipts。时界只给这个模型加一维输入：
 
 ```ts
 attentionModel({
@@ -81,8 +81,8 @@ attentionModel({
 | 状态 | 需要决定 `decisions` | 结果 `results` | 队列 / 执行 |
 |---|---|---|---|
 | `present` | 照常 | 照常，分区「等待审阅」 | 队列照常 |
-| `away` | 照常进入——权限请求、needsHuman、失败、依赖失效这些真正阻塞且推迟有代价的事不因离开而消失 | 结果仍留在同一队列，归入「离开期间」分组；按对话折叠，不逐条冒泡 | `now >= wrapAt` 后暂停未开始队列；在跑 run 不杀 |
-| `returned` | 照常，排在前面 | 同一批 `results` 展开在「离开期间」分组；顶部出现由 entries 派生的简短摘要与既有 return note | 不自动恢复暂停队列，也不自动启动任何下一轮 |
+| `away` | 照常进入——权限请求、needsHuman、失败、依赖失效这些真正阻塞且推迟有代价的事不因离开而消失 | 新增结果归入「离开期间」，旧结果不冒充新结果；按对话折叠，不逐条冒泡 | `now >= wrapAt` 后暂停未开始队列；在跑 run 不杀 |
+| `returned` | 照常，排在前面 | 同一批 `results` 保持分组；顶部出现由 entries 派生的简短摘要与既有 return note | 不自动恢复暂停队列，也不自动启动任何下一轮 |
 
 `reentry` 只是现有条目的投影：
 
@@ -92,7 +92,9 @@ type ReentrySummary = {
   until: string;             // returnAt
   intent: string | null;     // 现有 return note
   conversations: number;     // results 里去重后的对话数
-  completed: number;         // 离开期间完成的结果数
+  completed: number;         // 从 createdAt 到当前可见的新增未读结果数
+  recentRows: number;        // 按对话折叠后的新增行数
+  running: number;           // 不含等待审批和正在取消的运行
   pendingDecisions: number;  // decisions 数
   pausedQueue: number;       // 因时界暂停的队列条目数
   latest: AttentionEntry | null; // 供一行摘要使用，不新增正文
@@ -105,7 +107,7 @@ type ReentrySummary = {
 
 1. **队列闸门**：daemon 的队列 worker 在 `horizon` 存在且 `now >= wrapAt` 时，不为该 workspace 启动新的排队 prompt；复用现有 pause + reason（`horizon-wrap`）。已在跑的 run 继续运行，不取消、不伪装完成。
 2. **Prompt 时间提示**：时界内启动的 run，由 daemon 在拼 prompt 上下文时追加一句很短的约束（「人将在 HH:mm 回来；请在 HH:mm 前收尾、总结并保留证据」）。这是 daemon 从 horizon 派生的上下文，**不新增 prompt wire 字段**，不进入 target 冻结与漂移比较。
-3. **到点唤醒**：daemon 只需要在 `wrapAt` 和 `returnAt` 两个时刻唤醒一次（重启后按 wall clock 对账）。没有逐秒 tick，没有循环周期。
+3. **到点唤醒**：复用 daemon 的队列调度；有待启动项时才检查时界，在实际准入前复查。客户端只为两个边界约一次刷新，系统唤醒时重新按墙钟对账。没有专属轮询周期。
 
 ## 4. 前端：仍然只有一条注意力队列
 
@@ -114,13 +116,13 @@ type ReentrySummary = {
 没有新的交接页面或交接卡。左侧注意力队列按状态自然变化：
 
 - 顶部静态一行时界事实：
-  - `away`：`离开至 14:30`（可带次级说明 `14:27 后不再启动新任务`）
-  - `returned`：`已回来 14:30`
+  - `away`：`离开至 14:30`（可带次级说明 `14:27 起暂停排队任务`）
+  - `returned`：`已到约定时间 14:30`
   - 提前回来 / 清除后：不再显示，回到普通模式
-- `returned` 时，队列顶部增加一行由 `reentry` 派生的摘要，例如：`离开 30 分钟 · 2 项完成 · 12 项测试通过 · 1 项待决定`。它是一行文字，不是新卡片。
+- `returned` 时，队列顶部增加一行由 `reentry` 派生的摘要，例如：`2 项新结果 · 1 项待决定 · 1 项仍在运行`。它是一行文字，不是新卡片。
 - 既有分区继续使用：
   - **需要决定**：权限请求、needsHuman、失败/依赖失效。离开期间照常出现。
-  - **离开期间**（`away` / `returned`）或原有的 **等待审阅**（`present`）：同一批结果条目；按对话折叠。离开与回来只改变分组标签与顺序，不改变条目身份和版本键。
+  - **离开期间**只含有新增结果的行；其他行归入「之前未读」。没有新增时沿用「等待审阅」。同一对话新旧混合只显示一行，摘要只计新增，原有条目身份和版本键保持不变。
   - 稍后、已阅沿用原交互。
 - 间隔、等待、机器自动推进默认安静；没有红点、没有倒计时跳动、没有通知轰炸。
 
@@ -142,6 +144,26 @@ type ReentrySummary = {
 | 稍后 / 已阅 | 原样工作；不因回来重置或复制 |
 | Spotlight | 原样工作；离开期间不靠 Spotlight 拉人 |
 | Scheduler 指令 | 原样工作；其 `needsHuman` 结果进入 `decisions`，完成结果进入 `results` |
+
+## 4.4 Attention Policy：干预价值而不是事件类型
+
+纯逻辑位于 `apps/fovea/src/attention/`，不新增持久化实体：
+
+| 文件 | 职责 |
+|---|---|
+| `model.ts` | 从 permissions / instructions / settled / runs / horizon 派生候选与交接摘要 |
+| `graph.ts` | instruction 依赖 DAG；直接解除、传递下游、阻塞数、相同决定 key |
+| `evidence.ts` | 版本绑定的验收证据与工具/补丁证据分类 |
+| `policy.ts` | 干预价值、解释、相同决定聚合、MMR 去重、稳定排序、0-1 背包预算 |
+| `history.ts` | 有界本地历史：估算处理成本、轻微偏好修正 |
+
+- **干预价值**：决定的基础价值、直接解除阻塞、下游影响、截止时间裕量、离开期间阻塞等待、风险与证据缺口；结果按证据充分性排序。界面显示可解释原因，不展示伪精确概率。
+- **相同决定聚合**：共享失败上游或相同缺失 capability 的指令折叠为一个 `group:*`，保留子条目的身份与版本键，展开后可逐项操作。
+- **证据充分性**：验收记录必须匹配 specVersion、outputArtifact 版本与 digest；缺失、过期、失败分别计数。运行结果只报告工具/补丁证据，不冒充语义测试结论。
+- **预算**：默认每批 120 秒（设置可选 60/120/180），0-1 背包在预算内最大化总干预价值；折叠时只展示选中项，展开可看全部。
+- **稳定排序**：分数按 10 分桶迟滞；同桶保持上次顺序，新条目排在旧条目之后，避免 Agent 更新导致列表抖动。
+- **偏好与成本**：`UiPrefs.attentionHistory` 记录 read/open/decide/defer 次数与耗时样本，用于有界成本估计（5–300 秒）和偏好修正（0.8–1.15）；不跨 workspace 混淆。
+- **MMR**：相似结果保留身份但降低边际优先级，避免同质摘要占满注意力预算。
 
 ## 5. 为什么这是 attention-first 的时间维度
 
@@ -167,13 +189,15 @@ type ReentrySummary = {
 
 - 存储 `attention_horizon`；`attention.horizon.set/clear`；`attention.list` 携带 horizon。
 - daemon：`wrapAt` 暂停未开始队列（reason `horizon-wrap`）；时界内 prompt 追加一句时间约束；提前回来/清除时恢复普通模式（暂停队列由人手动恢复，不自动续跑）。
-- 客户端：`attentionModel` 接受 horizon；在 `returned` 时顶部显示静态 `已回来 HH:mm`、一行 `reentry` 摘要、结果归入「离开期间」；「回来先看」对话框增加「何时回来」。
+- 客户端：`attentionModel` 接受 horizon；在 `returned` 时顶部显示静态 `已到约定时间 HH:mm`、一行 `reentry` 摘要、结果归入「离开期间」；「回来先看」对话框增加「何时回来」。
 - 测试：提前回来清除、到点无自动动作、`wrapAt` 队列暂停且不杀在跑 run、重启/休眠后按 wall clock 对齐、权限请求在 away 期间仍进入 decisions、`returned` 只改变呈现不改变条目版本键。
 
-### Slice 2：行为打磨
+### Slice 2：回来后能接着做
 
-- `wrapAt` 的 daemon 唤醒与 `horizon-wrap` 暂停/恢复文案；在跑 run 到点未完成的 `results` 表述（「仍在运行」）；多对话 `results` 的折叠与摘要计数。
-- 可选：在注意力队列顶部直接展开 / 收起 `reentry` 一行摘要；无新页面。
+- 「回来先看」提供 15 / 30 / 60 分钟快捷填写和本地时间输入；保存前预览今天或明天、收尾时间。只改备注不重置计数起点。
+- 到点只说明约定时间已到，不假设人在场。摘要不推断测试数或目标是否全部完成。只看权限详情、跳转进行中的对话，不等于已处理。
+- 已暂停的对话保留入口，结束时界也不会消失。进入原对话查看排队内容，逐条恢复；正在运行的对话只在到点后显示入口。
+- 休眠后即使用户先于 worker 操作，清除时界也在同一事务中先暂停待启动项。运行中和因其他原因暂停的项不改写。
 
 ### Slice 3（可选）：重复节律
 
@@ -181,11 +205,11 @@ type ReentrySummary = {
 
 ### 验收场景
 
-1. 离开 30 分钟：14:27 后队列不启动新任务；14:30 同一注意力队列出现 `已回来 14:30`、一行摘要和「离开期间」结果；没有 Work Window 页面/卡片，也没有新 Chip。
+1. 离开 30 分钟：14:27 后队列不启动新任务；14:30 同一注意力队列出现 `已到约定时间 14:30`、一行摘要和「离开期间」结果；没有 Work Window 页面/卡片，也没有新 Chip。
 2. 离开期间 Agent 请求权限：它照常立即出现在「需要决定」，不因时界被压住；回来时仍在最前。
 3. 提前 10 分钟发消息：horizon 立即删除；该消息正常执行；结果分组从「离开期间」回到「等待审阅」，没有残留模式。
-4. 12 分钟全部完成：结果条目更新；不启动填充任务；到 14:30 回来只看到同一结果，摘要写明提前完成。
-5. 到点仍在跑：不取消 run；结果条目与摘要标「仍在运行」；用户决定继续等或停止。
+4. 12 分钟全部完成：结果条目更新；不启动填充任务；到 14:30 回来只看到同一结果，摘要显示新增结果，不凭空推断目标完成。
+5. 到点仍在跑：不取消 run；对话入口与摘要标「仍在运行」；用户决定继续等或停止。
 6. 关闭窗口跨过 `wrapAt` / `returnAt`：重新打开后按 wall clock 派生正确形态，不补发中间状态。
 7. 已有 read / deferred 回执在离开前后仍指向同一 `versionKey`；回来不会把已读条目重新变成未读。
 

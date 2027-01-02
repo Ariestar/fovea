@@ -41,6 +41,16 @@ function ConversationSettings(props: { store: FoveaStore }) {
         checked={props.store.showComposerContext()}
         onChange={(next) => props.store.setShowComposerContext(next)}
       />
+      <SelectField
+        testID="setting-attention-budget"
+        label={t("settings.conversation.attentionBudget")}
+        value={String(props.store.attentionBudgetSeconds())}
+        items={[60, 120, 180].map((seconds) => ({
+          value: String(seconds),
+          title: t("settings.conversation.attentionBudgetValue", { minutes: seconds / 60 }),
+        }))}
+        onChange={(value) => props.store.setAttentionBudgetSeconds(Number(value))}
+      />
     </SectionGroup>
   );
 }

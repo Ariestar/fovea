@@ -23,6 +23,7 @@ import {
   toAgent,
   toAttention,
   toConversation,
+  toHorizon,
   toInstruction,
   toMerge,
   toMergeList,
@@ -35,6 +36,7 @@ import {
 import type {
   AgentInfo,
   AcceptanceCriterion,
+  AttentionHorizon,
   AttentionSnapshot,
   ChatMessage,
   Conversation,
@@ -77,6 +79,7 @@ import {
 } from "../runtime/prompt-queue";
 import { CapabilityRuntime, capabilityScopeKey } from "../runtime/capabilities";
 import type { CapabilityScope } from "../runtime/capabilities";
+import type { AttentionHistoryAction } from "../attention/types";
 import { workspaceScopeOf } from "../runtime/scope";
 import type { WorkspaceScope } from "../runtime/scope";
 import {
@@ -224,6 +227,11 @@ export interface StoreOperations {
   parentOf(this: FoveaStore, conversationId?: string): Conversation | null;
   loadBranchContext(this: FoveaStore, conversation: Conversation, session: number): Promise<void>;
   refreshAttention(this: FoveaStore, workspaceId?: string | null, session?: number): Promise<boolean>;
+  horizon(this: FoveaStore): AttentionHorizon | null;
+  setHorizon(this: FoveaStore, returnAt: string, reserveSeconds?: number, intent?: string | null): Promise<boolean>;
+  clearHorizon(this: FoveaStore): Promise<boolean>;
+  recordAttentionAction(this: FoveaStore, bucketKey: string, action: AttentionHistoryAction, elapsedSeconds?: number): void;
+  setAttentionBudgetSeconds(this: FoveaStore, seconds: number): void;
   findInstruction(this: FoveaStore, instructionId: string): InstructionView | null;
   createInstruction(this: FoveaStore, input: InstructionCreateInput): Promise<InstructionResult>;
   cancelInstruction(this: FoveaStore, instructionId: string, reason?: string): Promise<InstructionResult>;
@@ -2333,7 +2341,7 @@ export const storeOperations: StoreOperations = {
       if (session !== this.session || version !== this.attentionVersion) return false;
       if (this.workspaceId() !== home) return false;
       const snapshot = toAttention(raw);
-      if (!snapshot) throw new Error(t("store.invalidAttention"));
+      if (!snapshot || snapshot.workspaceId !== home) throw new Error(t("store.invalidAttention"));
       batch(() => {
         this.attention.set(snapshot);
         this.attentionError.set(null);
@@ -2345,6 +2353,72 @@ export const storeOperations: StoreOperations = {
       this.attentionError.set(messageOf(error));
       return false;
     }
+  }
+
+,
+  horizon(this: FoveaStore): AttentionHorizon | null {
+    return this.attention()?.horizon ?? null;
+  }
+
+,
+  async setHorizon(this: FoveaStore,
+    returnAt: string,
+    reserveSeconds?: number,
+    intent?: string | null,
+  ): Promise<boolean> {
+    const client = this.client;
+    const home = this.workspaceId();
+    if (!client || !home) return false;
+    const params: Record<string, unknown> = { workspaceId: home, returnAt };
+    if (reserveSeconds !== undefined) params.reserveSeconds = reserveSeconds;
+    if (intent !== undefined) params.intent = intent;
+    try {
+      const raw = await client.rpc<unknown>("attention.horizon.set", params);
+      const horizon = toHorizon(raw);
+      if (!horizon || horizon.workspaceId !== home) throw new Error(t("store.invalidHorizon"));
+      if (client !== this.client || home !== this.workspaceId()) return false;
+      this.attentionVersion++;
+      const current = this.attention();
+      if (current && current.workspaceId === home) {
+        this.attention.set({ ...current, horizon });
+      } else {
+        await this.refreshAttention(home);
+      }
+      return true;
+    } catch (error) {
+      if (client === this.client) this.showNotice(messageOf(error));
+      return false;
+    }
+  }
+
+,
+  async clearHorizon(this: FoveaStore): Promise<boolean> {
+    const client = this.client;
+    const home = this.workspaceId();
+    if (!client || !home) return false;
+    try {
+      await client.rpc<unknown>("attention.horizon.clear", { workspaceId: home });
+      if (client !== this.client || home !== this.workspaceId()) return false;
+      this.attentionVersion++;
+      const current = this.attention();
+      if (current && current.workspaceId === home) {
+        this.attention.set({ ...current, horizon: null });
+      }
+      return true;
+    } catch (error) {
+      if (client === this.client) this.showNotice(messageOf(error));
+      return false;
+    }
+  }
+
+,
+  recordAttentionAction(this: FoveaStore, bucketKey: string, action: AttentionHistoryAction, elapsedSeconds?: number): void {
+    this.preferences.recordAttentionAction(bucketKey, action, elapsedSeconds);
+  }
+
+,
+  setAttentionBudgetSeconds(this: FoveaStore, seconds: number): void {
+    this.preferences.setAttentionBudgetSeconds(seconds);
   }
 
 ,
@@ -2628,7 +2702,8 @@ export const storeOperations: StoreOperations = {
     const outcome = error
       ? t("run.failedWith", { error: [...error].slice(0, 160).join("") })
       : t("run.completed");
-    this.notify(t("notify.runTitle"), `${title} · ${outcome}`, `run:${run.id}`);
+    // A declared horizon already owns when results are worth surfacing.
+    if (!this.horizon()) this.notify(t("notify.runTitle"), `${title} · ${outcome}`, `run:${run.id}`);
   }
 
 ,
@@ -2723,6 +2798,7 @@ export const storeOperations: StoreOperations = {
     try {
       await client.rpc("queue.resume", params);
       if (client !== this.client) return "ignored";
+      if (this.horizon()) void this.refreshAttention(check.target.workspaceId);
       this.promptQueue.remove(item.id);
       this.watchDaemonQueue(check.target.workspaceId, check.target.conversationId);
       return "prompted";
@@ -2895,6 +2971,7 @@ export const storeOperations: StoreOperations = {
     if (!run || run.workspaceId !== home) return false;
     const decision = this.runRuntime.decidePermission(run.id, requestId, optionId);
     if (!decision) return false;
+    if (this.horizon()) void this.clearHorizon();
     client.decidePermission(requestId, optionId, (message) => {
       this.runRuntime.failPermission(run.id, requestId, message);
     });
@@ -3016,6 +3093,7 @@ export const storeOperations: StoreOperations = {
       this.showNotice(t("store.pickAgentOrPark"));
       return "no-agent";
     }
+    if (this.horizon() && (!await this.clearHorizon() || home !== this.workspaceId())) return "ignored";
     const draftScope = {
       projectId: this.draftProjectId(),
       isolate: this.draftIsolateWorktree(),

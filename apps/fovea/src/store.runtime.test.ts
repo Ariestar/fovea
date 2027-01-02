@@ -356,6 +356,27 @@ test("capabilities stay isolated per conversation session and workspace scope", 
   store.disconnect();
 });
 
+test("attention horizon RPC updates the snapshot and sending a message clears it", async () => {
+  const { store } = await connected();
+  await waitFor(() => store.attention() !== null);
+  const returnAt = new Date(Date.now() + 30 * 60_000).toISOString();
+  expect(await store.setHorizon(returnAt, 180, "先看发布清单")).toBe(true);
+  expect(store.horizon()).toMatchObject({
+    workspaceId: "home_studio",
+    returnAt,
+    reserveSeconds: 180,
+    intent: "先看发布清单",
+  });
+  expect(await store.refreshAttention()).toBe(true);
+  expect(store.horizon()?.intent).toBe("先看发布清单");
+  expect(await store.send("提前回来了")).toBe("prompted");
+  await waitFor(() => store.horizon() === null);
+  await waitFor(() => store.runsFor().length === 0);
+  expect(await store.refreshAttention()).toBe(true);
+  expect(store.horizon()).toBe(null);
+  store.disconnect();
+});
+
 test("prompts carry the conversation workspace generation", async () => {
   const { store, transport, fake } = await connected();
   expect(await store.send("第一次")).toBe("prompted");
@@ -367,5 +388,21 @@ test("prompts carry the conversation workspace generation", async () => {
   expect(generation).toBe(1);
   expect(await store.send("第二次")).toBe("prompted");
   expect(transport.prompts[1].workspaceGeneration).toBe(generation);
+  store.disconnect();
+});
+
+test("attention history and budget preferences update through the store", async () => {
+  const { store } = await connected();
+  store.setAttentionBudgetSeconds(180);
+  expect(store.attentionBudgetSeconds()).toBe(180);
+  store.recordAttentionAction("home_studio:decision:permission:permission", "decide", 12);
+  expect(store.attentionHistory().buckets["home_studio:decision:permission:permission"]).toEqual({
+    handled: 1,
+    deferred: 0,
+    seconds: 12,
+    samples: 1,
+  });
+  store.setAttentionBudgetSeconds(999);
+  expect(store.attentionBudgetSeconds()).toBe(180);
   store.disconnect();
 });

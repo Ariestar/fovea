@@ -414,7 +414,7 @@ test("global shortcuts open Park, Contemplate and the command palette without st
 });
 
 test("a return note is stored for the branch and shown above the transcript", async () => {
-  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", clock: {}, colorScheme: "light" });
   await connect(app);
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
   await app.keyboard.press("mod+k");
@@ -424,17 +424,36 @@ test("a return note is stored for the branch and shown above the transcript", as
   await app.keyboard.press("enter");
   await app.waitFor("id:return-note-input");
   await app.type("id:return-note-input", "先确认权限边界，再看发布清单");
+  await app.type("id:return-note-return-at", "25:00");
+  await app.press("id:return-note-save");
+  await app.waitFor("id:return-note-error");
+  for (const minutes of [15, 60, 30]) {
+    await app.press(`id:return-after-${minutes}`);
+    await app.waitFor("id:return-note-error", { state: "gone" });
+    expect(app.texts("id:return-time-preview").join("")).toContain("暂停排队任务");
+  }
+  const returnClock = app.value("id:return-note-return-at");
   await app.press("id:return-note-save");
   await app.waitFor("id:return-note");
   await app.waitUntil(() => joined(app).includes("先确认权限边界，再看发布清单"));
   expect(joined(app)).toContain("回来先看");
+  await app.waitFor("id:attention-horizon-label");
+  expect(app.texts("id:attention-intent").join("")).toContain("再看发布清单");
+  expect(app.texts("id:attention-horizon-label").join("")).toContain(`离开至 ${returnClock}`);
+  await app.waitFor("id:return-note-input", { state: "gone" });
+  await app.clock!.fastForward(31 * 60_000);
+  await app.waitFor("id:attention-reentry");
+  expect(app.texts("id:attention-reentry").join("")).toContain("暂无新结果");
   await app.press("id:return-note-edit");
   await app.waitFor("id:return-note-input");
   expect(app.value("id:return-note-input")).toBe("先确认权限边界，再看发布清单");
+  expect(app.value("id:return-note-return-at")).toBe(returnClock);
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:return-note-input"));
   await app.press("id:return-note-clear");
   await app.waitFor("id:return-note", { state: "gone" });
+  await app.press("id:attention-horizon-clear");
+  await app.waitFor("id:attention-horizon-label", { state: "gone" });
 });
 
 test("streamed agent thoughts stay collapsed until the user expands them", async () => {

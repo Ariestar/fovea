@@ -1,6 +1,6 @@
 import { test, expect } from "nsh/test";
-import { attentionModel, attentionPageSize } from "./selection";
-import type { InstructionView, PersistedRun } from "../../model";
+import { attentionModel, attentionPageSize } from "./model";
+import type { InstructionView, PersistedRun } from "../model";
 
 function instruction(id: string, status: InstructionView["status"], title = id): InstructionView {
   return {
@@ -8,7 +8,8 @@ function instruction(id: string, status: InstructionView["status"], title = id):
     waitingOn: null, reason: null, detail: null, neededCapability: null,
     availableActions: [], maxAttempts: 1, attempts: 0, attemptsRemaining: 1,
     dependencies: [], dependencyStates: [], acceptanceCriteria: [],
-    acceptanceState: "none", specVersion: 1, lastError: null,
+    acceptanceState: "none", outputArtifact: null, latestAcceptance: null,
+    specVersion: 1, lastError: null,
     createdAt: 1, updatedAt: 1, completedAt: status === "completed" ? 10 : null, cancelledAt: null,
   };
 }
@@ -190,6 +191,74 @@ test("versioned read and deferred decisions resurface when the condition changes
   });
   expect(model.decisions.map((entry) => entry.id)).toEqual(["instruction:blocked"]);
   expect(model.deferred).toHaveLength(0);
+});
+
+test("horizon phases keep entry identities stable and derive the reentry summary", () => {
+  const horizon = {
+    workspaceId: "h",
+    returnAt: new Date(3_000).toISOString(),
+    reserveSeconds: 180,
+    intent: "先看发布清单",
+    createdAt: new Date(1_000).toISOString(),
+  };
+  const input = {
+    now: 2_000,
+    needsHuman: [instruction("d1", "needsHuman")],
+    permissions: [{
+      requestId: "p1",
+      workspaceId: "h",
+      conversationId: "conv-a",
+      runId: "run-a",
+      agentName: "Claude Code",
+      conversationTitle: "Task",
+      title: "Allow write?",
+    }],
+    settled: [instruction("old", "completed"), { ...instruction("done", "completed"), completedAt: 1_100 }],
+    runs: [{
+      conversationId: "conv-a",
+      conversationTitle: "Alpha",
+      projectName: null,
+      agentNames: { agent: "Claude Code" },
+      messages: [{ id: "assistant-run", role: "assistant" as const, text: "Run result" }],
+      runs: [persistedRun("old", "conv-a", new Date(500).toISOString()), persistedRun("run", "conv-a", new Date(1_500).toISOString())],
+    }],
+    deadlines: {},
+    deferred: {},
+    read: [],
+  };
+  const present = attentionModel(input);
+  const away = attentionModel({ ...input, horizon, pausedQueue: 2 });
+  expect(present.phase).toBe("present");
+  expect(present.reentry).toBe(null);
+  expect(away.phase).toBe("away");
+  expect(away.decisions.map((entry) => entry.versionKey)).toEqual(
+    present.decisions.map((entry) => entry.versionKey),
+  );
+  expect(away.results.map((entry) => entry.versionKey)).toEqual(
+    present.results.map((entry) => entry.versionKey),
+  );
+  expect(away.decisions.map((entry) => entry.id)).toContain("permission:p1");
+  expect(away.reentry).toMatchObject({
+    intent: "先看发布清单",
+    conversations: 1,
+    completed: 2,
+    pendingDecisions: 2,
+    pausedQueue: 2,
+  });
+
+  const returned = attentionModel({ ...input, now: 3_000, horizon, running: 1 });
+  expect(returned.phase).toBe("returned");
+  expect(returned.results.map((entry) => entry.versionKey)).toEqual(
+    present.results.map((entry) => entry.versionKey),
+  );
+  expect(returned.decisions.map((entry) => entry.versionKey)).toEqual(
+    present.decisions.map((entry) => entry.versionKey),
+  );
+  expect(returned.reentry?.completed).toBe(2);
+  expect(returned.reentry?.running).toBe(1);
+  expect(returned.results).toHaveLength(3);
+  const read = returned.results.flatMap((entry) => entry.readKeys ?? []);
+  expect(attentionModel({ ...input, horizon, read }).reentry?.completed).toBe(0);
 });
 
 test("permission decisions carry the workspace, run and source needed for inline action", () => {
