@@ -15,13 +15,13 @@ use crate::model::{
 /// Marker written to every exported Home bundle.
 pub const BUNDLE_FORMAT: &str = "fovea.home.bundle";
 /// Bundle schema version written by this build (execution configuration and history).
-pub const BUNDLE_FORMAT_VERSION: u32 = 4;
+pub const BUNDLE_FORMAT_VERSION: u32 = 5;
 /// Hard size limit for one bundle file (64 MiB) on both export and import.
 pub const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 
 const CHECKSUM_ALGORITHM: &str = "sha256";
 
-/// All logical content of one Home, as carried by a version 4 bundle.
+/// All logical content of one Home, as carried by a version 5 bundle.
 ///
 /// Field order is part of the checksum contract: the SHA-256 digest is taken over the
 /// compact JSON serialization of this struct in declaration order. New fields are appended

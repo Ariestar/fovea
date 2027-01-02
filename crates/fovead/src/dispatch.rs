@@ -357,12 +357,17 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
         .await?
     };
     let same_worktree = if project_id.is_none() {
-        existing.worktree_path.is_none() && existing.worktree_branch.is_none()
+        existing.worktree_path.is_none()
+            && existing.worktree_branch.is_none()
+            && !existing.worktree_isolated
     } else if isolate {
-        existing.worktree_path.is_some() && existing.worktree_branch.is_some()
+        existing.worktree_path.is_some()
+            && existing.worktree_branch.is_some()
+            && existing.worktree_isolated
     } else {
         existing.worktree_path == requested_worktree_path
             && existing.worktree_branch == requested_worktree_branch
+            && !existing.worktree_isolated
     };
     let same_references = requested_references
         .as_ref()
@@ -390,14 +395,20 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
         Some(
             spawn_blocking(move || {
                 workspace::create_worktree(&repo, &path, &branch)?;
-                Ok::<_, anyhow::Error>((path.to_string_lossy().into_owned(), branch))
+                Ok::<_, anyhow::Error>((path.to_string_lossy().into_owned(), branch, true))
             })
             .await??,
         )
     } else if let (Some(path), Some(branch)) = (requested_worktree_path, requested_worktree_branch)
     {
         let repo = PathBuf::from(project.context("missing worktree project")?.path);
-        Some(spawn_blocking(move || workspace::worktree_binding(&repo, &path, &branch)).await??)
+        Some(
+            spawn_blocking(move || {
+                let (path, branch) = workspace::worktree_binding(&repo, &path, &branch)?;
+                Ok::<_, anyhow::Error>((path, branch, false))
+            })
+            .await??,
+        )
     } else {
         None
     };
@@ -417,7 +428,14 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
                 ScopeChanged("concurrent project update")
             );
             scope.project_id = project_id;
-            (scope.worktree_path, scope.worktree_branch) = worktree.unzip();
+            (
+                scope.worktree_path,
+                scope.worktree_branch,
+                scope.worktree_isolated,
+            ) = match worktree {
+                Some((path, branch, isolated)) => (Some(path), Some(branch), isolated),
+                None => (None, None, false),
+            };
             if let Some(references) = requested_references {
                 scope.reference_projects = references;
             } else if scope.project_id.is_none() {

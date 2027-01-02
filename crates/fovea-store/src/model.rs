@@ -186,6 +186,10 @@ pub struct ConversationScope {
     pub project_id: Option<String>,
     pub worktree_path: Option<String>,
     pub worktree_branch: Option<String>,
+    /// True only when the worktree was created by Fovea's isolate flow, as
+    /// opposed to an existing worktree selected explicitly by the user.
+    #[serde(default)]
+    pub worktree_isolated: bool,
     #[serde(default)]
     pub reference_projects: Vec<ProjectReference>,
     /// Monotonically changes when the workspace binding changes, including A → B → A.

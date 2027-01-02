@@ -24,7 +24,7 @@ const CATALOG_FILE: &str = "catalog.json";
 const CATALOG_VERSION: u32 = 1;
 const HOMES_DIR: &str = "homes";
 const HOME_DB_FILE: &str = "home.db";
-const HOME_SCHEMA_VERSION: i64 = 8;
+const HOME_SCHEMA_VERSION: i64 = 9;
 const DEFAULT_HOME_NAME: &str = "Home";
 /// Reserved file inside a Home directory for local credentials.
 ///
@@ -104,7 +104,8 @@ CREATE TABLE IF NOT EXISTS conversation_scopes (
     agent_id TEXT,
     model TEXT,
     workspace_generation INTEGER NOT NULL DEFAULT 0 CHECK (workspace_generation BETWEEN 0 AND 4294967295),
-    reference_projects TEXT NOT NULL DEFAULT '[]'
+    reference_projects TEXT NOT NULL DEFAULT '[]',
+    worktree_isolated INTEGER NOT NULL DEFAULT 0 CHECK (worktree_isolated IN (0, 1))
 );
 CREATE TABLE IF NOT EXISTS agent_sessions (
     conversation_id TEXT NOT NULL REFERENCES lines(id) ON DELETE CASCADE,
@@ -1111,12 +1112,13 @@ fn consolidate_homes(data_root: &Path, catalog: &mut Catalog) -> Result<(), Stor
                         COALESCE((SELECT m.new_id FROM temp.project_map m WHERE m.old_id = a.project_id), a.project_id),
                         a.model, a.created_at
                  FROM legacy_{index}.agents a;
-                 INSERT INTO main.conversation_scopes (line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects)
+                 INSERT INTO main.conversation_scopes (line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects, worktree_isolated)
                  SELECT s.line_id,
                         COALESCE((SELECT m.new_id FROM temp.project_map m WHERE m.old_id = s.project_id), s.project_id),
                         s.worktree_path, s.worktree_branch, s.agent_id, s.model, s.workspace_generation,
                         (SELECT json_group_array(json_set(j.value, '$.projectId', m.new_id)) FROM json_each(s.reference_projects) j
-                         LEFT JOIN temp.project_map m ON m.old_id = json_extract(j.value, '$.projectId'))
+                         LEFT JOIN temp.project_map m ON m.old_id = json_extract(j.value, '$.projectId')),
+                        s.worktree_isolated
                  FROM legacy_{index}.conversation_scopes s;
                  INSERT INTO main.agent_sessions (conversation_id, agent_id, cwd, session_id, updated_at)
                  SELECT conversation_id, agent_id, cwd, session_id, updated_at FROM legacy_{index}.agent_sessions;
@@ -1273,8 +1275,20 @@ fn migrate_schema_v7_to_v8(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Upgrades version 5 and 7 databases in place. Unknown versions remain rejected
-/// by the normal schema validator.
+/// Schema v9 records whether a scope's worktree was created by Fovea's
+/// isolation flow rather than selected explicitly.
+fn migrate_schema_v8_to_v9(conn: &Connection) -> Result<(), StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "ALTER TABLE conversation_scopes ADD COLUMN worktree_isolated INTEGER NOT NULL DEFAULT 0 CHECK (worktree_isolated IN (0, 1));
+         PRAGMA user_version = 9;",
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Upgrades version 5, 7, and 8 databases in place. Unknown versions remain
+/// rejected by the normal schema validator.
 fn upgrade_legacy_schema(data_root: &Path, catalog: &Catalog) -> Result<(), StoreError> {
     for home in &catalog.homes {
         let path = home_db_path(data_root, &home.id);
@@ -1295,9 +1309,13 @@ fn upgrade_legacy_schema(data_root: &Path, catalog: &Catalog) -> Result<(), Stor
         }
         if version == 7 {
             migrate_schema_v7_to_v8(&conn)?;
+            version = 8;
+        }
+        if version == 8 {
+            migrate_schema_v8_to_v9(&conn)?;
             version = HOME_SCHEMA_VERSION;
         }
-        if matches!(version, 5 | 7 | HOME_SCHEMA_VERSION) {
+        if matches!(version, 5 | 7 | 8 | HOME_SCHEMA_VERSION) {
             conn.execute_batch(EVIDENCE_SCHEMA)?;
             conn.execute("UPDATE queued_prompts SET request_json = json_remove(json_set(request_json, '$.workspaceId', ?1), '$.homeId') WHERE json_type(request_json, '$.homeId') IS NOT NULL", [&home.id])?;
         }
@@ -1535,8 +1553,8 @@ fn write_home_db(dir: &Path, payload: &BundlePayload) -> Result<(), StoreError> 
         }
         let mut insert_scope = tx.prepare(
             "INSERT INTO conversation_scopes
-             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects, worktree_isolated)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for scope in &payload.scopes {
             let references = serde_json::to_string(&scope.reference_projects)
@@ -1549,7 +1567,8 @@ fn write_home_db(dir: &Path, payload: &BundlePayload) -> Result<(), StoreError> 
                 scope.agent_id,
                 scope.model,
                 scope.workspace_generation,
-                references
+                references,
+                scope.worktree_isolated
             ])?;
         }
         let mut insert_run = tx.prepare(

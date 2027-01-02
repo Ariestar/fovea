@@ -153,7 +153,7 @@ type ReentrySummary = {
 
 ## 6. 数据、协议与实现层次
 
-- **存储**：`fovea-store` 的 Home 数据库新增单行表 `attention_horizon`（按 workspace 隔离；schema v9，create-only 迁移）。删除 horizon 即删行；不保存历史阶段。导出/导入沿用 bundle 全量逻辑（bundle 版本随 schema 变更一起提升）。
+- **存储**：`fovea-store` 的 Home 数据库新增单行表 `attention_horizon`（按 workspace 隔离；schema v10，create-only 迁移）。删除 horizon 即删行；不保存历史阶段。导出/导入沿用 bundle 全量逻辑（bundle 版本随 schema 变更一起提升）。
 - **Daemon RPC**：`attention.horizon.set`（`{ workspaceId, returnAt, reserveSeconds?, intent? }`）、`attention.horizon.clear`；`attention.list` 响应附带 `horizon`（派生 `away/wrap` 阶段由客户端按 `now` 计算，或由 daemon 给出只读投影）。不新增 `workWindow.*` 一族接口。
 - **Daemon 后台**：复用现有 queue worker 与一次性的 wall-clock 唤醒；`wrapAt` 触发暂停未开始队列，`returnAt` 不触发任何自动执行，只让 UI 的派生视图进入 `returned`。
 - **Prompt 上下文**：在现有 `agent_prompt_text` 拼装处追加时界提示；daemon 读取当前 horizon，不改 `contracts/wire.json` 的 prompt 字段。

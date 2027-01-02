@@ -447,6 +447,7 @@ impl Store {
             || current.worktree_path != saved.worktree_path
             || current.worktree_branch != saved.worktree_branch
             || current.reference_projects != saved.reference_projects
+            || current.worktree_isolated != saved.worktree_isolated
         {
             saved.workspace_generation = saved
                 .workspace_generation
@@ -455,8 +456,8 @@ impl Store {
         }
         tx.execute(
             "INSERT INTO conversation_scopes
-             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects, worktree_isolated)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(line_id) DO UPDATE SET
                project_id = excluded.project_id,
                worktree_path = excluded.worktree_path,
@@ -464,9 +465,10 @@ impl Store {
                agent_id = excluded.agent_id,
                model = excluded.model,
                workspace_generation = excluded.workspace_generation,
-               reference_projects = excluded.reference_projects",
+               reference_projects = excluded.reference_projects,
+               worktree_isolated = excluded.worktree_isolated",
             params![saved.line_id, saved.project_id, saved.worktree_path, saved.worktree_branch,
-                    saved.agent_id, saved.model, saved.workspace_generation, references_json],
+                    saved.agent_id, saved.model, saved.workspace_generation, references_json, saved.worktree_isolated],
         )?;
         tx.commit()?;
         Ok(saved)
@@ -1024,7 +1026,7 @@ fn scope_by_line(
 ) -> Result<Option<ConversationScope>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects
+            "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects, worktree_isolated
              FROM conversation_scopes WHERE line_id = ?1",
             params![line_id],
             |row| {
@@ -1037,6 +1039,7 @@ fn scope_by_line(
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, u32>(6)?,
                     row.get::<_, String>(7)?,
+                    row.get::<_, bool>(8)?,
                 ))
             },
         )
@@ -1051,12 +1054,14 @@ fn scope_by_line(
             model,
             workspace_generation,
             refs,
+            worktree_isolated,
         )| {
             Ok(ConversationScope {
                 line_id: line_id.clone(),
                 project_id,
                 worktree_path,
                 worktree_branch,
+                worktree_isolated,
                 reference_projects: parse_reference_projects(&refs, &line_id)?,
                 agent_id,
                 model,
@@ -1089,7 +1094,7 @@ pub(crate) fn read_all_scopes(
     conn: &rusqlite::Connection,
 ) -> Result<Vec<ConversationScope>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects
+        "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects, worktree_isolated
          FROM conversation_scopes ORDER BY line_id",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -1099,6 +1104,7 @@ pub(crate) fn read_all_scopes(
                 project_id: row.get(1)?,
                 worktree_path: row.get(2)?,
                 worktree_branch: row.get(3)?,
+                worktree_isolated: row.get(8)?,
                 reference_projects: Vec::new(),
                 agent_id: row.get(4)?,
                 model: row.get(5)?,

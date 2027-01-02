@@ -268,7 +268,7 @@ fn export_import_roundtrip_preserves_ids_content_forks_and_sources() {
     assert!(!bundle_text.contains("only in home one"));
     let bundle_value: serde_json::Value = serde_json::from_slice(&bundle_before).unwrap();
     assert_eq!(bundle_value["format"], "fovea.home.bundle");
-    assert_eq!(bundle_value["format_version"], 4);
+    assert_eq!(bundle_value["format_version"], 5);
     assert_eq!(bundle_value["checksum"]["algorithm"], "sha256");
     assert_eq!(bundle_value["payload"]["home"]["id"], work.id.as_str());
     let lines_json = bundle_value["payload"]["lines"].as_array().unwrap();
@@ -717,7 +717,7 @@ fn corrupt_and_incompatible_inputs_are_rejected_without_side_effects() {
     );
 
     let mut changed = value.clone();
-    changed["format_version"] = 5.into();
+    changed["format_version"] = 6.into();
     changed["future_field"] = "from the future".into();
     reject_bundle(
         &tmp,
