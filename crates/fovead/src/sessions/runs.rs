@@ -426,9 +426,9 @@ impl Sessions {
         id: &str,
         request_id: &str,
         option_id: Option<String>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<String> {
         check_token("permission request id", request_id)?;
-        let (commands, run_id) = {
+        let (commands, run_id, workspace_id) = {
             let mut state = lock(&self.inner.state);
             let run_id = if state.runs.contains_key(id) {
                 id.to_string()
@@ -470,7 +470,7 @@ impl Sessions {
                 self.inner.fail_run(&run_id, message);
                 bail!("{message}");
             };
-            (entry, run_id)
+            (entry, run_id, key.home)
         };
         if commands
             .send(Command::PermissionDecision {
@@ -484,7 +484,7 @@ impl Sessions {
                 .fail_run(&run_id, "agent session ended before permission decision");
             bail!("agent session ended before permission decision");
         }
-        Ok(())
+        Ok(workspace_id)
     }
 
     /// Subscribe to run `id` again, replaying every retained event with

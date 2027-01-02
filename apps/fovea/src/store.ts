@@ -259,6 +259,8 @@ export class FoveaStore {
   get chatWidth() { return this.preferences.chatWidth; }
   get attentionDeferred() { return this.preferences.attentionDeferred; }
   get attentionRead() { return this.preferences.attentionRead; }
+  get attentionHistory() { return this.preferences.attentionHistory; }
+  get attentionBudgetSeconds() { return this.preferences.attentionBudgetSeconds; }
 
   get showComposerContext() { return this.preferences.showComposerContext; }
   get notificationsEnabled() { return this.preferences.notificationsEnabled; }

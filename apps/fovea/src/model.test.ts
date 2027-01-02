@@ -8,12 +8,14 @@ import {
   mergeToolCall,
   mergeWithPending,
   newestFirst,
+  parseReturnTime,
   reentryIndex,
   titleFromText,
   toAgent,
   toAttention,
   toConversation,
   toGitStatus,
+  toHorizon,
   toInstruction,
   toPlanEntries,
   toPrStatus,
@@ -242,6 +244,8 @@ function instructionWire(id: string, status: string, reason: string | null, extr
     dependencyStates: [{ kind: "condition", key: "pr-1", status: "pending", detail: null }],
     acceptanceCriteria: [{ id: "build", description: "build passes" }],
     acceptanceState: "none",
+    outputArtifact: null,
+    latestAcceptance: null,
     specVersion: 1,
     lastError: null,
     createdAt: 10,
@@ -262,6 +266,7 @@ test("attention parsing keeps the backend groups, counts, criteria and rejects b
     machine: [instructionWire("i2", "waitingMachine", "conditionsPending")],
     settled: [instructionWire("i3", "completed", null, { availableActions: [], acceptanceState: "passed" })],
     counts: { needsHuman: 1, machine: 1, settled: 1 },
+    horizon: null,
   };
   const snapshot = toAttention(wire);
   expect(snapshot).not.toBe(null);
@@ -290,6 +295,7 @@ test("fresh backend instructions regroup a snapshot and preserve human priority"
       machine: [instructionWire("m", "waitingMachine", "conditionsPending")],
       settled: [],
       counts: { needsHuman: 1, machine: 1, settled: 0 },
+      horizon: null,
     },
   );
   expect(base).not.toBe(null);
@@ -369,4 +375,39 @@ test("Strict decoders reject missing status fields and malformed persisted entri
   expect(toPrStatus({ ...pr, additions: 4 })?.additions).toBe(4);
   expect(toPrStatus({ ...pr, files: [{ path: "a" }] })).toBe(null);
   expect(toPrStatus({ available: false, provider: "github", detail: "missing" })?.available).toBe(false);
+});
+
+test("attention horizon decoding and return time parsing are strict", () => {
+  const horizon = {
+    workspaceId: "h1",
+    returnAt: "2027-01-02T14:30:00.000Z",
+    reserveSeconds: 180,
+    intent: "先看发布清单",
+    createdAt: "2027-01-02T14:00:00.000Z",
+  };
+  expect(toHorizon(horizon)).toEqual(horizon);
+  expect(toHorizon({ ...horizon, reserveSeconds: -1 })).toBe(null);
+  expect(toHorizon({ ...horizon, reserveSeconds: 1.5 })).toBe(null);
+  expect(toHorizon({ ...horizon, returnAt: "not-a-date" })).toBe(null);
+  expect(toHorizon({ ...horizon, intent: 7 })).toBe(null);
+  expect(toAttention({
+    workspaceId: "h1",
+    needsHuman: [],
+    machine: [],
+    settled: [],
+    counts: { needsHuman: 0, machine: 0, settled: 0 },
+  })).toBe(null);
+
+  const now = new Date(2027, 0, 2, 14, 0, 0, 0).getTime();
+  const sameDay = parseReturnTime("14:30", now);
+  expect(sameDay).not.toBe(null);
+  expect(new Date(sameDay ?? 0).getDate()).toBe(2);
+  expect(new Date(sameDay ?? 0).getHours()).toBe(14);
+  expect(new Date(sameDay ?? 0).getMinutes()).toBe(30);
+  const nextDay = parseReturnTime("13:00", now);
+  expect(nextDay).not.toBe(null);
+  expect(new Date(nextDay ?? 0).getDate()).toBe(3);
+  expect(parseReturnTime("24:00", now)).toBe(null);
+  expect(parseReturnTime("14:70", now)).toBe(null);
+  expect(parseReturnTime("later", now)).toBe(null);
 });

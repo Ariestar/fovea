@@ -6,6 +6,13 @@ import type { ThemeMode, UiPrefs } from "../persistence";
 import { stashItem } from "../persistence";
 import { frameId } from "../client";
 import type { ReadingPosition, StashItem } from "../model";
+import {
+  recordAttentionAction as appendAttentionAction,
+} from "../attention/history";
+import type {
+  AttentionHistoryAction,
+  AttentionHistoryData,
+} from "../attention/types";
 import { NotificationPolicy } from "../store/notification-policy";
 import { messageOf } from "../store/parse";
 import { collapseDock, defaultDockLayouts, defaultDockTree, type DockLayoutDocument, type DockNode } from "./dock";
@@ -17,6 +24,8 @@ export class PreferencesRuntime {
   readonly chatWidth = signal<ChatWidth>(readingWidth.initial);
   readonly attentionDeferred = signal<Record<string, number>>({});
   readonly attentionRead = signal<string[]>([]);
+  readonly attentionHistory = signal<AttentionHistoryData>({ version: 1, buckets: {} });
+  readonly attentionBudgetSeconds = signal(120);
   readonly pinnedPanes = signal<string[]>([]);
   readonly showComposerContext = signal(true);
   readonly notificationsEnabled = signal(false);
@@ -46,6 +55,8 @@ export class PreferencesRuntime {
     this.chatWidth.set(prefs.chatWidth);
     this.attentionDeferred.set({ ...prefs.attentionDeferred });
     this.attentionRead.set(prefs.attentionRead.slice());
+    this.attentionHistory.set(prefs.attentionHistory);
+    this.attentionBudgetSeconds.set(prefs.attentionBudgetSeconds);
     this.pinnedPanes.set(prefs.pinnedPanes);
     this.showComposerContext.set(prefs.showComposerContext);
     this.notificationsEnabled.set(prefs.notificationsEnabled);
@@ -114,6 +125,18 @@ export class PreferencesRuntime {
   clearAttentionRead(): void {
     this.attentionRead.set([]);
     this.prefs.attentionRead = [];
+    this.touch();
+  }
+  recordAttentionAction(bucketKey: string, action: AttentionHistoryAction, elapsedSeconds?: number): void {
+    const next = appendAttentionAction(this.attentionHistory(), bucketKey, action, elapsedSeconds);
+    this.attentionHistory.set(next);
+    this.prefs.attentionHistory = next;
+    this.touch();
+  }
+  setAttentionBudgetSeconds(seconds: number): void {
+    if (!Number.isInteger(seconds) || seconds < 30 || seconds > 600) return;
+    this.attentionBudgetSeconds.set(seconds);
+    this.prefs.attentionBudgetSeconds = seconds;
     this.touch();
   }
   setShowComposerContext(value: boolean): void {

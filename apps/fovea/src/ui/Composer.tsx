@@ -376,21 +376,21 @@ export function Composer(props: ComposerProps) {
                 class="flex-row items-center gap-2 rounded-(--radius-inner) bg-surface px-2.5 py-2"
               >
                 <Glyph mark="◷" />
-                <Text
-                  class="flex-1 min-w-0 text-(--size-caption) text-muted-foreground"
-                  style={{ numberOfLines: 1 }}
-                >
-                  {item().text}
-                </Text>
-                <If when={!activeRun()}>
+                <View class="flex-1 min-w-0 flex-col">
+                  <Text class="text-(--size-caption) text-muted-foreground" style={{ numberOfLines: 1 }}>{item().text}</Text>
+                  <If when={item().pausedReason === "horizon-wrap"}>
+                    <Text class="text-(--size-caption) text-subtle">{t("attention.wrapReason")}</Text>
+                  </If>
+                </View>
+                <If when={!activeRun() && item().paused}>
                   <Press
                     testID={`queued-send-${item().id}`}
-                    label={t("composer.sendQueued")}
+                    label={t("attention.resume")}
                     variant="ghost"
                     size="xs"
                     onPress={() => void store.sendQueued(item().id)}
                   >
-                    <Text class="text-(--size-caption) text-ink">{t("common.send")}</Text>
+                    <Text class="text-(--size-caption) text-ink">{t("attention.resume")}</Text>
                   </Press>
                 </If>
                 <IconButton

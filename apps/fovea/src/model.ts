@@ -727,6 +727,34 @@ export interface AcceptanceCriterion {
 }
 
 /** The scheduler's read model, mapped from the camelCase `attention.list` wire shape. */
+export interface CriterionResultView {
+  criterionId: string;
+  passed: boolean;
+}
+
+export interface AcceptanceRecordView {
+  id: number;
+  instructionId: string;
+  specVersion: number;
+  artifactId: string;
+  version: number;
+  digest: string;
+  passed: boolean;
+  results: CriterionResultView[];
+  evidence: unknown;
+  verifiedBy: string;
+  createdAt: number;
+}
+
+export interface ArtifactView {
+  artifactId: string;
+  version: number;
+  digest: string;
+  contentRef: string | null;
+  instructionId: string | null;
+  createdAt: number;
+}
+
 export interface InstructionView {
   id: string;
   workspaceId: string;
@@ -746,6 +774,8 @@ export interface InstructionView {
   dependencyStates: DependencyStateView[];
   acceptanceCriteria: AcceptanceCriterion[];
   acceptanceState: AcceptanceState;
+  outputArtifact: ArtifactView | null;
+  latestAcceptance: AcceptanceRecordView | null;
   specVersion: number;
   lastError: string | null;
   createdAt: number;
@@ -760,7 +790,24 @@ export interface AttentionCounts {
   settled: number;
 }
 
-export type RunDigest = Pick<PersistedRun, "id" | "conversationId" | "userMessageId" | "assistantMessageId" | "agentId" | "text" | "updatedAt">;
+export interface RunDigestEvidence {
+  total: number;
+  completed: number;
+  failed: number;
+  hasPatch: boolean;
+}
+
+export type RunDigest = Pick<PersistedRun, "id" | "conversationId" | "userMessageId" | "assistantMessageId" | "agentId" | "text" | "updatedAt"> & {
+  evidence?: RunDigestEvidence;
+};
+
+export interface AttentionHorizon {
+  workspaceId: string;
+  returnAt: string;
+  reserveSeconds: number;
+  intent: string | null;
+  createdAt: string;
+}
 
 export interface AttentionSnapshot {
   results?: RunDigest[];
@@ -769,6 +816,54 @@ export interface AttentionSnapshot {
   machine: InstructionView[];
   settled: InstructionView[];
   counts: AttentionCounts;
+  horizon: AttentionHorizon | null;
+}
+
+/** Maps the workspace attention horizon from `attention.list` or horizon RPCs. */
+export function toHorizon(value: unknown): AttentionHorizon | null {
+  const raw = asRecord(value);
+  if (!raw) return null;
+  const workspaceId = asString(raw.workspaceId);
+  const returnAt = asString(raw.returnAt);
+  const createdAt = asString(raw.createdAt);
+  if (!workspaceId || !returnAt || !createdAt) return null;
+  if (!Number.isFinite(Date.parse(returnAt)) || !Number.isFinite(Date.parse(createdAt))) return null;
+  if (
+    typeof raw.reserveSeconds !== "number" ||
+    !Number.isInteger(raw.reserveSeconds) ||
+    raw.reserveSeconds < 0 ||
+    raw.reserveSeconds > 86_400
+  ) {
+    return null;
+  }
+  if (raw.intent !== null && typeof raw.intent !== "string") return null;
+  return {
+    workspaceId,
+    returnAt,
+    reserveSeconds: raw.reserveSeconds,
+    intent: raw.intent,
+    createdAt,
+  };
+}
+
+/** Formats a local wall-clock `HH:mm` label. */
+export function formatClock(value: string | number): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** Parses an optional `HH:mm` local return time into the next ISO occurrence. */
+export function parseReturnTime(text: string, now = Date.now()): string | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(text.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  const date = new Date(now);
+  date.setHours(hours, minutes, 0, 0);
+  if (date.getTime() <= now) date.setDate(date.getDate() + 1);
+  return date.toISOString();
 }
 
 /** A persisted merge of one branch's conclusion into its parent conversation. */
@@ -843,6 +938,68 @@ function toCriterion(value: unknown): AcceptanceCriterion | null {
   return { id: raw.id, description: raw.description };
 }
 
+function toArtifactView(value: unknown): ArtifactView | null | undefined {
+  if (value === null) return null;
+  const raw = asRecord(value);
+  if (!raw) return undefined;
+  const artifactId = asString(raw.artifactId);
+  const digest = asString(raw.digest);
+  if (!artifactId || !digest) return undefined;
+  if (
+    typeof raw.version !== "number" || !Number.isSafeInteger(raw.version) || raw.version < 1 ||
+    typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt)
+  ) return undefined;
+  const contentRef = raw.contentRef === null ? null : asString(raw.contentRef);
+  const instructionId = raw.instructionId === null ? null : asString(raw.instructionId);
+  if (contentRef === undefined || instructionId === undefined) return undefined;
+  return {
+    artifactId,
+    version: raw.version,
+    digest,
+    contentRef,
+    instructionId,
+    createdAt: raw.createdAt,
+  };
+}
+
+function toAcceptanceRecordView(value: unknown): AcceptanceRecordView | null | undefined {
+  if (value === null) return null;
+  const raw = asRecord(value);
+  if (!raw) return undefined;
+  const instructionId = asString(raw.instructionId);
+  const artifactId = asString(raw.artifactId);
+  const digest = asString(raw.digest);
+  const verifiedBy = asString(raw.verifiedBy);
+  if (!instructionId || !artifactId || !digest || !verifiedBy || !Array.isArray(raw.results)) return undefined;
+  if (
+    typeof raw.id !== "number" || !Number.isSafeInteger(raw.id) ||
+    typeof raw.specVersion !== "number" || !Number.isSafeInteger(raw.specVersion) ||
+    typeof raw.version !== "number" || !Number.isSafeInteger(raw.version) ||
+    typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt) ||
+    typeof raw.passed !== "boolean"
+  ) return undefined;
+  const results: CriterionResultView[] = [];
+  for (const item of raw.results) {
+    const row = asRecord(item);
+    const criterionId = row ? asString(row.criterionId) : null;
+    if (!row || !criterionId || typeof row.passed !== "boolean") return undefined;
+    results.push({ criterionId, passed: row.passed });
+  }
+  return {
+    id: raw.id,
+    instructionId,
+    specVersion: raw.specVersion,
+    artifactId,
+    version: raw.version,
+    digest,
+    passed: raw.passed,
+    results,
+    evidence: raw.evidence ?? null,
+    verifiedBy,
+    createdAt: raw.createdAt,
+  };
+}
+
 /** Maps one `InstructionView` from `attention.list` / `instructions.*`; invalid records are dropped. */
 export function toInstruction(value: unknown): InstructionView | null {
   const raw = asRecord(value);
@@ -870,6 +1027,9 @@ export function toInstruction(value: unknown): InstructionView | null {
       ? (raw.acceptanceState as AcceptanceState)
       : null;
   if (acceptanceState === null) return null;
+  const outputArtifact = toArtifactView(raw.outputArtifact);
+  const latestAcceptance = toAcceptanceRecordView(raw.latestAcceptance);
+  if (outputArtifact === undefined || latestAcceptance === undefined) return null;
   const rawMaxAttempts = asCount(raw.maxAttempts);
   const attempts = asCount(raw.attempts);
   const attemptsRemaining = asCount(raw.attemptsRemaining);
@@ -947,6 +1107,8 @@ export function toInstruction(value: unknown): InstructionView | null {
     dependencyStates,
     acceptanceCriteria,
     acceptanceState,
+    outputArtifact,
+    latestAcceptance,
     specVersion,
     lastError,
     createdAt,
@@ -992,10 +1154,26 @@ export function toAttention(value: unknown): AttentionSnapshot | null {
       if (!row || typeof row.id !== "string" || !row.id || typeof row.conversationId !== "string" ||
         typeof row.userMessageId !== "string" || typeof row.assistantMessageId !== "string" ||
         typeof row.agentId !== "string" || typeof row.text !== "string" || typeof row.updatedAt !== "string") return null;
+      let evidence: RunDigestEvidence | undefined;
+      if (row.evidence !== undefined && row.evidence !== null) {
+        const rawEvidence = asRecord(row.evidence);
+        if (!rawEvidence || typeof rawEvidence.total !== "number" ||
+          typeof rawEvidence.completed !== "number" || typeof rawEvidence.failed !== "number" ||
+          typeof rawEvidence.hasPatch !== "boolean") return null;
+        evidence = {
+          total: rawEvidence.total,
+          completed: rawEvidence.completed,
+          failed: rawEvidence.failed,
+          hasPatch: rawEvidence.hasPatch,
+        };
+      }
       results.push({ id: row.id, conversationId: row.conversationId, userMessageId: row.userMessageId,
-        assistantMessageId: row.assistantMessageId, agentId: row.agentId, text: row.text, updatedAt: row.updatedAt });
+        assistantMessageId: row.assistantMessageId, agentId: row.agentId, text: row.text, updatedAt: row.updatedAt,
+        ...(evidence ? { evidence } : {}) });
     }
   }
+  const horizon = raw.horizon === null ? null : toHorizon(raw.horizon);
+  if (raw.horizon !== null && horizon?.workspaceId !== workspaceId) return null;
   return {
     ...(results.length ? { results } : {}),
     workspaceId,
@@ -1007,6 +1185,7 @@ export function toAttention(value: unknown): AttentionSnapshot | null {
       machine: machineCount,
       settled: settledCount,
     },
+    horizon,
   };
 }
 

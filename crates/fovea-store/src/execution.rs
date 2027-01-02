@@ -793,15 +793,70 @@ impl Store {
             .optional()?)
     }
 
-    /// Bounded cross-project inbox, without replaying tool logs or fetching N histories.
+    /// Bounded cross-project inbox, with compact version-bound evidence counts.
     pub fn recent_results(&self, workspace: &str) -> Result<Vec<Value>, StoreError> {
         let conn = self.open_home_conn(workspace)?;
-        let mut query=conn.prepare("SELECT id,line_id,user_message_id,assistant_message_id,agent_id,substr(text,1,240),updated_at FROM runs WHERE status='completed' AND assistant_message_id IS NOT NULL ORDER BY updated_at DESC,rowid DESC LIMIT 128")?;
-        Ok(query.query_map([], |row| Ok(serde_json::json!({
-            "id": row.get::<_,String>(0)?, "conversationId": row.get::<_,String>(1)?,
-            "userMessageId": row.get::<_,String>(2)?, "assistantMessageId": row.get::<_,String>(3)?,
-            "agentId": row.get::<_,String>(4)?, "text": row.get::<_,String>(5)?, "updatedAt": row.get::<_,String>(6)?
-        })))?.collect::<Result<Vec<_>,_>>()?)
+        let mut query = conn.prepare(
+            "SELECT id,line_id,user_message_id,assistant_message_id,agent_id,substr(text,1,240),updated_at,tools,EXISTS(SELECT 1 FROM run_evidence WHERE run_id=runs.id) FROM runs WHERE status='completed' AND assistant_message_id IS NOT NULL ORDER BY updated_at DESC,rowid DESC LIMIT 128",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, bool>(8)?,
+            ))
+        })?;
+        let mut results = Vec::new();
+        for row in rows {
+            let (id, conversation, user, assistant, agent, text, updated_at, tools, has_patch) =
+                row?;
+            let parsed: Vec<Value> = serde_json::from_str::<Value>(&tools)
+                .ok()
+                .and_then(|value| value.as_array().cloned())
+                .unwrap_or_default();
+            let completed = parsed
+                .iter()
+                .filter(|tool| {
+                    matches!(
+                        tool.get("status").and_then(Value::as_str),
+                        Some(status)
+                            if status.eq_ignore_ascii_case("completed") || status.eq_ignore_ascii_case("done")
+                    )
+                })
+                .count();
+            let failed = parsed
+                .iter()
+                .filter(|tool| {
+                    matches!(
+                        tool.get("status").and_then(Value::as_str),
+                        Some(status)
+                            if status.eq_ignore_ascii_case("failed") || status.eq_ignore_ascii_case("error")
+                    )
+                })
+                .count();
+            results.push(serde_json::json!({
+                "id": id,
+                "conversationId": conversation,
+                "userMessageId": user,
+                "assistantMessageId": assistant,
+                "agentId": agent,
+                "text": text,
+                "updatedAt": updated_at,
+                "evidence": {
+                    "total": parsed.len(),
+                    "completed": completed,
+                    "failed": failed,
+                    "hasPatch": has_patch,
+                },
+            }));
+        }
+        Ok(results)
     }
 
     pub fn evidence_ids(&self, workspace: &str, line: &str) -> Result<HashSet<String>, StoreError> {

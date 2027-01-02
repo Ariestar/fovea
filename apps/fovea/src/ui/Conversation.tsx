@@ -511,27 +511,22 @@ export function Conversation(props: ConversationProps) {
           class="shrink-0 flex-row items-start gap-3 border-b border-rule-soft bg-surface px-5 py-3"
           style={transitionStyle("background-color, border-color", "normal")}
         >
-          <Glyph mark="◷" />
-          <View class="flex-1 min-w-0 flex-col gap-0.5">
-            <Text class="text-(--size-caption) font-medium text-subtle">{t("conversation.returnNote")}</Text>
-            <Text class="text-(--size-label) text-ink leading-[1.55]">
-              {store.returnNote() ?? ""}
-            </Text>
-          </View>
-          <MorphSource id="conversation:return-note" class="flex-row items-center">
-            <Press
-              testID="return-note-edit"
-              label={t("a11y.editReturnNote")}
+          <MorphSource id="conversation:return-note" class="flex-1 min-w-0 flex-row items-center">
+            <Press row testID="return-note-edit" label={t("a11y.editReturnNote")}
               onPress={() => openMorphPage("conversation:return-note", props.onEditReturnNote)}
-              class="h-7 px-2 rounded-(--radius-control)"
-            >
+              class="flex-1 min-w-0 gap-2 justify-start rounded-(--radius-control)">
+              <Glyph mark="◷" />
+              <View class="flex-1 min-w-0 flex-col gap-0.5">
+                <Text class="text-(--size-caption) font-medium text-subtle">{t("conversation.returnNote")}</Text>
+                <Text class="text-(--size-label) text-ink leading-[1.55]">{store.returnNote() ?? ""}</Text>
+              </View>
               <Text class="text-(--size-caption) text-muted-foreground">{t("common.edit")}</Text>
             </Press>
           </MorphSource>
           <Press
             testID="return-note-clear"
             label={t("a11y.clearReturnNote")}
-            onPress={() => store.clearReturnNote()}
+            onPress={() => void store.clearReturnNote()}
             class="w-7 h-7 rounded-(--radius-control)"
           >
             <Glyph mark="×" />

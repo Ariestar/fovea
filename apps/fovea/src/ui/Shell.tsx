@@ -474,6 +474,7 @@ export function Shell(props: { store: FoveaStore }) {
       onOpenThink={() => { onNavigate?.(); startBlank(); }}
       onOpenStash={() => { onNavigate?.(); stashOpen.set(true); }}
       onOpenDirective={() => { onNavigate?.(); directiveOpen.set(true); }}
+      onOpenReturnNote={() => { onNavigate?.(); returnNoteOpen.set(true); }}
       onOpenPalette={() => { onNavigate?.(); palette.set("commands"); }}
       onOpenInstruction={openDecision}
       onFocusComposer={() => { if (instructionId() !== null) instructionId.set(null); focusComposer(); }}
@@ -516,6 +517,7 @@ export function Shell(props: { store: FoveaStore }) {
           onOpenThink={startBlank}
           onOpenStash={() => stashOpen.set(true)}
           onOpenDirective={() => directiveOpen.set(true)}
+          onOpenReturnNote={() => returnNoteOpen.set(true)}
         />
 
 

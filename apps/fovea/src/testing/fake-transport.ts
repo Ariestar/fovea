@@ -99,6 +99,8 @@ interface FixtureInstruction {
   }[];
   acceptanceCriteria: { id: string; description: string }[];
   acceptanceState: "none" | "passed" | "failed" | "stale";
+  outputArtifact: Record<string, unknown> | null;
+  latestAcceptance: Record<string, unknown> | null;
   specVersion: number;
   lastError: string | null;
   createdAt: number;
@@ -152,6 +154,8 @@ function makeInstruction(
     dependencyStates: input.dependencyStates ?? [],
     acceptanceCriteria: input.acceptanceCriteria ?? [],
     acceptanceState: input.acceptanceState ?? "none",
+    outputArtifact: input.outputArtifact ?? null,
+    latestAcceptance: input.latestAcceptance ?? null,
     specVersion: input.specVersion ?? 1,
     lastError: input.lastError ?? null,
     createdAt: input.createdAt ?? 1,
@@ -168,6 +172,8 @@ function cloneInstruction(item: FixtureInstruction): FixtureInstruction {
     dependencies: item.dependencies.map((dep) => ({ ...dep })),
     dependencyStates: item.dependencyStates.map((dep) => ({ ...dep })),
     acceptanceCriteria: item.acceptanceCriteria.map((criterion) => ({ ...criterion })),
+    outputArtifact: item.outputArtifact ? { ...item.outputArtifact } : null,
+    latestAcceptance: item.latestAcceptance ? { ...item.latestAcceptance } : null,
   };
 }
 
@@ -197,6 +203,13 @@ export class FakeTransport implements TransportLike {
     paused: boolean; reason: string | null; running: boolean;
   }>();
   private readonly instructions = new Map<string, FixtureInstruction[]>();
+  private readonly horizons = new Map<string, {
+    workspaceId: string;
+    returnAt: string;
+    reserveSeconds: number;
+    intent: string | null;
+    createdAt: string;
+  }>();
   private readonly mergesByHome = new Map<string, FixtureMerge[]>();
   private readonly terminals = new Map<string, { workspaceId: string; agentId: string }>();
   private readonly projects: FixtureProject[] = [
@@ -957,6 +970,49 @@ export class FakeTransport implements TransportLike {
         this.append(conversationId, message);
         return { ...message };
       }
+      case "attention.horizon.set": {
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(
+          params,
+          ["workspaceId", "returnAt", "reserveSeconds", "intent"],
+          "attention.horizon.set",
+        );
+        const returnAt = typeof params.returnAt === "string" ? params.returnAt : null;
+        if (!returnAt || !Number.isFinite(Date.parse(returnAt))) {
+          throw new Error("returnAt must be an RFC 3339 timestamp");
+        }
+        const reserveSeconds = params.reserveSeconds === undefined
+          ? Math.min(180, Math.max(0, Math.floor((Date.parse(returnAt) - Date.now()) / 10_000)))
+          : params.reserveSeconds;
+        if (
+          typeof reserveSeconds !== "number" ||
+          !Number.isInteger(reserveSeconds) ||
+          reserveSeconds < 0 ||
+          reserveSeconds > 86_400
+        ) {
+          throw new Error("reserveSeconds must be a non-negative integer");
+        }
+        if (params.intent !== undefined && params.intent !== null && typeof params.intent !== "string") {
+          throw new Error("intent must be a string");
+        }
+        const intent = typeof params.intent === "string" && params.intent.trim()
+          ? params.intent.trim()
+          : null;
+        const horizon = {
+          workspaceId,
+          returnAt: new Date(returnAt).toISOString(),
+          reserveSeconds,
+          intent,
+          createdAt: new Date().toISOString(),
+        };
+        this.horizons.set(workspaceId, horizon);
+        return { ...horizon };
+      }
+      case "attention.horizon.clear": {
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId"], "attention.horizon.clear");
+        return { cleared: this.horizons.delete(workspaceId) };
+      }
       case "attention.list": {
         this.requireHome(workspaceId);
         this.rejectUnknownFields(params, ["workspaceId"], "attention.list");
@@ -986,6 +1042,7 @@ export class FakeTransport implements TransportLike {
             machine: machine.length,
             settled: settled.length,
           },
+          horizon: this.horizons.get(workspaceId) ?? null,
         };
       }
       case "instructions.create": {
@@ -1087,6 +1144,8 @@ export class FakeTransport implements TransportLike {
           dependencyStates,
           acceptanceCriteria: criteria,
           acceptanceState: "none",
+          outputArtifact: null,
+          latestAcceptance: null,
           specVersion: 1,
           createdAt: now,
           updatedAt: now,

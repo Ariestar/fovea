@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, task::JoinHandle, time::Duration};
 
-use crate::dispatch::{Db, dispatch};
+use crate::dispatch::{Db, Origin, dispatch};
 use crate::sessions::Sessions;
 use crate::terminal::Terminals;
 
@@ -87,6 +87,7 @@ pub(crate) async fn rpc(
                 serde_json::from_value(params).context("invalid queue.list params")?;
             with_store(db, move |store| {
                 store.get_home(&params.workspace_id)?;
+                store.reconcile_queue(&params.workspace_id)?;
                 let mut items = Vec::new();
                 for record in store.list_queued_prompts(&params.workspace_id)? {
                     if params
@@ -132,6 +133,14 @@ pub(crate) async fn rpc(
                 serde_json::from_value(params).context("invalid queue.resume params")?;
             validate_request_fields(&request)?;
             with_store(db, move |store| {
+                let row = store
+                    .queued_prompt(&request.workspace_id, &request.id)?
+                    .context("queued prompt not found")?;
+                ensure!(
+                    row.status == "paused" && row.line_id == request.conversation_id,
+                    "invalid resume target"
+                );
+                store.clear_horizon(&request.workspace_id)?;
                 let saved = store.refreeze_queued_prompt(&request.workspace_id, &request)?;
                 list_value(&request.workspace_id, &saved)
             })
@@ -233,7 +242,16 @@ impl QueuedPrompts {
                 .collect::<Vec<_>>())
         })?;
         for home in homes {
-            let records = with_store(&self.db, |store| Ok(store.list_queued_prompts(&home)?))?;
+            let records = with_store(&self.db, |store| {
+                let records = store.list_queued_prompts(&home)?;
+                if records.iter().any(|row| row.status == "queued")
+                    && store.get_horizon(&home)?.is_some_and(|h| h.is_wrapped())
+                {
+                    store.reconcile_queue(&home)?;
+                    return Ok(Vec::new());
+                }
+                Ok(records)
+            })?;
             for record in records
                 .into_iter()
                 .filter(|record| record.status == "queued")
@@ -279,6 +297,12 @@ impl QueuedPrompts {
     ) -> Result<Option<QueuedPromptRequest>> {
         let current = store.queued_prompt(home, &record.id)?;
         if current.as_ref().is_none_or(|row| row.status != "queued") {
+            return Ok(None);
+        }
+        if let Some(horizon) = store.get_horizon(home)?
+            && horizon.is_wrapped()
+        {
+            store.pause_queued_prompt(home, &record.id, "horizon-wrap")?;
             return Ok(None);
         }
         let request: QueuedPromptRequest = serde_json::from_str(&record.request_json)?;
@@ -361,8 +385,9 @@ impl QueuedPrompts {
             self.sessions.clone(),
             self.terminals.clone(),
         );
-        let dispatch_task =
-            tokio::spawn(async move { dispatch(&db, &sessions, &terminals, prompt, &reply).await });
+        let dispatch_task = tokio::spawn(async move {
+            dispatch(&db, &sessions, &terminals, prompt, &reply, Origin::Queue).await
+        });
         let mut terminal: Option<Value> = None;
         while let Some(frame) = events.recv().await {
             let is_terminal = matches!(

@@ -257,6 +257,7 @@ class FakeBackend {
           machine: [],
           settled: [],
           counts: { needsHuman: 0, machine: 0, settled: 0 },
+          horizon: null,
         });
         return;
       case "conversations.merges":

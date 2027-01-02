@@ -1760,3 +1760,330 @@ async fn durable_queue_runs_after_the_client_disconnects_and_pauses_on_scope_dri
             .any(|text| text == "must pause")
     );
 }
+
+#[tokio::test]
+async fn horizon_rpc_persists_and_direct_prompt_clears_it() {
+    let env = Env::new();
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation = new_line(&env, &workspace_id, "Horizon chat");
+    let daemon = env
+        .start(vec![AgentSpec::new("basic", &workspace_id, "basic")])
+        .await;
+    let mut client = daemon.connect().await;
+    let horizon = client
+        .rpc(
+            "attention.horizon.set",
+            json!({
+                "workspaceId": workspace_id,
+                "returnAt": "2099-01-01T00:00:00Z",
+                "reserveSeconds": 180,
+                "intent": "先看发布清单"
+            }),
+        )
+        .await;
+    assert_eq!(horizon["workspaceId"], workspace_id);
+    assert_eq!(horizon["returnAt"], "2099-01-01T00:00:00.000Z");
+    assert_eq!(horizon["reserveSeconds"], 180);
+    assert_eq!(horizon["intent"], "先看发布清单");
+    let listed = client
+        .rpc("attention.list", json!({"workspaceId": workspace_id}))
+        .await;
+    assert_eq!(listed["horizon"], horizon);
+    drop(client);
+
+    let daemon = daemon.restart().await;
+    let mut client = daemon.connect().await;
+    let listed = client
+        .rpc("attention.list", json!({"workspaceId": workspace_id}))
+        .await;
+    assert_eq!(listed["horizon"]["intent"], "先看发布清单");
+
+    client
+        .send(prompt_frame(
+            "p-clear",
+            &workspace_id,
+            &conversation,
+            "basic",
+            "early return",
+        ))
+        .await;
+    let events = collect_terminal(&mut client).await;
+    assert_eq!(events.last().unwrap()["type"], "done");
+    assert_eq!(daemon.prompt_texts("basic"), vec!["early return"]);
+    let listed = client
+        .rpc("attention.list", json!({"workspaceId": workspace_id}))
+        .await;
+    assert!(listed["horizon"].is_null());
+    let cleared = client
+        .rpc(
+            "attention.horizon.clear",
+            json!({"workspaceId": workspace_id}),
+        )
+        .await;
+    assert_eq!(cleared["cleared"], false);
+}
+
+#[tokio::test]
+async fn queued_prompt_started_inside_horizon_carries_time_context() {
+    let env = Env::new();
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation = new_line(&env, &workspace_id, "Queued horizon");
+    let daemon = env
+        .start(vec![AgentSpec::new("queue", &workspace_id, "basic")])
+        .await;
+    let mut client = daemon.connect().await;
+    client
+        .rpc(
+            "attention.horizon.set",
+            json!({
+                "workspaceId": workspace_id,
+                "returnAt": "2099-01-01T00:00:00Z",
+                "reserveSeconds": 180
+            }),
+        )
+        .await;
+    let queued = client
+        .rpc(
+            "queue.enqueue",
+            json!({
+                "id": "queued-horizon",
+                "workspaceId": workspace_id,
+                "conversationId": conversation,
+                "agentId": "queue",
+                "text": "queued inside horizon",
+                "workspaceGeneration": 0
+            }),
+        )
+        .await;
+    assert_eq!(queued["id"], "queued-horizon");
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if daemon
+                .prompt_texts("queue")
+                .iter()
+                .any(|text| text.contains("queued inside horizon"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("queued prompt did not start inside horizon");
+    let texts = daemon.prompt_texts("queue");
+    assert_eq!(texts.len(), 1);
+    assert!(
+        texts[0].contains("[Attention horizon]"),
+        "prompt: {}",
+        texts[0]
+    );
+    assert!(
+        texts[0].contains("The person returns at"),
+        "prompt: {}",
+        texts[0]
+    );
+    assert!(
+        texts[0].contains("queued inside horizon"),
+        "prompt: {}",
+        texts[0]
+    );
+    let listed = client
+        .rpc("attention.list", json!({"workspaceId": workspace_id}))
+        .await;
+    assert_eq!(listed["horizon"]["intent"], Value::Null);
+}
+
+#[tokio::test]
+async fn horizon_wrap_pauses_queued_prompts_without_killing_active_runs() {
+    let env = Env::new();
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation = new_line(&env, &workspace_id, "Wrap gate");
+    let daemon = env
+        .start(vec![AgentSpec::new("long", &workspace_id, "long")])
+        .await;
+    let mut client = daemon.connect().await;
+    client
+        .send(prompt_frame(
+            "active-run",
+            &workspace_id,
+            &conversation,
+            "long",
+            "hold the run",
+        ))
+        .await;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if daemon
+                .prompt_texts("long")
+                .iter()
+                .any(|text| text == "hold the run")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("active prompt did not start");
+    client
+        .rpc(
+            "queue.enqueue",
+            json!({
+                "id": "wrapped-queued",
+                "workspaceId": workspace_id,
+                "conversationId": conversation,
+                "agentId": "long",
+                "text": "must stay paused",
+                "workspaceGeneration": 0
+            }),
+        )
+        .await;
+    let horizon = client
+        .rpc(
+            "attention.horizon.set",
+            json!({
+                "workspaceId": workspace_id,
+                "returnAt": "2000-01-01T00:00:00Z",
+                "reserveSeconds": 0
+            }),
+        )
+        .await;
+    assert_eq!(horizon["returnAt"], "2000-01-01T00:00:00.000Z");
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let listed = client
+                .rpc("queue.list", json!({"workspaceId": workspace_id}))
+                .await;
+            if listed["items"][0]["paused"] == true {
+                assert_eq!(listed["items"][0]["reason"], "horizon-wrap");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("queued prompt was not paused at wrapAt");
+    let active = client
+        .rpc(
+            "runs.active",
+            json!({"workspaceId": workspace_id, "conversationId": conversation}),
+        )
+        .await;
+    assert!(
+        active
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|run| run["id"] == "active-run"),
+        "active run was killed or dropped: {active}"
+    );
+    assert_eq!(daemon.prompt_texts("long"), vec!["hold the run"]);
+
+    let cleared = client
+        .rpc(
+            "attention.horizon.clear",
+            json!({"workspaceId": workspace_id}),
+        )
+        .await;
+    assert_eq!(cleared["cleared"], true);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(daemon.prompt_texts("long"), vec!["hold the run"]);
+
+    client
+        .send(json!({"type":"cancel","id":"active-run"}))
+        .await;
+    let events = collect_terminal(&mut client).await;
+    assert_eq!(events.last().unwrap()["type"], "error");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let listed = client
+        .rpc("queue.list", json!({"workspaceId": workspace_id}))
+        .await;
+    assert_eq!(listed["items"][0]["paused"], true);
+    assert_eq!(daemon.prompt_texts("long"), vec!["hold the run"]);
+
+    client
+        .rpc(
+            "queue.resume",
+            json!({
+                "id": "wrapped-queued",
+                "workspaceId": workspace_id,
+                "conversationId": conversation,
+                "agentId": "long",
+                "text": "must stay paused",
+                "workspaceGeneration": 0
+            }),
+        )
+        .await;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if daemon
+                .prompt_texts("long")
+                .iter()
+                .any(|text| text == "must stay paused")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("manually resumed prompt did not start");
+}
+
+#[tokio::test]
+async fn horizon_wrap_aligns_after_restart_by_wall_clock() {
+    let env = Env::new();
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation = new_line(&env, &workspace_id, "Restart wrap");
+    let daemon = env
+        .start(vec![AgentSpec::new("basic", &workspace_id, "basic")])
+        .await;
+    let mut client = daemon.connect().await;
+    client
+        .rpc(
+            "attention.horizon.set",
+            json!({
+                "workspaceId": workspace_id,
+                "returnAt": "2000-01-01T00:00:00Z",
+                "reserveSeconds": 0
+            }),
+        )
+        .await;
+    drop(client);
+
+    let daemon = daemon.restart().await;
+    let mut client = daemon.connect().await;
+    let listed = client
+        .rpc("attention.list", json!({"workspaceId": workspace_id}))
+        .await;
+    assert_eq!(listed["horizon"]["returnAt"], "2000-01-01T00:00:00.000Z");
+    let queued = client
+        .rpc(
+            "queue.enqueue",
+            json!({
+                "id": "after-restart",
+                "workspaceId": workspace_id,
+                "conversationId": conversation,
+                "agentId": "basic",
+                "text": "should pause after restart",
+                "workspaceGeneration": 0
+            }),
+        )
+        .await;
+    assert_eq!(queued["id"], "after-restart");
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let listed = client
+                .rpc("queue.list", json!({"workspaceId": workspace_id}))
+                .await;
+            if listed["items"][0]["paused"] == true {
+                assert_eq!(listed["items"][0]["reason"], "horizon-wrap");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("wall-clock wrap was not applied after restart");
+    assert!(daemon.prompt_texts("basic").is_empty());
+}

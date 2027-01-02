@@ -23,6 +23,8 @@ function makeInstruction(
     dependencyStates: [],
     acceptanceCriteria: [],
     acceptanceState: "none",
+    outputArtifact: null,
+    latestAcceptance: null,
     specVersion: 1,
     lastError: null,
     createdAt: 100,

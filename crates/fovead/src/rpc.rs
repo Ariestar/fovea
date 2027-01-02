@@ -450,6 +450,7 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             std::fs::write(&tmp, serde_json::to_vec(&list)?)?;
             std::fs::rename(&tmp, &path)?;
         }
+        store.clear_horizon(&home)?;
         return Ok(Value::Array(list));
     }
     if method == "attention.receipt.list" {
@@ -487,6 +488,33 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
     let home = field(&params, "workspaceId")?;
     store.get_home(home)?;
     match method {
+        "attention.horizon.set" => {
+            crate::params::reject_unknown(
+                &params,
+                &["workspaceId", "returnAt", "reserveSeconds", "intent"],
+            )?;
+            let return_at = field(&params, "returnAt")?;
+            let reserve_seconds = match params.get("reserveSeconds") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    value
+                        .as_u64()
+                        .and_then(|seconds| u32::try_from(seconds).ok())
+                        .context("reserveSeconds must be a non-negative integer")?,
+                ),
+            };
+            let intent = match params.get("intent") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(value.as_str().context("intent must be a string")?),
+            };
+            let horizon = store.set_horizon(home, return_at, reserve_seconds, intent)?;
+            Ok(serde_json::to_value(horizon)?)
+        }
+        "attention.horizon.clear" => {
+            crate::params::reject_unknown(&params, &["workspaceId"])?;
+            let cleared = store.clear_horizon(home)?;
+            Ok(json!({ "cleared": cleared }))
+        }
         "projects.list" => Ok(Value::Array(
             store
                 .list_projects(home)?

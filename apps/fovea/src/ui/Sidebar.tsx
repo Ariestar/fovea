@@ -30,6 +30,7 @@ export interface SidebarProps {
   onOpenThink: () => void;
   onOpenStash: () => void;
   onOpenDirective: () => void;
+  onOpenReturnNote: () => void;
   onOpenPalette: () => void;
   onOpenInstruction: (instructionId: string) => void;
   onFocusComposer: () => void;
@@ -304,6 +305,14 @@ export function Sidebar(props: SidebarProps) {
           <IconButton mark="◇" testID="new-directive" label={t("dialog.directive.title")}
             onPress={() => openMorphPage("sidebar:directive", props.onOpenDirective)} />
         </MorphSource>
+        <IconButton
+          mark="◷"
+          testID="open-return-note"
+          label={t("dialog.returnNote.title")}
+          selected={Boolean(store.horizon())}
+          disabled={store.connection() !== "online" || !store.conversation()}
+          onPress={props.onOpenReturnNote}
+        />
       </View>
 
       <Scroll

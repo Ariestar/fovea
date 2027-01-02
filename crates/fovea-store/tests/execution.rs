@@ -333,3 +333,39 @@ fn v7_homes_upgrade_by_dropping_permission_columns() {
         assert!(!columns.iter().any(|name| name == "permission_mode"));
     }
 }
+
+#[test]
+fn recent_results_include_compact_tool_and_patch_evidence() {
+    let tmp = TempDir::new("recent-evidence");
+    let store = Store::open(tmp.join("data")).unwrap();
+    let home = store.default_home().unwrap();
+    let line = store.create_line(&home.id, "Evidence").unwrap();
+    store
+        .begin_run(&home.id, "run-1", &line.id, "agent-1", None, "hello")
+        .unwrap();
+    let tools = r#"[
+        {"callId":"t1","title":"Run tests","status":"completed"},
+        {"callId":"t2","title":"Lint","status":"failed"}
+    ]"#;
+    store
+        .finish_run(
+            &home.id,
+            "run-1",
+            RunStatus::Completed,
+            None,
+            "done",
+            tools,
+            None,
+            Some("finished"),
+        )
+        .unwrap();
+    store
+        .record_patch(&home.id, "run-1", "diff --git a/a b/a")
+        .unwrap();
+    let results = store.recent_results(&home.id).unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0]["evidence"],
+        serde_json::json!({"total": 2, "completed": 1, "failed": 1, "hasPatch": true})
+    );
+}

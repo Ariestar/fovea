@@ -415,6 +415,21 @@ dialog.returnNote.saved:
 dialog.returnNote.cleared:
   en: Return note cleared
   zh-CN: 已清除回来先看的备注
+dialog.returnNote.returnAt:
+  en: Return at (optional)
+  zh-CN: 何时回来（可选）
+dialog.returnNote.returnAtPlaceholder:
+  en: "14:30"
+  zh-CN: "14:30"
+dialog.returnNote.returnAtHint:
+  en: Local time as HH:mm; leave blank to clear the horizon.
+  zh-CN: 本地时间 HH:mm；留空保存会结束时界。
+dialog.returnNote.invalidTime:
+  en: Enter a local time as HH:mm.
+  zh-CN: 请输入 HH:mm 格式的本地时间。
+dialog.returnNote.horizonFailed:
+  en: Could not update the return time.
+  zh-CN: 无法更新回来时间。
 dialog.reset.title:
   en: Reset Agent session
   zh-CN: 重置 Agent 会话
@@ -2533,6 +2548,135 @@ composer.pasteOutsideWorkspace:
 attention.title:
   en: Attention
   zh-CN: 注意力
+attention.horizon.away:
+  en: "Away until %{time}"
+  zh-CN: "离开至 %{time}"
+attention.horizon.returned:
+  en: "Check-in due %{time}"
+  zh-CN: "已到约定时间 %{time}"
+attention.horizon.wrap:
+  en: "Queue pauses at %{time}"
+  zh-CN: "%{time} 起暂停排队任务"
+attention.horizon.clear:
+  en: End
+  zh-CN: 结束
+attention.awayResults:
+  en: While away
+  zh-CN: 离开期间
+attention.earlier:
+  en: Earlier unread
+  zh-CN: 之前未读
+attention.reentry.completed:
+  en: "%{count} new results"
+  zh-CN: "%{count} 项新结果"
+attention.reentry.empty:
+  en: No new results
+  zh-CN: 暂无新结果
+attention.reentry.decisions:
+  en: "%{count} to decide"
+  zh-CN: "%{count} 项待决定"
+attention.reentry.running:
+  en: "%{count} running"
+  zh-CN: "%{count} 项仍在运行"
+attention.openPaused:
+  en: "Review paused queue in %{title}"
+  zh-CN: "查看 %{title} 中暂停的队列"
+attention.openRunning:
+  en: "View running task in %{title}"
+  zh-CN: "查看 %{title} 中运行的任务"
+attention.paused:
+  en: Queue paused
+  zh-CN: 队列已暂停
+attention.running:
+  en: Running
+  zh-CN: 仍在运行
+attention.resume:
+  en: Resume
+  zh-CN: 恢复
+attention.wrapReason:
+  en: Paused for your return. Resume manually when ready.
+  zh-CN: 已为收尾暂停，确认后可手动恢复。
+dialog.returnNote.after:
+  en: "In %{minutes} min"
+  zh-CN: "%{minutes} 分钟后"
+dialog.returnNote.preview:
+  en: "%{day} %{time} · Pause queued work at %{wrap}. Active runs continue."
+  zh-CN: "%{day} %{time} 回来 · %{wrap} 暂停排队任务，在跑的继续。"
+dialog.returnNote.today:
+  en: Today
+  zh-CN: 今天
+dialog.returnNote.tomorrow:
+  en: Tomorrow
+  zh-CN: 明天
+attention.budget:
+  en: "Suggested %{count} items · about %{seconds}s of %{limit}s"
+  zh-CN: "建议先看 %{count} 项 · 约 %{seconds} 秒（预算 %{limit} 秒）"
+attention.groupCount:
+  en: "%{count} same decision"
+  zh-CN: "%{count} 项同一决定"
+attention.groupExpand:
+  en: Show details
+  zh-CN: 展开
+attention.why.permissionBlocksRun:
+  en: "Blocks the waiting run"
+  zh-CN: "阻塞当前运行"
+attention.why.unblocks:
+  en: "Unblocks %{count} tasks"
+  zh-CN: "可解除 %{count} 项阻塞"
+attention.why.dependencyFailed:
+  en: "Upstream dependency failed"
+  zh-CN: "上游依赖失败"
+attention.why.capability:
+  en: "Needs capability %{capability}"
+  zh-CN: "缺少能力 %{capability}"
+attention.why.deadlineOverdue:
+  en: "Deadline passed %{minutes}m ago"
+  zh-CN: "截止时间已过 %{minutes} 分钟"
+attention.why.deadlineSoon:
+  en: "Deadline in %{minutes}m"
+  zh-CN: "截止时间还剩 %{minutes} 分钟"
+attention.why.horizonDeadline:
+  en: "Deadline %{time} is before your return"
+  zh-CN: "截止 %{time}，早于你回来的时间"
+attention.why.evidenceFailed:
+  en: "%{count} criteria need review"
+  zh-CN: "%{count} 项验收失败或有疑问"
+attention.why.evidenceIncomplete:
+  en: "%{count} criteria lack evidence"
+  zh-CN: "%{count} 项验收缺少证据"
+attention.why.evidenceUnknown:
+  en: "No verification evidence attached"
+  zh-CN: "未附带验证证据"
+attention.why.evidenceVerified:
+  en: "Criteria verified"
+  zh-CN: "验收条件已通过"
+attention.why.runResult:
+  en: "%{count} unread results"
+  zh-CN: "%{count} 项未读结果"
+attention.why.needsDecision:
+  en: "Needs your decision"
+  zh-CN: "需要你的决定"
+attention.evidence.verified:
+  en: "Evidence %{verified}/%{total} passed"
+  zh-CN: "证据 %{verified}/%{total} 通过"
+attention.evidence.failed:
+  en: "Evidence failed %{failed}, unresolved %{missing}"
+  zh-CN: "证据失败 %{failed} 项，未解决 %{missing} 项"
+attention.evidence.incomplete:
+  en: "Evidence %{verified}/%{total} verified, %{missing} missing"
+  zh-CN: "证据 %{verified}/%{total} 已验证，缺少 %{missing} 项"
+attention.evidence.unknown:
+  en: "No verification evidence"
+  zh-CN: "没有验证证据"
+settings.conversation.attentionBudget:
+  en: Attention budget
+  zh-CN: 注意力预算
+settings.conversation.attentionBudgetValue:
+  en: "%{minutes} min per batch"
+  zh-CN: "每批 %{minutes} 分钟"
+store.invalidHorizon:
+  en: Invalid attention horizon response.
+  zh-CN: 注意力时界响应无效。
 attention.runCount:
   en: "%{count} Run"
   zh-CN: "%{count} 个 Run"

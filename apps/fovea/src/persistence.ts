@@ -1,6 +1,7 @@
 import { readingWidth, validReadingWidth, selectedStyles, type ChatWidth, type StyleSelection } from "./theme";
 import { Storage } from "nsh";
 import type { ReadingPosition, StashItem } from "./model";
+import type { AttentionHistoryData } from "./attention/types";
 import { defaultDockLayouts, normalizeDockLayouts, type DockLayoutDocument } from "./runtime/dock";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -62,6 +63,10 @@ export interface UiPrefs {
   attentionDeferred: Record<string, number>;
   /** Delivered results already read or dismissed by the user. */
   attentionRead: string[];
+  /** Bounded local outcome history used to estimate attention cost and preference. */
+  attentionHistory: AttentionHistoryData;
+  /** Seconds of human attention allotted to one returned batch. */
+  attentionBudgetSeconds: number;
   /** Follow selected conversation evidence unless the workspace is pinned. */
   pinnedPanes: string[];
   starredModels: {workspaceId: string; agentId: string; value: string; name: string}[];
@@ -106,6 +111,8 @@ export function initialPrefs(): UiPrefs {
     chatWidth: readingWidth.initial,
     attentionDeferred: {},
     attentionRead: [],
+    attentionHistory: { version: 1, buckets: {} },
+    attentionBudgetSeconds: 120,
     pinnedPanes: [],
     starredModels: [],
     showComposerContext: true,
@@ -294,6 +301,23 @@ function stylesValue(value: unknown): StyleSelection {
   });
 }
 
+function attentionHistoryValue(value: unknown): AttentionHistoryData {
+  const raw = record(value, "attentionHistory");
+  if (raw.version !== 1) invalid("attentionHistory.version");
+  const bucketRecords = record(raw.buckets, "attentionHistory.buckets");
+  const buckets: AttentionHistoryData["buckets"] = {};
+  for (const [key, value] of Object.entries(bucketRecords)) {
+    const bucket = record(value, `attentionHistory.buckets.${key}`);
+    const handled = dimension(bucket.handled, "attentionHistory.handled", 0, 100_000);
+    const deferred = dimension(bucket.deferred, "attentionHistory.deferred", 0, 100_000);
+    const seconds = finiteNumber(bucket.seconds, "attentionHistory.seconds");
+    const samples = dimension(bucket.samples, "attentionHistory.samples", 0, 100_000);
+    if (!key || seconds < 0 || samples < 0) invalid("attentionHistory.bucket");
+    buckets[key] = { handled, deferred, seconds, samples };
+  }
+  return { version: 1, buckets };
+}
+
 function dimension(value: unknown, field: string, min: number, max: number): number {
   const parsed = finiteNumber(value, field);
   if (parsed < min || parsed > max) invalid(field);
@@ -347,6 +371,12 @@ export function parsePrefs(text: string): UiPrefs {
     chatWidth: chatWidthValue(raw.chatWidth),
     attentionDeferred: raw.attentionDeferred === undefined ? {} : numbers(raw.attentionDeferred, "attentionDeferred"),
     attentionRead: raw.attentionRead === undefined ? [] : stringArray(raw.attentionRead, "attentionRead"),
+    attentionHistory: raw.attentionHistory === undefined
+      ? { version: 1, buckets: {} }
+      : attentionHistoryValue(raw.attentionHistory),
+    attentionBudgetSeconds: raw.attentionBudgetSeconds === undefined
+      ? 120
+      : dimension(raw.attentionBudgetSeconds, "attentionBudgetSeconds", 30, 600),
     starredModels,
     pinnedPanes: raw.pinnedPanes === undefined
       ? (raw.rightFollow === false ? [`${activeWorkspaceLayoutId}:dock-main`] : [])

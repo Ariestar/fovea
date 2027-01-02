@@ -6,6 +6,7 @@ import { enterMotion, transitionStyle } from "./motion";
 import { fieldClass, Labeled } from "./dialogParts";
 import { restoreParkedThought } from "./stash";
 import { SectionGroup } from "./system";
+import { formatClock, parseReturnTime } from "../model";
 import type { StashItem } from "../model";
 import type { FoveaStore } from "../store";
 import { Input, Textarea } from "nsh-ui";
@@ -211,7 +212,10 @@ export function ReturnNoteDialog(props: {
 }) {
   const store = props.store;
   const draft = signal("");
+  const returnTime = signal("");
+  const preset = signal<number | null>(null);
   const saving = signal(false);
+  const error = signal<string | null>(null);
   let wasOpen = false;
   effect(() => {
     const open = props.open;
@@ -219,19 +223,60 @@ export function ReturnNoteDialog(props: {
     wasOpen = open;
     if (open) {
       draft.set(store.returnNote() ?? "");
+      const horizon = store.horizon();
+      preset.set(null);
+      returnTime.set(horizon ? formatClock(horizon.returnAt) : "");
+      error.set(null);
       saving.set(false);
     }
   });
   const close = () => {
     if (!saving()) props.onOpenChange(false);
   };
-  const save = (value?: string) => {
+  const resolveTime = () => {
+    const value = returnTime().trim();
+    const selected = preset();
+    if (selected !== null) return new Date(selected).toISOString();
+    const current = store.horizon();
+    return current && value === formatClock(current.returnAt) ? current.returnAt : parseReturnTime(value);
+  };
+  const preview = () => {
+    const time = resolveTime();
+    if (!time) return t("dialog.returnNote.returnAtHint");
+    const end = Date.parse(time);
+    const current = store.horizon();
+    if (end <= Date.now()) return t("attention.horizon.returned", { time: formatClock(time) });
+    const reserve = current?.returnAt === time ? current.reserveSeconds : Math.min(180, Math.floor((end - Date.now()) / 10000));
+    return t("dialog.returnNote.preview", {
+      day: new Date(end).toDateString() === new Date().toDateString() ? t("dialog.returnNote.today") : t("dialog.returnNote.tomorrow"),
+      time: formatClock(time), wrap: formatClock(end - reserve * 1000),
+    });
+  };
+  const save = async (value?: string) => {
     const text = (value ?? draft()).trim();
     if (saving()) return;
+    const current = store.horizon();
+    const returnAt = resolveTime();
+    if (returnTime().trim() && !returnAt) {
+      error.set(t("dialog.returnNote.invalidTime"));
+      return;
+    }
+    const key = store.key();
     saving.set(true);
-    store.setReturnNote(text);
+    error.set(null);
+    let ok = true;
+    if (returnAt && (returnAt !== current?.returnAt || current.intent !== (text || null))) {
+      ok = await store.setHorizon(returnAt, current?.returnAt === returnAt ? current.reserveSeconds : undefined, text || null);
+    } else if (!returnAt && current) ok = await store.clearHorizon();
     saving.set(false);
-    store.showNotice(text ? t("dialog.returnNote.saved") : t("dialog.returnNote.cleared"));
+    if (!ok || key !== store.key()) {
+      error.set(t("dialog.returnNote.horizonFailed"));
+      return;
+    }
+    store.setReturnNote(text);
+    store.showNotice(
+      text || returnAt ? t("dialog.returnNote.saved") : t("dialog.returnNote.cleared"),
+    );
     props.onOpenChange(false);
   };
   return (
@@ -251,12 +296,49 @@ export function ReturnNoteDialog(props: {
           accessibilityLabel={t("a11y.returnNoteInput")}
           value={draft()}
           onChange={(event) => draft.set(event.value)}
-          onSubmit={(event) => save(event.value)}
+          onSubmit={(event) => void save(event.value)}
           placeholder={t("dialog.returnNote.placeholder")}
           submitBehavior="submit"
           autoFocus
           class="w-full min-h-16 max-h-36"
         />
+        <Labeled label={t("dialog.returnNote.returnAt")}>
+          <Input
+            testID="return-note-return-at"
+            accessibilityLabel={t("dialog.returnNote.returnAt")}
+            value={returnTime()}
+            onChange={(event) => { error.set(null); preset.set(null); returnTime.set(event.value); }}
+            onSubmit={() => void save()}
+            placeholder={t("dialog.returnNote.returnAtPlaceholder")}
+            autoCapitalize="none"
+            autoCorrect={false}
+            class={fieldClass}
+          />
+        </Labeled>
+        <View class="flex-row flex-wrap gap-1">
+          <Each of={[15, 30, 60]} key={(minutes) => String(minutes)}>
+            {(minutes) => (
+              <Press testID={`return-after-${minutes()}`} size="sm" variant="ghost" disabled={saving()}
+                label={t("dialog.returnNote.after", { minutes: minutes() })}
+                onPress={() => {
+                  error.set(null);
+                  const time = Date.now() + minutes() * 60_000;
+                  preset.set(time);
+                  returnTime.set(formatClock(time));
+                }}>
+                <Text class="text-(--size-label) text-ink">{t("dialog.returnNote.after", { minutes: minutes() })}</Text>
+              </Press>
+            )}
+          </Each>
+        </View>
+        <Text testID="return-time-preview" class="text-(--size-caption) text-subtle">
+          {preview()}
+        </Text>
+        <If when={error()}>
+          <Text testID="return-note-error" class="text-(--size-caption) text-warn">
+            {error() ?? ""}
+          </Text>
+        </If>
         <View class="flex-row items-center gap-2">
           <View class="flex-1" />
           <Press
@@ -271,7 +353,8 @@ export function ReturnNoteDialog(props: {
           </Press>
           <Press variant="primary"
             testID="return-note-save"
-            onPress={() => save()}
+            onPress={() => void save()}
+            disabled={saving()}
             label={t("a11y.saveReturnNote")}
           >
             <Text class="text-(--size-label) font-medium">{t("common.save")}</Text>
