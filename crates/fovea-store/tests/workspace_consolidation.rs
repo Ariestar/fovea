@@ -33,7 +33,6 @@ fn legacy_homes_consolidate_into_one_workspace_without_exposing_them_again() {
             &[],
             Some(&project_a.id),
             None,
-            "ask",
         )
         .unwrap();
     store
@@ -65,7 +64,6 @@ fn legacy_homes_consolidate_into_one_workspace_without_exposing_them_again() {
             &[],
             Some(&project_b.id),
             None,
-            "ask",
         )
         .unwrap();
     store
@@ -187,4 +185,51 @@ fn conversation_references_persist_read_only_and_writable_access() {
         store.set_scope(&home.id, &invalid),
         Err(StoreError::InvalidInput(_))
     ));
+}
+
+#[test]
+fn conflict_in_last_source_rolls_back_earlier_sources_and_catalog_retry_is_safe() {
+    let tmp = TempDir::new("atomic-workspace");
+    let mut store = Store::open(tmp.path()).unwrap();
+    let root = store.default_home().unwrap();
+    let first = store.create_home("First").unwrap();
+    let last = store.create_home("Last").unwrap();
+    let original = store.create_line(&root.id, "Original").unwrap();
+    store.create_line(&first.id, "First").unwrap();
+    let collision = store.create_line(&last.id, "Last").unwrap();
+    let last_db = store.home_dir(&last.id).unwrap().join("home.db");
+    let root_db = store.home_dir(&root.id).unwrap().join("home.db");
+    drop(store);
+    let catalog = std::fs::read(tmp.join("catalog.json")).unwrap();
+    let change = |id: &str| {
+        rusqlite::Connection::open(&last_db)
+            .unwrap()
+            .execute("UPDATE lines SET id=?1", [id])
+            .unwrap();
+    };
+    change(&original.id);
+    assert!(Store::open(tmp.path()).is_err());
+    let count: i64 = rusqlite::Connection::open(root_db)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM lines", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    change(&collision.id);
+    assert_eq!(
+        Store::open(tmp.path())
+            .unwrap()
+            .list_lines(&root.id)
+            .unwrap()
+            .len(),
+        3
+    );
+    std::fs::write(tmp.join("catalog.json"), catalog).unwrap();
+    assert_eq!(
+        Store::open(tmp.path())
+            .unwrap()
+            .list_lines(&root.id)
+            .unwrap()
+            .len(),
+        3
+    );
 }

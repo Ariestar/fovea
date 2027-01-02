@@ -1,15 +1,12 @@
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
-use fovea_acp::PermissionMode;
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::time::timeout;
 
-const PERMISSION_MODE_ERROR: &str = "permissionMode must be \"ask\" or \"full_access\"";
-
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[u32] = &[PROTOCOL_VERSION];
 pub const CLIENT_CAPABILITIES: &[&str] = &["structuredErrors", "workspaceGeneration"];
 pub const SERVER_CAPABILITIES: &[&str] = &[
@@ -32,27 +29,6 @@ pub mod error_codes {
         RUN_CANCELLED,
         SCOPE_CHANGED,
     ];
-}
-
-pub fn deserialize_permission_mode<'de, D>(deserializer: D) -> Result<PermissionMode, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw = String::deserialize(deserializer)?;
-    PermissionMode::parse(&raw).ok_or_else(|| de::Error::custom(PERMISSION_MODE_ERROR))
-}
-
-pub fn deserialize_optional_permission_mode<'de, D>(
-    deserializer: D,
-) -> Result<Option<PermissionMode>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw = Option::<String>::deserialize(deserializer)?;
-    raw.map(|raw| {
-        PermissionMode::parse(&raw).ok_or_else(|| de::Error::custom(PERMISSION_MODE_ERROR))
-    })
-    .transpose()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -79,12 +55,10 @@ where
 pub enum Request {
     Prompt {
         id: String,
-        home_id: String,
+        workspace_id: String,
         conversation_id: String,
         agent_id: String,
         text: String,
-        #[serde(default, deserialize_with = "deserialize_optional_permission_mode")]
-        permission_mode: Option<PermissionMode>,
         #[serde(default)]
         model: Option<String>,
         #[serde(default)]
@@ -237,7 +211,7 @@ mod tests {
 
     #[test]
     fn prompt_cannot_supply_a_command_or_working_directory() {
-        let mut frame = json!({"type":"prompt", "id":"1", "homeId":"h", "conversationId":"c", "agentId":"a", "text":"你好"});
+        let mut frame = json!({"type":"prompt", "id":"1", "workspaceId":"h", "conversationId":"c", "agentId":"a", "text":"你好"});
         assert_eq!(
             serde_json::from_value::<Request>(frame.clone())
                 .unwrap()
@@ -249,37 +223,12 @@ mod tests {
     }
 
     #[test]
-    fn prompt_parses_optional_permission_mode_strictly() {
-        let mut frame = json!({"type":"prompt", "id":"1", "homeId":"h", "conversationId":"c", "agentId":"a", "text":"hi"});
-        assert!(matches!(
-            serde_json::from_value::<Request>(frame.clone()).unwrap(),
-            Request::Prompt {
-                permission_mode: None,
-                ..
-            }
-        ));
-        frame["permissionMode"] = json!("ask");
-        assert!(matches!(
-            serde_json::from_value::<Request>(frame.clone()).unwrap(),
-            Request::Prompt {
-                permission_mode: Some(PermissionMode::Ask),
-                ..
-            }
-        ));
-        frame["permissionMode"] = json!("full_access");
-        assert!(matches!(
-            serde_json::from_value::<Request>(frame.clone()).unwrap(),
-            Request::Prompt {
-                permission_mode: Some(PermissionMode::FullAccess),
-                ..
-            }
-        ));
-        frame["permissionMode"] = json!("fullAccess");
-        assert!(serde_json::from_value::<Request>(frame.clone()).is_err());
-
-        frame["permissionMode"] = json!("ask");
-        frame["model"] = json!("model-2");
-        frame["config"] = json!([{"id":"thought_level","value":"high"}]);
+    fn prompt_rejects_removed_permission_mode_and_parses_options() {
+        let mut frame = json!({
+            "type":"prompt", "id":"1", "workspaceId":"h", "conversationId":"c",
+            "agentId":"a", "text":"hi", "model":"model-2",
+            "config":[{"id":"thought_level","value":"high"}]
+        });
         match serde_json::from_value::<Request>(frame.clone()).unwrap() {
             Request::Prompt { model, config, .. } => {
                 assert_eq!(model.as_deref(), Some("model-2"));
@@ -293,6 +242,9 @@ mod tests {
             }
             _ => panic!("expected prompt"),
         }
+        frame["permissionMode"] = json!("ask");
+        assert!(serde_json::from_value::<Request>(frame.clone()).is_err());
+        frame.as_object_mut().unwrap().remove("permissionMode");
         frame["config"] = json!([{"id":"thought_level","value":"high","extra":true}]);
         assert!(serde_json::from_value::<Request>(frame).is_err());
     }
@@ -413,7 +365,7 @@ mod tests {
         let frame = json!({
             "type":"prompt",
             "id":"1",
-            "homeId":"h",
+            "workspaceId":"h",
             "conversationId":"c",
             "agentId":"a",
             "text":"hi",
@@ -429,7 +381,7 @@ mod tests {
         let null_frame = json!({
             "type":"prompt",
             "id":"1",
-            "homeId":"h",
+            "workspaceId":"h",
             "conversationId":"c",
             "agentId":"a",
             "text":"hi",
@@ -446,7 +398,7 @@ mod tests {
             let frame = json!({
                 "type":"prompt",
                 "id":"1",
-                "homeId":"h",
+                "workspaceId":"h",
                 "conversationId":"c",
                 "agentId":"a",
                 "text":"hi",
@@ -475,8 +427,8 @@ mod tests {
             contract["requests"],
             json!({
                 "prompt": [
-                    "type", "id", "homeId", "conversationId", "agentId", "text",
-                    "permissionMode", "model", "config", "mode", "workspaceGeneration"
+                    "type", "id", "workspaceId", "conversationId", "agentId", "text",
+                    "model", "config", "mode", "workspaceGeneration"
                 ],
                 "cancel": ["type", "id"],
                 "resume": ["type", "id", "after"],
@@ -489,8 +441,8 @@ mod tests {
 
         let samples = [
             json!({
-                "type":"prompt", "id":"1", "homeId":"h", "conversationId":"c",
-                "agentId":"a", "text":"hi", "permissionMode":"ask", "model":"m",
+                "type":"prompt", "id":"1", "workspaceId":"h", "conversationId":"c",
+                "agentId":"a", "text":"hi", "model":"m",
                 "config":[{"id":"k","value":"v"}], "mode":"code",
                 "workspaceGeneration":3
             }),
@@ -500,7 +452,7 @@ mod tests {
                 "type":"permissionDecision", "id":"1",
                 "requestId":"r", "optionId":null
             }),
-            json!({"type":"rpc", "id":"1", "method":"homes.list", "params":{}}),
+            json!({"type":"rpc", "id":"1", "method":"session.workspace", "params":{}}),
         ];
         for sample in samples {
             assert!(

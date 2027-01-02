@@ -5,7 +5,7 @@ import type { WorkspaceScope } from "./scope";
 
 /** Session-declared capabilities are isolated by Home, conversation, Agent and scope. */
 export interface CapabilityScope extends WorkspaceScope {
-  homeId: string;
+  workspaceId: string;
   conversationId: string | null;
   agentId: string;
 }
@@ -13,7 +13,7 @@ export interface CapabilityScope extends WorkspaceScope {
 export function capabilityScopeKey(scope: CapabilityScope): string {
   return [
     "session",
-    scope.homeId,
+    scope.workspaceId,
     scope.conversationId ?? "",
     scope.agentId,
     scope.projectId ?? "",
@@ -33,23 +33,23 @@ function keyParts(key: string): string[] | null {
 
 export function capabilityKeyTargetsAgent(
   key: string,
-  homeId: string,
+  workspaceId: string,
   agentId: string,
 ): boolean {
   const parts = keyParts(key);
-  return parts !== null && parts[1] === homeId && parts[3] === agentId;
+  return parts !== null && parts[1] === workspaceId && parts[3] === agentId;
 }
 
 export function capabilityKeyTargetsSession(
   key: string,
-  homeId: string,
+  workspaceId: string,
   conversationId: string,
   agentId?: string,
 ): boolean {
   const parts = keyParts(key);
   return (
     parts !== null &&
-    parts[1] === homeId &&
+    parts[1] === workspaceId &&
     parts[2] === conversationId &&
     (agentId === undefined || parts[3] === agentId)
   );
@@ -131,13 +131,13 @@ export class CapabilityRuntime {
     }));
   }
 
-  deleteAgent(homeId: string, agentId: string): void {
-    this.deleteWhere((key) => capabilityKeyTargetsAgent(key, homeId, agentId));
+  deleteAgent(workspaceId: string, agentId: string): void {
+    this.deleteWhere((key) => capabilityKeyTargetsAgent(key, workspaceId, agentId));
   }
 
-  deleteSession(homeId: string, conversationId: string, agentId: string): void {
+  deleteSession(workspaceId: string, conversationId: string, agentId: string): void {
     this.deleteWhere((key) =>
-      capabilityKeyTargetsSession(key, homeId, conversationId, agentId),
+      capabilityKeyTargetsSession(key, workspaceId, conversationId, agentId),
     );
   }
 

@@ -23,7 +23,7 @@ function messageIds(app: App): string[] {
 }
 
 async function connect(app: App): Promise<void> {
-  await app.waitFor("id:project-chip");
+  await app.waitFor("id:composer");
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
 }
 
@@ -41,7 +41,8 @@ test("keeps the message being read at the same viewport y when the transcript re
   await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
   await app.type("id:composer", LONG);
   await app.submit("id:composer");
-  await app.waitUntil(() => joined(app).split("收到。先做最小的一步").length >= 3);
+  // Earlier replies may be recycled in this short viewport. Wait for persisted count.
+  await app.waitUntil(() => joined(app).includes("消息 6 条"));
   await app.press("id:toggle-right");
   await app.waitFor("id:right-panel");
   await app.wait(80);
@@ -76,24 +77,30 @@ test("keeps the message being read at the same viewport y when the transcript re
   if (!list || !anchor || !above) throw new Error("expected visible rows");
   expect(anchor.y).toBeLessThan(list.y);
   expect(anchor.y + anchor.height).toBeGreaterThan(list.y);
+  const readingRatio = (list.y - anchor.y) / anchor.height;
+  expect(readingRatio).toBeGreaterThan(0);
   await app.press("id:toggle-sidebar");
   await app.wait(350);
   const widened = app.layout(longId);
   const listWidened = app.layout("id:transcript");
+  if (!widened || !listWidened) throw new Error("expected reflowed rows");
   // Hiding the sidebar widens the column; the right inspector stays open.
-  expect((listWidened?.width ?? 0) > 500).toBe(true);
-  expect((widened?.height ?? anchor.height) < anchor.height).toBe(true);
-  expect(Math.abs((widened?.y ?? 9999) - anchor.y)).toBeLessThanOrEqual(2);
+  expect(listWidened.width > 500).toBe(true);
+  expect(widened.height < anchor.height).toBe(true);
+  const widenedRatio = (listWidened.y - widened.y) / widened.height;
+  expect(Math.abs(widenedRatio - readingRatio)).toBeLessThanOrEqual(0.04);
 
   // Restoring the sidebar narrows the column again; the anchor holds too.
   await app.press("id:toggle-sidebar");
   await app.wait(350);
   const narrowed = app.layout(longId);
   const listNarrowed = app.layout("id:transcript");
+  if (!narrowed || !listNarrowed) throw new Error("expected restored rows");
   // Two 1px resizable handles sit between the fixed sidebar, center column and right inspector.
-  expect(Math.abs((listNarrowed?.width ?? 0) - 322)).toBeLessThan(1);
-  expect((narrowed?.height ?? 0) > (widened?.height ?? 0)).toBe(true);
-  expect(Math.abs((narrowed?.y ?? 9999) - anchor.y)).toBeLessThanOrEqual(2);
+  expect(Math.abs(listNarrowed.width - 322)).toBeLessThan(1);
+  expect(narrowed.height > widened.height).toBe(true);
+  const narrowedRatio = (listNarrowed.y - narrowed.y) / narrowed.height;
+  expect(Math.abs(narrowedRatio - readingRatio)).toBeLessThanOrEqual(0.04);
 });
 
 test("Spotlight dims older transcript rows and keeps the current exchange bright", async () => {
@@ -130,6 +137,44 @@ test("a reader at the live edge stays at the last reply when the column narrows"
   if (!last || !viewport) throw new Error("last reply is no longer mounted");
   expect(last.y + last.height).toBeLessThanOrEqual(viewport.y + viewport.height + 1);
   expect(last.y + last.height).toBeGreaterThan(viewport.y);
+});
+
+test("scrolling up releases follow and new content waits behind a jump control", async () => {
+  const app = await open(ENTRY, { width: 1000, height: 360, platform: "windows" });
+  await connect(app);
+  await app.type("id:composer", LONG);
+  await app.submit("id:composer");
+  await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
+  await app.type("id:composer", LONG);
+  await app.submit("id:composer");
+  await app.waitUntil(() => joined(app).split("收到。先做最小的一步").length >= 3);
+  await app.wait(200);
+
+  // Stay inside the native 80 pt threshold: an upward gesture still breaks
+  // follow immediately instead of waiting for the reader to leave that band.
+  await app.scroll("id:transcript", -40);
+  await app.wait(180);
+  expect(app.shows("id:jump-to-latest")).toBe(false);
+  // Recycling order is not visual order. Anchor on the message under the viewport midpoint.
+  const viewport = app.layout("id:transcript")!;
+  const midpoint = viewport.y + viewport.height / 2;
+  const latest = messageIds(app).find((id) => {
+    const row = app.layout(id);
+    return row && !row.hidden && row.y <= midpoint && row.y + row.height >= midpoint;
+  });
+  if (!latest) throw new Error("missing visible reading anchor");
+  const held = app.layout(latest);
+  if (!held) throw new Error("expected the last reply to stay mounted");
+
+  await app.type("id:composer", "慢慢展开这个想法");
+  await app.submit("id:composer");
+  await app.waitFor("id:jump-to-latest");
+  const stillHeld = app.layout(latest);
+  if (!stillHeld) throw new Error("reading anchor moved away");
+  expect(Math.abs(stillHeld.y - held.y)).toBeLessThanOrEqual(2);
+
+  await app.press("id:jump-to-latest");
+  await app.waitFor("id:jump-to-latest", { state: "gone" });
 });
 
 test("entering a branch reveals its parent reference and returning marks the parent fork", async () => {

@@ -10,13 +10,10 @@ export function buildPromptRequest(
   return {
     type: "prompt",
     id,
-    homeId: target.homeId,
+    workspaceId: target.workspaceId,
     conversationId: target.conversationId,
     agentId: target.agentId,
     text,
-    ...(target.permissionMode !== null
-      ? { permissionMode: target.permissionMode }
-      : {}),
     ...(target.model !== null ? { model: target.model } : {}),
     ...(target.config.length > 0
       ? { config: target.config.map((value) => ({ ...value })) }
@@ -40,10 +37,9 @@ export function diffPromptTarget(
   current: QueuedPromptTarget,
 ): string | null {
   const fields = [
-    "homeId",
+    "workspaceId",
     "conversationId",
     "agentId",
-    "permissionMode",
     "model",
     "mode",
     "workspaceGeneration",

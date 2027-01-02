@@ -36,7 +36,7 @@ pub(super) fn permission_request_id(event: &Event) -> Option<&str> {
 }
 
 /// Encodes one event with its per-run sequence number into the wire frame.
-pub(super) fn encode(event: Event, seq: u64) -> Value {
+pub(crate) fn encode(event: Event, seq: u64) -> Value {
     match event {
         Event::Commands { id, commands } => {
             let commands: Vec<Value> = commands

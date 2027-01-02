@@ -1,12 +1,14 @@
+import { SelectField } from "./controls";
+import { ModelPicker } from "./ModelPicker";
 import { ProjectImport } from "./ProjectImport";
 import { Scroll, effect, untracked, signal, Text, View } from "nsh";
-import { Badge, Glyph, IconButton, Press } from "./atoms";
+import { Badge, Glyph, hint, IconButton, Press } from "./atoms";
 import { areaClass, fieldClass, Labeled } from "./dialogParts";
-import type { PermissionMode } from "../transport";
 import type { AgentInfo } from "../model";
 import type { AgentIntegrations, AgentModelConfig, AgentProbe, DetectedAgent, FoveaStore } from "../store";
 import { t } from "nsh/i18n";
 import { agentCapabilityLedger, capabilityStatusLabel } from "./agentCapabilityLedger";
+import { compactPath } from "./composerReferences";
 import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger, Input, Tabs, TabsList, TabsTrigger, Textarea } from "nsh-ui";
 import { animateLayout } from "./motion";
 import { SectionGroup } from "./system";
@@ -20,7 +22,10 @@ function ProbedRow(props: {
   tone: "ok" | "danger";
 }) {
   return (
-    <View class="min-h-8 flex-row items-center gap-2 border-t border-rule-soft pt-2">
+    <View
+      class="min-h-8 flex-row items-center gap-2 border-t border-rule-soft pt-2 min-w-0"
+      tooltip={hint(props.detail)}
+    >
       <Badge text={props.ok ? t("common.available") : t("common.unavailable")} tone={props.tone} />
       <Text
         testID={props.testID}
@@ -79,6 +84,7 @@ function AgentRow(props: {
         </View>
         <Press
           row
+          testID={`agent-edit-${props.agent().id}`}
           onPress={props.onEdit}
           label={`${t("common.edit")} · ${props.agent().name}`}
           class="flex-1 min-w-[144px] min-h-10 justify-start gap-0 rounded-(--radius-control) px-2"
@@ -88,9 +94,6 @@ function AgentRow(props: {
               <Text class="min-w-0 text-(--size-body) font-semibold text-ink" style={{ numberOfLines: 1 }}>
                 {props.agent().name}
               </Text>
-              <If when={props.agent().permissionMode === "full_access"}>
-                <Badge text={t("workbench.permissionFull")} tone="danger" />
-              </If>
             </View>
             <Text class="text-(--size-caption) text-muted-foreground" style={{ numberOfLines: 1 }}>
               {[props.agent().model, props.projectName()].filter(Boolean).join(" · ")}
@@ -168,7 +171,8 @@ function AgentRow(props: {
 
 export function WorkbenchSettings(props: { store: FoveaStore }) {
   const store = props.store;
-  const section = signal<Section>("projects");
+  const section = signal<Section>(store.agentSettingsRequested() ? "agents" : "projects");
+  store.agentSettingsRequested.set(false);
   const formOpen = signal(false);
   const probingId = signal<string | null>(null);
   const probingProject = signal<string | null>(null);
@@ -189,7 +193,6 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
   const agentArgs = signal("");
   const agentModel = signal("");
   const agentProjectId = signal<string | null>(null);
-  const agentMode = signal<PermissionMode | undefined>("ask");
 
   const resetAgentForm = () => {
     formOpen.set(false);
@@ -199,7 +202,6 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
     agentArgs.set("");
     agentModel.set("");
     agentProjectId.set(store.projects()[0]?.id ?? null);
-    agentMode.set("ask");
   };
   const editAgent = (agent: AgentInfo) => {
     animateLayout();
@@ -210,11 +212,8 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
     agentArgs.set((agent.args ?? []).join("\n"));
     agentModel.set(agent.model ?? "");
     agentProjectId.set(agent.projectId ?? null);
-    agentMode.set(agent.permissionMode);
   };
   const saveAgent = async () => {
-    const permissionMode = agentMode();
-    if (!permissionMode) return;
     const saved = await store.saveAgent({
       ...(editingId() ? { id: editingId() as string } : {}),
       name: agentName(),
@@ -225,7 +224,6 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
         .filter((arg) => arg.length > 0),
       projectId: agentProjectId(),
       model: agentModel(),
-      permissionMode,
     });
     if (saved) { animateLayout(); resetAgentForm(); }
   };
@@ -248,7 +246,6 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
       args: detected.args,
       projectId: store.projects()[0]?.id ?? null,
       model: null,
-      permissionMode: "ask",
     });
     if (saved) store.showNotice(t("workbench.agentAdded", { name: detected.name }));
   };
@@ -269,15 +266,11 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
           </TabsList>
         </Tabs>
         <View class="flex-1" />
-        <If when={section() === "projects"} else={
-          <If when={!formOpen()}>
+        <If when={section() === "agents" && !formOpen()}>
             <Press variant="outline" testID="agent-new-toggle" label={t("workbench.newAgent")}
               onPress={() => { animateLayout(); resetAgentForm(); formOpen.set(true); }}>
               <Glyph mark="＋" /><Text class="text-(--size-label) text-ink">{t("workbench.newAgent")}</Text>
             </Press>
-          </If>
-        }>
-          <ProjectImport store={store} />
         </If>
       </View>
 
@@ -299,38 +292,44 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
                   testID={`project-row-${project().id}`}
                   class="flex-col gap-2 border-b border-rule-soft px-4 py-3 last:border-b-0"
                 >
-                  <View class="flex-row items-center gap-3">
+                  <View class="flex-row flex-wrap items-center gap-3">
                     <View class="w-9 h-9 shrink-0 items-center justify-center rounded-(--radius-control) border border-rule-soft bg-surface">
                       <Glyph mark="folder" class="text-muted-foreground" />
                     </View>
-                    <View class="flex-col flex-1 min-w-0 gap-0.5">
+                    <View class="flex-col flex-1 min-w-[160px] gap-0.5">
                       <Text class="text-(--size-body) font-medium text-ink" style={{ numberOfLines: 1 }}>
                         {project().name}
                       </Text>
-                      <Text class="font-mono text-(--size-caption) text-subtle" style={{ numberOfLines: 1 }}>
-                        {project().path}
+                      <Text
+                        class="font-mono text-(--size-caption) text-subtle"
+                        style={{ numberOfLines: 1 }}
+                        tooltip={hint(project().path)}
+                      >
+                        {compactPath(project().path, 36)}
                       </Text>
                     </View>
-                    <Press
-                      testID={`project-probe-${project().id}`}
-                      onPress={() => void probeProject(project().id)}
-                      disabled={probingProject() === project().id}
-                      label={t("workbench.checkProject", { name: project().name })}
-                      variant="outline"
-                      size="xs"
-                      class="shrink-0"
-                    >
-                      <Text class="text-(--size-caption) text-ink">
-                        {probingProject() === project().id ? t("workbench.probing") : t("workbench.probe")}
-                      </Text>
-                    </Press>
-                    <IconButton
-                      small
-                      testID={`project-delete-${project().id}`}
-                      mark="trash"
-                      label={t("workbench.deleteProject", { name: project().name })}
-                      onPress={() => void store.deleteProject(project().id)}
-                    />
+                    <View class="flex-row items-center gap-2 shrink-0">
+                      <Press
+                        testID={`project-probe-${project().id}`}
+                        onPress={() => void probeProject(project().id)}
+                        disabled={probingProject() === project().id}
+                        label={t("workbench.checkProject", { name: project().name })}
+                        variant="outline"
+                        size="xs"
+                        class="shrink-0"
+                      >
+                        <Text class="text-(--size-caption) text-ink">
+                          {probingProject() === project().id ? t("workbench.probing") : t("workbench.probe")}
+                        </Text>
+                      </Press>
+                      <IconButton
+                        small
+                        testID={`project-delete-${project().id}`}
+                        mark="trash"
+                        label={t("workbench.deleteProject", { name: project().name })}
+                        onPress={() => void store.deleteProject(project().id)}
+                      />
+                    </View>
                   </View>
                   <If when={store.projectProbes()[project().id]}>
                     <ProbedRow
@@ -339,7 +338,7 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
                       tone={store.projectProbes()[project().id]?.ok ? "ok" : "danger"}
                       detail={
                         store.projectProbes()[project().id]?.ok
-                          ? store.projectProbes()[project().id]?.path ?? ""
+                          ? compactPath(store.projectProbes()[project().id]?.path ?? "", 30)
                           : store.projectProbes()[project().id]?.detail ?? ""
                       }
                     />
@@ -354,11 +353,24 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
             </If>
           </SectionGroup>
 
-
+          <SectionGroup testID="project-import-section" title={t("workbench.addProject")}>
+            <View class="p-3">
+              <ProjectImport store={store} />
+            </View>
+          </SectionGroup>
         </View>
       </If>
 
       <If when={section() === "agents"}>
+        <If when={!formOpen() && store.agents().length > 0}>
+          <View class="flex-row flex-wrap items-center justify-between gap-2 px-1">
+            <Text class="text-(--size-label) text-ink">{t("picker.defaultAgent")}</Text>
+            <SelectField testID="settings-default-agent" label={t("picker.defaultAgent")}
+              value={store.resolveStoredAgent(store.workspaceId(), null) ?? ""}
+              items={store.agents().map((agent) => ({value:agent.id, title:agent.name}))}
+              onChange={(value) => store.setDefaultAgent(value)} />
+          </View>
+        </If>
         <View class="flex-col gap-6">
           <If when={formOpen()}>
             <View class="flex-col overflow-hidden rounded-(--radius-panel) border border-rule-soft bg-card">
@@ -392,13 +404,16 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
                     </Labeled>
                   </View>
                   <View class="flex-1 min-w-[180px]">
-                    <Labeled label={t("workbench.model")}>
-                      <Input
+                    <Labeled label={t("picker.defaultModel")}>
+                      <If when={editingId()}>
+                      <ModelPicker store={store} profile={{id: () => editingId() ?? "", value: agentModel, set: (value) => agentModel.set(value)}} />
+                    </If>
+                    <Input
                         testID="agent-model-input"
-                        accessibilityLabel={t("workbench.model")}
+                        accessibilityLabel={t("picker.defaultModel")}
                         value={agentModel()}
                         onChange={(event) => agentModel.set(event.value)}
-                        placeholder="claude-sonnet-5-6"
+                        placeholder={t("picker.modelId")}
                         autoCapitalize="none"
                         autoCorrect={false}
                         class={fieldClass}
@@ -432,15 +447,18 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
                 <View class="flex-row flex-wrap gap-6">
                   <View class="flex-1 min-w-[220px]">
                     <Labeled label={t("workbench.defaultProject")}>
-                      <View class="flex-row flex-wrap gap-1.5">
+                      <View class="flex-row flex-wrap gap-1.5 min-w-0">
                         <Press
                           testID="agent-project-none"
                           onPress={() => agentProjectId.set(null)}
                           variant={agentProjectId() === null ? "secondary" : "ghost"}
                           size="xs"
-                          class="shrink-0"
+                          class="shrink min-w-0 max-w-full"
                         >
-                          <Text class={`text-(--size-label) ${agentProjectId() === null ? "text-ink" : "text-muted-foreground"}`}>
+                          <Text
+                            class={`min-w-0 text-(--size-label) ${agentProjectId() === null ? "text-ink" : "text-muted-foreground"}`}
+                            style={{ numberOfLines: 1 }}
+                          >
                             {t("workbench.noProject")}
                           </Text>
                         </Press>
@@ -451,9 +469,12 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
                               onPress={() => agentProjectId.set(project().id)}
                               variant={agentProjectId() === project().id ? "secondary" : "ghost"}
                               size="xs"
-                              class="shrink-0"
+                              class="shrink min-w-0 max-w-full"
                             >
-                              <Text class={`text-(--size-label) ${agentProjectId() === project().id ? "text-ink" : "text-muted-foreground"}`}>
+                              <Text
+                                class={`min-w-0 text-(--size-label) ${agentProjectId() === project().id ? "text-ink" : "text-muted-foreground"}`}
+                                style={{ numberOfLines: 1 }}
+                              >
                                 {project().name}
                               </Text>
                             </Press>
@@ -462,25 +483,13 @@ export function WorkbenchSettings(props: { store: FoveaStore }) {
                       </View>
                     </Labeled>
                   </View>
-                  <View class="flex-1 min-w-[220px]">
-                    <Labeled label={t("workbench.permission")}>
-                      <Tabs value={agentMode()} onChange={({ value }) => agentMode.set(value as "ask" | "full_access")}>
-                        <TabsList role="radiogroup" variant="outline" size="sm" accessibilityLabel={t("workbench.permission")}>
-                          <TabsTrigger value="ask" testID="agent-mode-ask">{t("workbench.permissionAsk")}</TabsTrigger>
-                          <TabsTrigger value="full_access" testID="agent-mode-full_access" class="text-danger">
-                            {t("workbench.permissionFull")}
-                          </TabsTrigger>
-                        </TabsList>
-                      </Tabs>
-                    </Labeled>
-                  </View>
                 </View>
                 <View class="flex-row items-center justify-end gap-2 border-t border-rule-soft pt-3">
                   <Press
                     variant="primary"
                     testID="agent-save"
                     onPress={() => void saveAgent()}
-                    disabled={!agentMode() || !agentName().trim() || !agentExecutable().trim()}
+                    disabled={!agentName().trim() || !agentExecutable().trim()}
                     class="shrink-0"
                   >
                     <Text class="text-(--size-label) font-medium">

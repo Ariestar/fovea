@@ -35,6 +35,7 @@ export function RowCell(props: {
   onToggleForks: (key: string) => void;
   onMessageContextMenu: (messageId: string, event: ContextMenuEvent) => void;
   onOpenMessageMenu: (messageId: string) => void;
+  onRowLayout?: (key: string, height: number) => void;
 }) {
   const kind = () => props.row().kind;
   const divider = () => props.row() as Extract<Row, { kind: "divider" }>;
@@ -45,7 +46,7 @@ export function RowCell(props: {
     const row = props.row();
     if (row.kind !== "execution" || row.persisted) return null;
     const active = props.store.runs()[row.runId];
-    return active?.conversationId === row.branch && active.homeId === props.store.homeId() ? active : null;
+    return active?.conversationId === row.branch && active.workspaceId === props.store.workspaceId() ? active : null;
   };
   const merge = () => props.row() as Extract<Row, { kind: "merge" }>;
   const run = () => props.row() as Extract<Row, { kind: "run" }>;
@@ -69,9 +70,15 @@ export function RowCell(props: {
         opacity: props.spotDim(props.row()) ? dimLevels.quiet : props.row().dim ? 0.5 : 1,
         ...transitionStyle("background-color, opacity", "normal"),
       }}
+      onLayout={(event) => {
+        props.onRowLayout?.(props.row().key, event.bounds.size.height);
+      }}
       onContextMenu={(event) => {
         if (kind() !== "message") return;
         props.onMessageContextMenu(message().message.id, event);
+      }}
+      onMouseUp={(event) => {
+        if (kind() === "message" && event.button === "left") props.store.lastFocusedMessageId.set(message().message.id);
       }}
       onFocus={() => {
         if (kind() !== "message") return;
@@ -202,9 +209,9 @@ function MessageRow(props: {
     <If
       when={props.message().role === "user"}
       else={
-        <View class="flex-col pt-2.5 pb-4" style={motion.style}>
+        <View class="flex-col pt-2 pb-6" style={motion.style}>
           <If when={props.markers()?.length || props.armed()}>
-            <View class="w-full flex-row items-center gap-2 mb-1">
+            <View class="w-full flex-row items-center gap-2 mb-1.5">
               {markers()}
               <If when={props.armed()}><ArmBadge messageId={() => props.message().id} /></If>
             </View>
@@ -220,7 +227,7 @@ function MessageRow(props: {
       <If
         when={isReadingLayout(props.message().text)}
         else={
-          <View class="flex-col items-end py-2.5" style={motion.style}>
+          <View class="flex-col items-end pt-2 pb-4" style={motion.style}>
             <View class="w-full flex-row items-center gap-2 mb-1.5">
               {markers()}
               <View class="flex-1" />
@@ -232,12 +239,12 @@ function MessageRow(props: {
               </If>
             </View>
             <View class="max-w-[86%] rounded-(--radius-panel) bg-bubble px-4 py-2.5">
-              <MessageBody text={() => props.message().text} onContextMenu={props.onContextMenu} />
+              <MessageBody text={() => props.message().text} emphasis onContextMenu={props.onContextMenu} />
             </View>
           </View>
         }
       >
-        <View class="flex-col pt-2.5 pb-4" style={motion.style}>
+        <View class="flex-col pt-2 pb-4" style={motion.style}>
           <View class="w-full flex-row items-center gap-2 mb-1.5">
             {markers()}
             <Text class="text-(--size-caption) font-medium text-muted-foreground">{t("common.you")}</Text>
@@ -246,7 +253,7 @@ function MessageRow(props: {
               <ArmBadge messageId={() => props.message().id} />
             </If>
           </View>
-          <MessageBody text={() => props.message().text} onContextMenu={props.onContextMenu} />
+          <MessageBody text={() => props.message().text} emphasis onContextMenu={props.onContextMenu} />
         </View>
       </If>
     </If>
@@ -265,7 +272,7 @@ function ActivityRow(props: {
     ? (run() as Run).agentName
     : props.store.agents().find((agent) => agent.id === run().agentId)?.name;
   return (
-    <View testID={row().live ? `run-summary-${row().runId}` : `persisted-run-meta-${row().runId}`} class="flex-col py-2">
+    <View testID={row().live ? `run-summary-${row().runId}` : `persisted-run-meta-${row().runId}`} class="flex-col pb-1">
       <If when={!row().live}>
         <RunDiffView store={props.store} runId={() => row().runId}
           testIDPrefix="persisted-run-diff-view" height={160} class="mb-1" />
@@ -406,7 +413,7 @@ function ForkRow(props: {
         <If when={error()}>
           <Text class="text-(--size-caption) text-danger">{error()}</Text>
           <Press size="xs" label={t("common.retry")} disabled={!online()}
-            onPress={() => void props.store.loadRuns(props.store.homeId()!, props.child().id)}>
+            onPress={() => void props.store.loadRuns(props.store.workspaceId()!, props.child().id)}>
             <Text>{t("common.retry")}</Text>
           </Press>
         </If>
@@ -415,7 +422,7 @@ function ForkRow(props: {
         </If>
         <If when={cursor()?.hasMore}>
           <Press size="xs" label={t("run.historyOlder")} disabled={!online() || cursor()?.loading}
-            onPress={() => void props.store.loadOlderRuns(props.store.homeId(), props.child().id)}>
+            onPress={() => void props.store.loadOlderRuns(props.store.workspaceId(), props.child().id)}>
             <Text class="text-(--size-caption) text-muted-foreground">{t("run.historyOlder")}</Text>
           </Press>
         </If>

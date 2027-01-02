@@ -140,7 +140,7 @@ pub(crate) enum Outcome {
 /// Built-in read-only Git worker.
 #[derive(Clone)]
 pub(crate) struct Worker {
-    home_id: String,
+    workspace_id: String,
     repository: PathBuf,
     capability: String,
     data_dir: PathBuf,
@@ -155,7 +155,7 @@ pub(crate) struct Worker {
 impl Worker {
     pub(crate) fn new(profile: &WorkerProfile, data_dir: PathBuf) -> Self {
         Self {
-            home_id: profile.home_id.clone(),
+            workspace_id: profile.workspace_id.clone(),
             repository: profile.repository.clone(),
             capability: profile.capability.clone(),
             data_dir,
@@ -190,7 +190,7 @@ impl Worker {
         // active instructions, without touching unsupported keys.
         let active = scheduler.with_scheduler(|scheduler| {
             let response = scheduler.rpc(
-                &self.home_id,
+                &self.workspace_id,
                 "instructions.list",
                 Value::Object(Default::default()),
             )?;
@@ -221,7 +221,7 @@ impl Worker {
             scheduler.with_scheduler(|scheduler| {
                 for (key, observation) in &updates {
                     scheduler.rpc(
-                        &self.home_id,
+                        &self.workspace_id,
                         "instructions.resolveCondition",
                         json!({
                             "key": key,
@@ -244,7 +244,7 @@ impl Worker {
         // worker's configured capability. Anything else is not ours to run.
         let ready = scheduler.with_scheduler(|scheduler| {
             let response = scheduler.rpc(
-                &self.home_id,
+                &self.workspace_id,
                 "instructions.list",
                 json!({ "status": "ready" }),
             )?;
@@ -261,7 +261,7 @@ impl Worker {
 
         let (instruction, attempt) = scheduler.with_scheduler(|scheduler| {
             let response = scheduler.rpc(
-                &self.home_id,
+                &self.workspace_id,
                 "instructions.claim",
                 json!({ "instructionId": candidate.id }),
             )?;
@@ -297,7 +297,7 @@ impl Worker {
                 let failed =
                     scheduler.with_scheduler(|scheduler| {
                         let response = scheduler.rpc(
-                            &self.home_id,
+                            &self.workspace_id,
                             "instructions.failAttempt",
                             json!({
                                 "instructionId": instruction.id,
@@ -389,7 +389,7 @@ impl Worker {
             .unwrap_or(1);
         let artifact: ArtifactView = scheduler.with_scheduler(|scheduler| {
             let response = scheduler.rpc(
-                &self.home_id,
+                &self.workspace_id,
                 "instructions.reportArtifact",
                 json!({
                     "instructionId": instruction.id,
@@ -411,8 +411,9 @@ impl Worker {
 
         // Independent acceptance re-reads persisted content and re-observes real world facts.
         let acceptance = self.verify(instruction, &artifact);
-        let record = scheduler
-            .with_scheduler(|scheduler| scheduler.record_acceptance(&self.home_id, acceptance))?;
+        let record = scheduler.with_scheduler(|scheduler| {
+            scheduler.record_acceptance(&self.workspace_id, acceptance)
+        })?;
         if !record.passed {
             let failed: Vec<&str> = record
                 .results
@@ -427,7 +428,7 @@ impl Worker {
         }
         scheduler.with_scheduler(|scheduler| {
             scheduler.rpc(
-                &self.home_id,
+                &self.workspace_id,
                 "instructions.complete",
                 json!({"instructionId": instruction.id, "attemptToken": attempt.token}),
             )?;
@@ -1393,7 +1394,7 @@ mod tests {
     fn worker(repository: &Path, data_dir: &Path) -> Worker {
         Worker::new(
             &WorkerProfile {
-                home_id: HOME.to_string(),
+                workspace_id: HOME.to_string(),
                 repository: repository.to_path_buf(),
                 capability: GIT_INSPECT_CAPABILITY.to_string(),
                 poll_interval_ms: None,
@@ -2200,7 +2201,7 @@ mod tests {
         fs::create_dir_all(&repo).unwrap();
         let worker = Worker::new(
             &WorkerProfile {
-                home_id: HOME.to_string(),
+                workspace_id: HOME.to_string(),
                 repository: repo,
                 capability: "shell.exec".to_string(),
                 poll_interval_ms: Some(10),
@@ -2231,7 +2232,7 @@ mod tests {
         let (program, args) = (PathBuf::from("/bin/true"), Vec::new());
         let worker = Worker::new(
             &WorkerProfile {
-                home_id: HOME.to_string(),
+                workspace_id: HOME.to_string(),
                 repository: repo,
                 capability: automation::COMMAND_VERIFY_CAPABILITY.to_string(),
                 poll_interval_ms: None,
@@ -2284,7 +2285,7 @@ mod tests {
         fs::create_dir_all(&repo).unwrap();
         let worker = Worker::new(
             &WorkerProfile {
-                home_id: HOME.to_string(),
+                workspace_id: HOME.to_string(),
                 repository: repo,
                 capability: automation::FORGE_INSPECT_CAPABILITY.to_string(),
                 poll_interval_ms: None,
@@ -2336,7 +2337,7 @@ mod tests {
         fs::create_dir_all(&repo).unwrap();
         let worker = Worker::new(
             &WorkerProfile {
-                home_id: HOME.to_string(),
+                workspace_id: HOME.to_string(),
                 repository: repo,
                 capability: automation::FORGE_INSPECT_CAPABILITY.to_string(),
                 poll_interval_ms: None,
@@ -2388,7 +2389,7 @@ mod tests {
         fs::create_dir_all(&repo).unwrap();
         let worker = Worker::new(
             &WorkerProfile {
-                home_id: HOME.to_string(),
+                workspace_id: HOME.to_string(),
                 repository: repo,
                 capability: automation::FORGE_INSPECT_CAPABILITY.to_string(),
                 poll_interval_ms: None,

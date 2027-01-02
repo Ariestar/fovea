@@ -24,6 +24,7 @@ export function CommandPalette(props: {
   filesOnly: boolean;
   fileIndex: { nextOffset: number | null } | null;
   error: string | null;
+  onSearch: (query: string) => void;
   onMore: () => void;
   onClose: () => void;
 }) {
@@ -50,7 +51,7 @@ export function CommandPalette(props: {
         testID="command-palette"
         autoFocus
         query={query()}
-        onQueryChange={(event) => query.set(event.query)}
+        onQueryChange={(event) => { query.set(event.query); props.onSearch(event.query); }}
         items={items()}
         accessibilityLabel={title()}
         searchAccessibilityLabel={title()}

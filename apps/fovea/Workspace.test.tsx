@@ -67,8 +67,8 @@ test("Spotlight dims peripheral panels and restores them without stealing typing
   await app.wait(250);
   expect(app.shows("id:sidebar-panel")).toBe(true);
   expect(app.shows("id:right-panel")).toBe(true);
-  expect(app.viewStyle("id:sidebar-search")?.opacity).toBeCloseTo(0.38, 5);
-  expect(app.viewStyle("id:right-panel-dim")?.opacity).toBeCloseTo(0.32, 5);
+  expect(app.viewStyle("id:sidebar-search")?.opacity).toBeCloseTo(0.72, 5);
+  expect(app.viewStyle("id:right-panel-dim")?.opacity).toBeCloseTo(0.72, 5);
   expect(app.shows("id:composer")).toBe(true);
 
   // F toggles Spotlight outside inputs and restores both panels.
@@ -124,13 +124,13 @@ test("Sidebar search finds message content and jumps to the branch", async () =>
   await connect(app);
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
   await app.press("id:branch-open-line_dark");
-  await app.waitUntil(() => !joined(app).includes("先说结果：三条分支已经合并"));
+  await app.waitFor("id:message-msg_a2", { state: "gone" });
   await app.type("id:branch-search", "证据留在");
   await app.waitFor("id:search-content-matches");
   await app.waitFor("id:search-hit-msg_a2");
   expect(joined(app)).toContain("先说结果：三条分支已经合并");
   await app.press("id:search-hit-msg_a2");
-  await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
+  await app.waitFor("id:message-msg_a2");
   await app.waitUntil(() => app.value("id:branch-search") === "");
   await app.waitFor("id:search-content-matches", { state: "gone" });
 });
@@ -273,16 +273,22 @@ test("Composer switches model and permission mode, and binds a project worktree"
   await app.waitFor("id:model-chip");
   expect(app.texts("id:model-chip").join(" ")).toContain("claude-sonnet-5-6");
   await app.press("id:model-chip");
-  await app.waitFor("id:model-option-default");
+  await app.waitFor("id:model-option-model-2");
+  expect(app.shows("id:model-option-default")).toBe(false);
   expect(app.shows("id:model-option-gpt-5_2-codex")).toBe(false);
   await app.keyboard.press("escape");
 
-  expect(app.texts("id:permission-label").join(" ")).toContain("询问权限");
+  expect(app.texts("id:permission-label").join(" ")).toContain("权限未声明");
+  await app.type("id:composer", "模型");
+  await app.press("id:send");
+  await app.waitUntil(() => app.texts("id:permission-label").join(" ").includes("Default"));
   await app.press("id:permission-badge");
-  await app.waitFor("id:permission-mode-full_access");
-  await app.press("id:permission-mode-full_access");
+  await app.waitFor("id:mode-option-plan");
+  await app.waitFor("id:mode-option-accept_edits");
+  expect(app.shows("id:permission-mode-full_access")).toBe(false);
+  await app.press("id:mode-option-accept_edits");
   await app.waitUntil(() =>
-    app.texts("id:permission-label").join(" ").includes("完全访问"),
+    app.texts("id:permission-label").join(" ").includes("Accept edits"),
   );
 
   await app.press("id:project-chip");
@@ -370,23 +376,24 @@ test("Model chip replaces configured guesses with models the Agent advertises", 
   await app.press("id:model-option-model-2");
   await app.waitUntil(() => app.texts("id:model-chip").join(" ").includes("Model 2"));
   await app.press("id:model-chip");
-  await app.waitUntil(() => joined(app).includes("跟随 Agent 默认 · 当前 model-1"));
-  await app.press("id:model-chip");
-
+  await app.waitFor("id:model-option-model-1");
+  expect(joined(app)).not.toContain("跟随 Agent 默认");
+  expect(app.texts("id:model-picker").join(" ")).not.toContain("Reasoning");
+  expect(app.shows("id:picker-config-thought_level-high")).toBe(false);
+  expect(app.texts("id:model-picker").join(" ")).not.toContain("Mode ·");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:model-picker", {state:"gone"});
   await app.waitFor("id:config-chip-thought_level");
-  expect(app.texts("id:config-chip-thought_level").join(" ")).toContain("Reasoning · Medium");
+  expect(app.texts("id:config-label-thought_level").join(" ")).toContain("Medium");
   await app.press("id:config-chip-thought_level");
-  await app.waitFor("id:config-option-thought_level-high");
-  await app.press("id:config-option-thought_level-high");
-  await app.waitUntil(() =>
-    app.texts("id:config-chip-thought_level").join(" ").includes("Reasoning · High"),
-  );
-  await app.waitFor("id:mode-chip");
-  expect(app.texts("id:mode-chip").join(" ")).toContain("模式 · Default");
-  await app.press("id:mode-chip");
+  await app.waitFor("id:picker-config-thought_level-high");
+  await app.press("id:picker-config-thought_level-high");
+  await app.waitUntil(() => app.texts("id:config-label-thought_level").join(" ").includes("High"));
+  expect(app.shows("id:mode-option-plan")).toBe(false);
+  await app.press("id:permission-badge");
   await app.waitFor("id:mode-option-plan");
   await app.press("id:mode-option-plan");
-  await app.waitUntil(() => app.texts("id:mode-chip").join(" ").includes("模式 · Plan"));
+  await app.waitUntil(() => app.texts("id:permission-label").join(" ").includes("Plan"));
   await app.type("id:composer", "再次列出可选模型");
   await app.press("id:send");
   await app.waitUntil(() => joined(app).includes("thought_level=high"));
@@ -410,9 +417,10 @@ test("Model chip reports when the Agent advertises no model selector", async () 
   await app.press("id:send");
   await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
   await app.waitFor("id:model-chip");
-  await app.waitUntil(() => app.texts("id:model-chip").join(" ").includes("默认模型"));
+  expect(app.texts("id:model-chip").join(" ")).not.toContain("默认模型");
   await app.press("id:model-chip");
-  await app.waitFor("id:model-option-default");
+  await app.waitFor("id:model-picker");
+  expect(app.shows("id:model-option-default")).toBe(false);
   expect(app.shows("id:model-option-gpt-5_2-codex")).toBe(false);
 });
 
@@ -1086,4 +1094,69 @@ test("Composer attaches reference projects read-only and allows explicit writabl
   await app.waitUntil(() => app.texts("id:reference-access-project_docs").join("").includes("可修改"));
   await app.press("id:reference-project-project_docs");
   await app.waitUntil(() => !app.shows("id:context-references"));
+});
+
+test("Model catalog works before a prompt and favorites switch both agent and model", async () => {
+  const app = await open(ENTRY, {width:1200,height:840,platform:"windows",reducedMotion:true});
+  await connect(app);
+  await app.press("id:open-think");
+  await app.waitFor("id:blank-line");
+  await app.press("id:model-chip");
+  await app.waitFor("id:model-option-model-2");
+  await app.type("id:model-search", "Model 2");
+  await app.waitFor("id:model-option-model-1", {state:"gone"});
+  await app.press("id:model-star-model-2");
+  await app.press("id:picker-starred");
+  await app.waitFor("id:model-option-agent_claude-model-2");
+  await app.press("id:agent-option-agent_review");
+  await app.waitFor("id:model-option-review-1");
+  expect(app.shows("id:model-option-agent_claude-model-2")).toBe(false);
+  await app.press("id:picker-starred");
+  await app.waitFor("id:model-option-agent_claude-model-2");
+  await app.press("id:model-option-agent_claude-model-2");
+  await app.waitFor("id:model-picker",{state:"gone"});
+  expect(app.texts("id:agent-chip").join("")).toContain("Claude Code");
+  expect(app.texts("id:model-chip").join("")).toContain("Model 2");
+  await app.press("id:agent-chip");
+  await app.waitFor("id:model-option-model-2");
+  await app.press("id:model-star-model-2");
+  await app.press("id:picker-starred");
+  await app.waitUntil(() => joined(app).includes("还没有星标模型"));
+  expect(app.shows("id:model-option-agent_claude-model-2")).toBe(false);
+  expect(app.shows("id:blank-line")).toBe(true);
+});
+
+test("Settings saves the agent model for new conversations without adding a default menu item", async () => {
+  const app = await open(ENTRY, {width:1200,height:840,platform:"windows",reducedMotion:true});
+  await connect(app);
+  await app.press("id:open-settings");
+  await app.press("id:open-workbench");
+  await app.press("id:workbench-tab-agents");
+  await app.press("id:agent-edit-agent_claude");
+  await app.press("id:settings-model-picker");
+  await app.waitFor("id:model-option-model-2");
+  await app.press("id:model-option-model-2");
+  await app.waitUntil(() => app.value("id:agent-model-input") === "model-2");
+  await app.press("id:agent-save");
+  await app.waitFor("id:agent-save",{state:"gone"});
+  await app.press("id:settings-close");
+  await app.press("id:open-think");
+  await app.waitUntil(() => app.texts("id:model-chip").join("").includes("model-2"));
+  await app.press("id:model-chip");
+  await app.waitFor("id:model-option-model-2");
+  expect(app.shows("id:model-option-default")).toBe(false);
+});
+
+test("Agent picker routes to settings and the selected default agent starts a fresh draft", async () => {
+  const app = await open(ENTRY, {width:1200,height:840,platform:"windows",reducedMotion:true});
+  await connect(app);
+  await app.press("id:agent-chip");
+  await app.waitFor("id:picker-settings");
+  await app.press("id:picker-settings");
+  await app.waitFor("id:settings-default-agent");
+  await app.press("id:settings-default-agent");
+  await app.press("id:settings-default-agent-option-agent_review");
+  await app.press("id:settings-close");
+  await app.press("id:open-think");
+  await app.waitUntil(() => app.texts("id:agent-chip").join("").includes("Reviewer"));
 });

@@ -10,24 +10,24 @@ fn rpc(store: &mut Store, method: &str, params: Value) -> anyhow::Result<Value> 
 fn rpc_merge_records_and_lists_merges_with_camel_case_wire_fields() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let home = rpc(&mut store, "homes.list", json!({})).unwrap()[0]["id"].clone();
+    let home = rpc(&mut store, "session.workspace", json!({})).unwrap()["id"].clone();
 
     let source = rpc(
         &mut store,
         "conversations.create",
-        json!({"homeId": home, "title": "子分支"}),
+        json!({"workspaceId": home, "title": "子分支"}),
     )
     .unwrap();
     let target = rpc(
         &mut store,
         "conversations.create",
-        json!({"homeId": home, "title": "父分支"}),
+        json!({"workspaceId": home, "title": "父分支"}),
     )
     .unwrap();
     let unrelated = rpc(
         &mut store,
         "conversations.create",
-        json!({"homeId": home, "title": "无关线"}),
+        json!({"workspaceId": home, "title": "无关线"}),
     )
     .unwrap();
 
@@ -36,7 +36,7 @@ fn rpc_merge_records_and_lists_merges_with_camel_case_wire_fields() {
             store,
             "messages.add",
             json!({
-                "homeId": home,
+                "workspaceId": home,
                 "conversationId": conversation_id,
                 "text": text,
             }),
@@ -51,7 +51,7 @@ fn rpc_merge_records_and_lists_merges_with_camel_case_wire_fields() {
         &mut store,
         "conversations.merge",
         json!({
-            "homeId": home,
+            "workspaceId": home,
             "sourceId": source["id"],
             "targetId": target["id"],
             "summary": "采纳子分支的两条结论",
@@ -95,7 +95,7 @@ fn rpc_merge_records_and_lists_merges_with_camel_case_wire_fields() {
         &mut store,
         "conversations.merge",
         json!({
-            "homeId": home,
+            "workspaceId": home,
             "sourceId": source["id"],
             "targetId": target["id"],
             "summary": "只记摘要",
@@ -108,7 +108,12 @@ fn rpc_merge_records_and_lists_merges_with_camel_case_wire_fields() {
     assert_eq!(second_merge["summary"], "只记摘要");
 
     // Listing returns creation order and filters by source or target participation.
-    let listed = rpc(&mut store, "conversations.merges", json!({"homeId": home})).unwrap();
+    let listed = rpc(
+        &mut store,
+        "conversations.merges",
+        json!({"workspaceId": home}),
+    )
+    .unwrap();
     assert_eq!(
         listed.as_object().unwrap().keys().collect::<Vec<_>>(),
         vec!["merges"]
@@ -121,7 +126,7 @@ fn rpc_merge_records_and_lists_merges_with_camel_case_wire_fields() {
         let filtered = rpc(
             &mut store,
             "conversations.merges",
-            json!({"homeId": home, "conversationId": participant}),
+            json!({"workspaceId": home, "conversationId": participant}),
         )
         .unwrap();
         assert_eq!(
@@ -132,14 +137,14 @@ fn rpc_merge_records_and_lists_merges_with_camel_case_wire_fields() {
     let unrelated_list = rpc(
         &mut store,
         "conversations.merges",
-        json!({"homeId": home, "conversationId": unrelated["id"]}),
+        json!({"workspaceId": home, "conversationId": unrelated["id"]}),
     )
     .unwrap();
     assert_eq!(unrelated_list, json!({"merges": []}));
     let null_filter = rpc(
         &mut store,
         "conversations.merges",
-        json!({"homeId": home, "conversationId": null}),
+        json!({"workspaceId": home, "conversationId": null}),
     )
     .unwrap();
     assert_eq!(null_filter, listed);
@@ -148,14 +153,14 @@ fn rpc_merge_records_and_lists_merges_with_camel_case_wire_fields() {
     let source_messages = rpc(
         &mut store,
         "messages.list",
-        json!({"homeId": home, "conversationId": source["id"]}),
+        json!({"workspaceId": home, "conversationId": source["id"]}),
     )
     .unwrap();
     assert_eq!(source_messages["items"], json!([m1, m2]));
     let target_messages = rpc(
         &mut store,
         "messages.list",
-        json!({"homeId": home, "conversationId": target["id"]}),
+        json!({"workspaceId": home, "conversationId": target["id"]}),
     )
     .unwrap();
     assert_eq!(target_messages["items"], json!([t1]));
@@ -165,43 +170,43 @@ fn rpc_merge_records_and_lists_merges_with_camel_case_wire_fields() {
 fn rpc_merge_validates_inputs_and_isolates_homes() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let home = rpc(&mut store, "homes.list", json!({})).unwrap()[0]["id"].clone();
-    let other_home = rpc(&mut store, "homes.create", json!({"name": "Other"})).unwrap();
+    let home = rpc(&mut store, "session.workspace", json!({})).unwrap()["id"].clone();
+    let other_home = json!({"id":store.create_home("Other").unwrap().id});
 
     let source = rpc(
         &mut store,
         "conversations.create",
-        json!({"homeId": home, "title": "Source"}),
+        json!({"workspaceId": home, "title": "Source"}),
     )
     .unwrap();
     let target = rpc(
         &mut store,
         "conversations.create",
-        json!({"homeId": home, "title": "Target"}),
+        json!({"workspaceId": home, "title": "Target"}),
     )
     .unwrap();
     let sm = rpc(
         &mut store,
         "messages.add",
-        json!({"homeId": home, "conversationId": source["id"], "text": "source msg"}),
+        json!({"workspaceId": home, "conversationId": source["id"], "text": "source msg"}),
     )
     .unwrap();
     let tm = rpc(
         &mut store,
         "messages.add",
-        json!({"homeId": home, "conversationId": target["id"], "text": "target msg"}),
+        json!({"workspaceId": home, "conversationId": target["id"], "text": "target msg"}),
     )
     .unwrap();
 
     let other_line = rpc(
         &mut store,
         "conversations.create",
-        json!({"homeId": other_home["id"], "title": "Other line"}),
+        json!({"workspaceId": other_home["id"], "title": "Other line"}),
     )
     .unwrap();
 
     let valid = json!({
-        "homeId": home,
+        "workspaceId": home,
         "sourceId": source["id"],
         "targetId": target["id"],
         "summary": "ok",
@@ -211,72 +216,72 @@ fn rpc_merge_validates_inputs_and_isolates_homes() {
     // Missing or malformed wire fields.
     for (key, params) in [
         (
-            "homeId",
+            "workspaceId",
             json!({"sourceId": source["id"], "targetId": target["id"], "summary": "ok"}),
         ),
         (
             "sourceId",
-            json!({"homeId": home, "targetId": target["id"], "summary": "ok"}),
+            json!({"workspaceId": home, "targetId": target["id"], "summary": "ok"}),
         ),
         (
             "targetId",
-            json!({"homeId": home, "sourceId": source["id"], "summary": "ok"}),
+            json!({"workspaceId": home, "sourceId": source["id"], "summary": "ok"}),
         ),
         (
             "summary",
-            json!({"homeId": home, "sourceId": source["id"], "targetId": target["id"]}),
+            json!({"workspaceId": home, "sourceId": source["id"], "targetId": target["id"]}),
         ),
         (
             "blank summary",
-            json!({"homeId": home, "sourceId": source["id"], "targetId": target["id"], "summary": "  \n "}),
+            json!({"workspaceId": home, "sourceId": source["id"], "targetId": target["id"], "summary": "  \n "}),
         ),
         (
             "non-string summary",
-            json!({"homeId": home, "sourceId": source["id"], "targetId": target["id"], "summary": 7}),
+            json!({"workspaceId": home, "sourceId": source["id"], "targetId": target["id"], "summary": 7}),
         ),
         (
             "overlong summary",
-            json!({"homeId": home, "sourceId": source["id"], "targetId": target["id"], "summary": "x".repeat(2001)}),
+            json!({"workspaceId": home, "sourceId": source["id"], "targetId": target["id"], "summary": "x".repeat(2001)}),
         ),
         (
             "missing home",
-            json!({"homeId": "home_missing", "sourceId": source["id"], "targetId": target["id"], "summary": "ok"}),
+            json!({"workspaceId": "home_missing", "sourceId": source["id"], "targetId": target["id"], "summary": "ok"}),
         ),
         (
             "self merge",
-            json!({"homeId": home, "sourceId": source["id"], "targetId": source["id"], "summary": "ok"}),
+            json!({"workspaceId": home, "sourceId": source["id"], "targetId": source["id"], "summary": "ok"}),
         ),
         (
             "missing source line",
-            json!({"homeId": home, "sourceId": "line_00000000-0000-4000-8000-000000000000", "targetId": target["id"], "summary": "ok"}),
+            json!({"workspaceId": home, "sourceId": "line_00000000-0000-4000-8000-000000000000", "targetId": target["id"], "summary": "ok"}),
         ),
         (
             "missing target line",
-            json!({"homeId": home, "sourceId": source["id"], "targetId": "line_00000000-0000-4000-8000-000000000000", "summary": "ok"}),
+            json!({"workspaceId": home, "sourceId": source["id"], "targetId": "line_00000000-0000-4000-8000-000000000000", "summary": "ok"}),
         ),
         (
             "messageIds wrong type",
-            json!({"homeId": home, "sourceId": source["id"], "targetId": target["id"], "summary": "ok", "messageIds": "nope"}),
+            json!({"workspaceId": home, "sourceId": source["id"], "targetId": target["id"], "summary": "ok", "messageIds": "nope"}),
         ),
         (
             "duplicate messageIds",
-            json!({"homeId": home, "sourceId": source["id"], "targetId": target["id"], "summary": "ok", "messageIds": [sm["id"], sm["id"]]}),
+            json!({"workspaceId": home, "sourceId": source["id"], "targetId": target["id"], "summary": "ok", "messageIds": [sm["id"], sm["id"]]}),
         ),
         (
             "message from target",
-            json!({"homeId": home, "sourceId": source["id"], "targetId": target["id"], "summary": "ok", "messageIds": [tm["id"]]}),
+            json!({"workspaceId": home, "sourceId": source["id"], "targetId": target["id"], "summary": "ok", "messageIds": [tm["id"]]}),
         ),
         (
             "source line from other home",
-            json!({"homeId": home, "sourceId": other_line["id"], "targetId": target["id"], "summary": "ok"}),
+            json!({"workspaceId": home, "sourceId": other_line["id"], "targetId": target["id"], "summary": "ok"}),
         ),
         (
             "target line from other home",
-            json!({"homeId": home, "sourceId": source["id"], "targetId": other_line["id"], "summary": "ok"}),
+            json!({"workspaceId": home, "sourceId": source["id"], "targetId": other_line["id"], "summary": "ok"}),
         ),
         (
             "cross-home merge",
-            json!({"homeId": other_home["id"], "sourceId": other_line["id"], "targetId": source["id"], "summary": "ok"}),
+            json!({"workspaceId": other_home["id"], "sourceId": other_line["id"], "targetId": source["id"], "summary": "ok"}),
         ),
     ] {
         let error = rpc(&mut store, "conversations.merge", params)
@@ -286,14 +291,19 @@ fn rpc_merge_validates_inputs_and_isolates_homes() {
 
     // Failed calls wrote nothing in either Home.
     assert_eq!(
-        rpc(&mut store, "conversations.merges", json!({"homeId": home})).unwrap(),
+        rpc(
+            &mut store,
+            "conversations.merges",
+            json!({"workspaceId": home})
+        )
+        .unwrap(),
         json!({"merges": []})
     );
     assert_eq!(
         rpc(
             &mut store,
             "conversations.merges",
-            json!({"homeId": other_home["id"]})
+            json!({"workspaceId": other_home["id"]})
         )
         .unwrap(),
         json!({"merges": []})
@@ -302,14 +312,19 @@ fn rpc_merge_validates_inputs_and_isolates_homes() {
     // A valid merge is only visible in its own Home.
     let created = rpc(&mut store, "conversations.merge", valid).unwrap();
     assert_eq!(
-        rpc(&mut store, "conversations.merges", json!({"homeId": home})).unwrap(),
+        rpc(
+            &mut store,
+            "conversations.merges",
+            json!({"workspaceId": home})
+        )
+        .unwrap(),
         json!({"merges": [created["merge"]]})
     );
     assert_eq!(
         rpc(
             &mut store,
             "conversations.merges",
-            json!({"homeId": home, "conversationId": other_line["id"]})
+            json!({"workspaceId": home, "conversationId": other_line["id"]})
         )
         .unwrap(),
         json!({"merges": []})
@@ -318,7 +333,7 @@ fn rpc_merge_validates_inputs_and_isolates_homes() {
         rpc(
             &mut store,
             "conversations.merges",
-            json!({"homeId": other_home["id"]})
+            json!({"workspaceId": other_home["id"]})
         )
         .unwrap(),
         json!({"merges": []})
@@ -327,7 +342,7 @@ fn rpc_merge_validates_inputs_and_isolates_homes() {
         rpc(
             &mut store,
             "conversations.merges",
-            json!({"homeId": other_home["id"], "conversationId": source["id"]})
+            json!({"workspaceId": other_home["id"], "conversationId": source["id"]})
         )
         .unwrap(),
         json!({"merges": []})
@@ -336,7 +351,7 @@ fn rpc_merge_validates_inputs_and_isolates_homes() {
         rpc(
             &mut store,
             "conversations.merges",
-            json!({"homeId": home, "conversationId": ""})
+            json!({"workspaceId": home, "conversationId": ""})
         )
         .is_err()
     );
@@ -345,9 +360,16 @@ fn rpc_merge_validates_inputs_and_isolates_homes() {
         rpc(
             &mut store,
             "conversations.deleteMerge",
-            json!({"homeId": home})
+            json!({"workspaceId": home})
         )
         .is_err()
     );
-    assert!(rpc(&mut store, "conversations.unmerge", json!({"homeId": home})).is_err());
+    assert!(
+        rpc(
+            &mut store,
+            "conversations.unmerge",
+            json!({"workspaceId": home})
+        )
+        .is_err()
+    );
 }

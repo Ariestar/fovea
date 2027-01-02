@@ -36,11 +36,11 @@ export interface UiPrefs {
   url: string;
   theme: ThemeMode;
   styles: StyleSelection;
-  lastHomeId: string | null;
-  lastConversationByHome: Record<string, string>;
+  lastConversationByWorkspace: Record<string, string>;
   seenCounts: Record<string, number>;
   readingPositions: Record<string, ReadingPosition>;
   /** The Agent chosen for each conversation (and branch draft) key. */
+  defaultAgentByWorkspace: Record<string, string>;
   agentByConversation: Record<string, string>;
   drafts: Record<string, string>;
   /** Chosen non-model Agent session config values by conversation key and option id. */
@@ -52,7 +52,7 @@ export interface UiPrefs {
   /** Last ACP session capabilities per `home::agent`, so chips survive restarts. */
   agentCapabilities: Record<string, AgentCapabilityCache>;
   stash: StashItem[];
-  /** Conversation keys (`homeId:conversationId`) the user deferred to Snoozed. */
+  /** Conversation keys (`workspaceId:conversationId`) the user deferred to Snoozed. */
   snoozed: string[];
   /** Auto-detected Agent discovery keys the user explicitly removed. */
   dismissedAgents: string[];
@@ -63,9 +63,8 @@ export interface UiPrefs {
   /** Delivered results already read or dismissed by the user. */
   attentionRead: string[];
   /** Follow selected conversation evidence unless the workspace is pinned. */
-  rightFollow: boolean;
-  /** Keep machine-only tasks visible under Attention in the sidebar. */
-  showMachineActivity: boolean;
+  pinnedPanes: string[];
+  starredModels: {workspaceId: string; agentId: string; value: string; name: string}[];
   /** Keep project/branch/context metadata under the composer after a thread starts. */
   showComposerContext: boolean;
   notificationsEnabled: boolean;
@@ -91,10 +90,10 @@ export function initialPrefs(): UiPrefs {
     url: "",
     theme: "system",
     styles: selectedStyles(),
-    lastHomeId: null,
-    lastConversationByHome: {},
+    lastConversationByWorkspace: {},
     seenCounts: {},
     readingPositions: {},
+    defaultAgentByWorkspace: {},
     agentByConversation: {},
     drafts: {},
     agentConfigByConversation: {},
@@ -107,8 +106,8 @@ export function initialPrefs(): UiPrefs {
     chatWidth: readingWidth.initial,
     attentionDeferred: {},
     attentionRead: [],
-    rightFollow: true,
-    showMachineActivity: false,
+    pinnedPanes: [],
+    starredModels: [],
     showComposerContext: true,
     notificationsEnabled: false,
     sidebarWidth: 236,
@@ -310,6 +309,15 @@ export function parsePrefs(text: string): UiPrefs {
     throw new Error(`Invalid stored preferences JSON: ${String(error)}`);
   }
   const raw = record(parsed, "root");
+  const starredModels: UiPrefs["starredModels"] = [];
+  if (raw.starredModels !== undefined) {
+    if (!Array.isArray(raw.starredModels)) invalid("starredModels");
+    for (const item of raw.starredModels) {
+      const star = record(item, "starredModels");
+      starredModels.push({workspaceId: stringValue(star.workspaceId,"workspaceId"), agentId: stringValue(star.agentId,"agentId"),
+        value: stringValue(star.value,"value"), name: stringValue(star.name,"name")});
+    }
+  }
   const layouts = normalizeDockLayouts(raw.workspaceLayouts);
   if (!Array.isArray(raw.workspaceLayouts) || raw.workspaceLayouts.length === 0 || layouts.length !== raw.workspaceLayouts.length) {
     invalid("workspaceLayouts");
@@ -323,10 +331,10 @@ export function parsePrefs(text: string): UiPrefs {
     url: stringValue(raw.url, "url"),
     theme: themeValue(raw.theme),
     styles: stylesValue(raw.styles),
-    lastHomeId: nullableString(raw.lastHomeId, "lastHomeId"),
-    lastConversationByHome: stringRecord(raw.lastConversationByHome, "lastConversationByHome"),
+    lastConversationByWorkspace: stringRecord(raw.lastConversationByWorkspace === undefined ? raw.lastConversationByHome : raw.lastConversationByWorkspace, "lastConversationByWorkspace"),
     seenCounts: numbers(raw.seenCounts, "seenCounts"),
     readingPositions: positions(raw.readingPositions, "readingPositions"),
+    defaultAgentByWorkspace: raw.defaultAgentByWorkspace === undefined ? {} : stringRecord(raw.defaultAgentByWorkspace, "defaultAgentByWorkspace"),
     agentByConversation: stringRecord(raw.agentByConversation, "agentByConversation"),
     drafts: stringRecord(raw.drafts, "drafts"),
     agentConfigByConversation: configSelections(raw.agentConfigByConversation, "agentConfigByConversation"),
@@ -339,8 +347,10 @@ export function parsePrefs(text: string): UiPrefs {
     chatWidth: chatWidthValue(raw.chatWidth),
     attentionDeferred: raw.attentionDeferred === undefined ? {} : numbers(raw.attentionDeferred, "attentionDeferred"),
     attentionRead: raw.attentionRead === undefined ? [] : stringArray(raw.attentionRead, "attentionRead"),
-    rightFollow: raw.rightFollow === undefined ? true : booleanValue(raw.rightFollow, "rightFollow"),
-    showMachineActivity: booleanValue(raw.showMachineActivity, "showMachineActivity"),
+    starredModels,
+    pinnedPanes: raw.pinnedPanes === undefined
+      ? (raw.rightFollow === false ? [`${activeWorkspaceLayoutId}:dock-main`] : [])
+      : stringArray(raw.pinnedPanes, "pinnedPanes"),
     showComposerContext: booleanValue(raw.showComposerContext, "showComposerContext"),
     notificationsEnabled: booleanValue(raw.notificationsEnabled, "notificationsEnabled"),
     sidebarWidth: dimension(raw.sidebarWidth, "sidebarWidth", 200, 340),

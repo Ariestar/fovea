@@ -69,8 +69,11 @@ pub enum StoreError {
     ExportTargetExists(PathBuf),
 
     /// A Home database is missing, uses an unsupported schema, or contradicts the catalog.
-    #[error("corrupt home {home_id}: {reason}")]
-    CorruptHome { home_id: String, reason: String },
+    #[error("corrupt home {workspace_id}: {reason}")]
+    CorruptHome {
+        workspace_id: String,
+        reason: String,
+    },
 }
 
 impl StoreError {

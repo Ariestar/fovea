@@ -33,8 +33,8 @@ test("language selector switches the interface between Chinese and English", asy
 
   await app.press("id:settings-close");
   await app.waitFor("id:sidebar-search");
-  expect(app.texts("id:sidebar-search").join(" ")).toContain("Search commands");
-  expect(app.texts("id:top-stash").join(" ")).toContain("Park a thought");
+  expect(app.accessibility("id:sidebar-search")?.label).toContain("Search commands");
+  expect(app.accessibility("id:top-stash")?.label).toContain("Park a thought");
   await app.press("id:sidebar-search");
   await app.waitFor("id:command-toggle-workspace");
   expect(app.texts("id:command-toggle-workspace").join(" ")).toContain("Toggle workspace");

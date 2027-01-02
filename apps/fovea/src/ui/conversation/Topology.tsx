@@ -1,9 +1,10 @@
 import { Canvas, Scroll, token, View } from "nsh";
 import type { CanvasRenderingContext2D, CanvasSize } from "nsh";
-import { planStatus, runStatusTone, toolStatus } from "./RunBlock";
-import type { Run } from "../../model";
+import { planStatus, toolStatus } from "./RunBlock";
+import type { PersistedRun, Run } from "../../model";
 import { t } from "nsh/i18n";
 import { Glyph, Press, hint } from "../atoms";
+import { runHasFailure, runHasPendingPermission } from "./rows";
 import type { ForkMarker, Row } from "./rows";
 
 const AXIS = 10;
@@ -62,6 +63,10 @@ function drawTopology(cx: CanvasRenderingContext2D, size: CanvasSize, row: Row, 
   const ink = token("ink");
   const muted = token("subtle");
   const paper = token("background");
+  const colorFor = (tone: "idle" | "run" | "error" | "ok") =>
+    tone === "error" ? token("danger") : tone === "run" ? token("warn") : tone === "ok" ? token("verified") : muted;
+  const failed = (run: Run | PersistedRun | null) => run !== null && runHasFailure(run);
+  const blocked = (run: Run | PersistedRun | null) => run !== null && runHasPendingPermission(run);
   cx.lineCap = "round";
   cx.lineJoin = "round";
   const rail = (x: number, start: number, end: number, main = false, nested = false) => {
@@ -74,6 +79,13 @@ function drawTopology(cx: CanvasRenderingContext2D, size: CanvasSize, row: Row, 
     cx.lineWidth = nested ? 1.1 : main ? 1.6 : 1.25;
     cx.stroke();
     cx.globalAlpha = 1;
+  };
+  const openTail = (x: number, start: number, end: number) => {
+    if (end <= start) return;
+    cx.save();
+    cx.setLineDash([2, 3]);
+    rail(x, start, end, false, true);
+    cx.restore();
   };
   const curve = (x1: number, x2: number, start: number, end: number, nested = false) => {
     const mid = (start + end) / 2;
@@ -121,15 +133,12 @@ function drawTopology(cx: CanvasRenderingContext2D, size: CanvasSize, row: Row, 
       const xSub = xMain + STEP_OFFSET;
       if (track.nestStart) curve(xMain, xSub, 0, y, true);
       const activeTail = row.kind === "execution" && row.nested === true &&
-        row.persisted === undefined && live !== null &&
+        row.persisted === undefined && live !== null && !blocked(live) &&
         track.nestEnd === true && !track.nestRejoin;
       if (activeTail) {
         if (!track.nestStart) rail(xSub, 0, y, false, true);
         rail(xSub, y, Math.min(y + 3, height), false, true);
-        cx.save();
-        cx.setLineDash([2, 3]);
-        rail(xSub, Math.min(height, y + 4), height, false, true);
-        cx.restore();
+        openTail(xSub, Math.min(height, y + 4), height);
       } else {
         rail(xSub, track.nestStart ? y : 0, height, false, true);
       }
@@ -139,12 +148,16 @@ function drawTopology(cx: CanvasRenderingContext2D, size: CanvasSize, row: Row, 
         if (row.event === "tool") {
           const tool = current?.tools.find((item) => item.callId === row.item);
           const tone = tool ? toolStatus(tool.status).tone : "idle";
-          color = tone === "error" ? token("danger") : tone === "run" ? token("warn") : muted;
-        } else {
+          color = colorFor(tone);
+        } else if (row.event === "plan") {
           const tones = (current?.plan ?? []).map((item) => planStatus(item.status).tone);
-          const failed = tones.includes("error");
-          const running = tones.includes("run");
-          color = failed ? token("danger") : running ? token("warn") : muted;
+          color = tones.includes("error")
+            ? token("danger")
+            : tones.includes("run") ? token("warn") : muted;
+        } else if (row.event === "permission") {
+          color = token("warn");
+        } else if (failed(current)) {
+          color = token("danger");
         }
       }
       node(xSub, paper, color, 2.7, 1.25);
@@ -155,13 +168,31 @@ function drawTopology(cx: CanvasRenderingContext2D, size: CanvasSize, row: Row, 
     if (row.kind === "execution") {
       const branch = x(track.lane);
       if (!track.continues) rail(branch, 0, y);
-      const failed = row.persisted ? runStatusTone(row.persisted.status) === "error" : false;
-      const tool = row.event === "tool" ? (row.persisted ?? live)?.tools.find((item) => item.callId === row.item) : null;
-      const tone = tool && toolStatus(tool.status).tone;
-      const color = row.event === "permission" ? token("warn")
-        : tone === "error" || (failed && row.event === "result") ? token("danger")
-        : tone === "run" || (live && row.event === "agent") ? token("verified") : muted;
-      const solid = row.event === "agent" || row.event === "permission" || row.event === "result";
+      const current = row.persisted ?? live;
+      let color = muted;
+      let solid = false;
+      if (row.event === "permission") {
+        color = token("warn");
+        solid = true;
+      } else if (row.event === "agent") {
+        solid = true;
+        color = blocked(current)
+          ? token("warn")
+          : failed(current) ? token("danger") : live ? token("verified") : muted;
+      } else if (row.event === "tool") {
+        const tool = current?.tools.find((item) => item.callId === row.item);
+        color = colorFor(tool ? toolStatus(tool.status).tone : "idle");
+      } else if (row.event === "plan") {
+        const tones = (current?.plan ?? []).map((item) => planStatus(item.status).tone);
+        color = tones.includes("error")
+          ? token("danger")
+          : tones.includes("run") ? token("warn") : muted;
+      } else if (row.event === "result") {
+        solid = true;
+        color = failed(current) ? token("danger") : muted;
+      } else if (row.event === "diff" && failed(current)) {
+        color = token("danger");
+      }
       node(branch, solid ? color : paper, color, solid ? 3.5 : 2.5);
       return;
     }
@@ -187,15 +218,24 @@ function drawTopology(cx: CanvasRenderingContext2D, size: CanvasSize, row: Row, 
     node(AXIS, ink, ink, 1.3);
   } else if (row.kind === "activity") {
     const current = row.run;
-    const pending = "permissions" in current && current.permissions.length > 0;
-    const failed = runStatusTone(current.status) === "error";
-    node(AXIS, paper, pending ? token("warn") : failed ? token("danger") : row.live ? token("verified") : muted);
+    const pending = runHasPendingPermission(current);
+    const failedRun = runHasFailure(current);
+    node(AXIS, paper, pending ? token("warn") : failedRun ? token("danger") : row.live ? token("verified") : muted);
   } else if (row.kind === "message" && row.message.role === "user") {
     node(AXIS, paper, ink);
   } else if (row.kind === "run") {
-    node(AXIS, paper, row.run.permissions.length ? token("warn") : token("verified"));
+    node(AXIS, paper, runHasPendingPermission(row.run)
+      ? token("warn")
+      : runHasFailure(row.run) ? token("danger") : token("verified"));
   } else if (row.kind === "history" || (row.kind === "message" && row.message.role === "assistant")) {
-    const failed = row.run?.status === "failed" || row.run?.status === "interrupted";
-    node(AXIS, paper, failed ? token("danger") : muted);
+    node(AXIS, paper, failed(row.run ?? null) ? token("danger") : muted);
+  }
+  const liveOpen = row.kind === "run"
+    ? !blocked(row.run) && !failed(row.run)
+    : row.kind === "activity"
+      ? row.live && !blocked(row.run) && !failed(row.run)
+      : false;
+  if (liveOpen && row.last) {
+    openTail(AXIS, Math.min(height, y + 4), height);
   }
 }

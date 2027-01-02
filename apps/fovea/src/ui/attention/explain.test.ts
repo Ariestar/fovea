@@ -11,7 +11,7 @@ function makeInstruction(
   const maxAttempts = input.maxAttempts ?? 3;
   const attempts = input.attempts ?? 0;
   return {
-    homeId: "home_1",
+    workspaceId: "home_1",
     description: null,
     requiredCapability: null,
     waitingOn: null,

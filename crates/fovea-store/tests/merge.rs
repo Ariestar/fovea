@@ -4,14 +4,24 @@ use common::TempDir;
 use fovea_store::{MergeRecord, MessageRole, Store, StoreError};
 use rusqlite::Connection;
 
-fn seed_two_lines(store: &Store, home_id: &str) -> (String, String, String, String) {
-    let source = store.create_line(home_id, "Source").unwrap();
-    let target = store.create_line(home_id, "Target").unwrap();
+fn seed_two_lines(store: &Store, workspace_id: &str) -> (String, String, String, String) {
+    let source = store.create_line(workspace_id, "Source").unwrap();
+    let target = store.create_line(workspace_id, "Target").unwrap();
     let source_msg = store
-        .add_message(home_id, &source.id, MessageRole::User, "source conclusion")
+        .add_message(
+            workspace_id,
+            &source.id,
+            MessageRole::User,
+            "source conclusion",
+        )
         .unwrap();
     let target_msg = store
-        .add_message(home_id, &target.id, MessageRole::User, "target message")
+        .add_message(
+            workspace_id,
+            &target.id,
+            MessageRole::User,
+            "target message",
+        )
         .unwrap();
     (source.id, target.id, source_msg.id, target_msg.id)
 }

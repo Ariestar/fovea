@@ -73,7 +73,7 @@ pub(crate) type SessionNotice = Arc<dyn Fn(String) + Send + Sync>;
 #[derive(Clone, Debug)]
 pub struct ActiveRunSnapshot {
     pub id: String,
-    pub home_id: String,
+    pub workspace_id: String,
     pub conversation_id: String,
     pub agent_id: String,
     pub seq: u64,
@@ -146,6 +146,8 @@ pub struct Agent {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub mcp_servers: Vec<serde_json::Value>,
+    /// Reference project roots that must not be modified by this run.
+    pub read_only_roots: Vec<PathBuf>,
 }
 
 /// Resource limits for one [`Sessions`] handle.

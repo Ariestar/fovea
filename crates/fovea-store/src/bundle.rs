@@ -8,20 +8,20 @@ use crate::model::{
     AgentProfile, ConversationScope, Home, Line, MergeRecord, Message, Project, RunRecord,
     now_rfc3339, validate_agent_executable, validate_home_id, validate_home_name, validate_line_id,
     validate_line_title, validate_merge_id, validate_merge_summary, validate_message_content,
-    validate_message_id, validate_permission_mode, validate_project_path,
-    validate_selected_context, validate_timestamp, validate_unique_message_ids,
+    validate_message_id, validate_project_path, validate_selected_context, validate_timestamp,
+    validate_unique_message_ids,
 };
 
 /// Marker written to every exported Home bundle.
 pub const BUNDLE_FORMAT: &str = "fovea.home.bundle";
 /// Bundle schema version written by this build (execution configuration and history).
-pub const BUNDLE_FORMAT_VERSION: u32 = 3;
+pub const BUNDLE_FORMAT_VERSION: u32 = 4;
 /// Hard size limit for one bundle file (64 MiB) on both export and import.
 pub const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 
 const CHECKSUM_ALGORITHM: &str = "sha256";
 
-/// All logical content of one Home, as carried by a version 3 bundle.
+/// All logical content of one Home, as carried by a version 4 bundle.
 ///
 /// Field order is part of the checksum contract: the SHA-256 digest is taken over the
 /// compact JSON serialization of this struct in declaration order. New fields are appended
@@ -264,8 +264,6 @@ pub(crate) fn validate_payload(payload: &BundlePayload) -> Result<(), String> {
         }
         validate_agent_executable(&agent.executable)
             .map_err(|e| format!("agent {}: {e}", agent.id))?;
-        validate_permission_mode(&agent.permission_mode)
-            .map_err(|e| format!("agent {}: {e}", agent.id))?;
         if let Some(project_id) = &agent.project_id
             && !project_ids.contains(project_id.as_str())
         {
@@ -324,9 +322,6 @@ pub(crate) fn validate_payload(payload: &BundlePayload) -> Result<(), String> {
                 ));
             }
         }
-        if let Some(mode) = &scope.permission_mode {
-            validate_permission_mode(mode).map_err(|e| format!("scope {}: {e}", scope.line_id))?;
-        }
     }
     let mut run_ids: HashSet<&str> = HashSet::new();
     for run in &payload.runs {
@@ -342,8 +337,6 @@ pub(crate) fn validate_payload(payload: &BundlePayload) -> Result<(), String> {
                 run.id, run.line_id
             ));
         }
-        validate_permission_mode(&run.permission_mode)
-            .map_err(|e| format!("run {}: {e}", run.id))?;
         validate_timestamp(&run.created_at).map_err(|e| format!("run {}: {e}", run.id))?;
         validate_timestamp(&run.updated_at).map_err(|e| format!("run {}: {e}", run.id))?;
         let tools: serde_json::Value =

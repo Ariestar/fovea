@@ -10,7 +10,6 @@ import type {
   GitCommitDiff,
   GitDiff,
   GitStatus,
-  HomeInfo,
   InstructionView,
   MessageSearchHit,
   PendingMessage,
@@ -28,18 +27,17 @@ import type {
   WorkspaceListing,
 } from "../model";
 import type { AgentCapabilityCache, ThemeMode, UiPrefs } from "../persistence";
-import type { PermissionMode, TransportConfig, TransportLike } from "../protocol";
+import type { TransportConfig, TransportLike } from "../protocol";
 import type { ReconnectOptions } from "../connection";
 
 export type SendOutcome = "prompted" | "queued" | "stashed" | "busy" | "no-agent" | "ignored";
 
 /** Execution target and settings frozen when a prompt enters the queue. */
 export interface QueuedPromptTarget {
-  homeId: string;
+  workspaceId: string;
   conversationId: string;
   agentId: string;
   agentName: string;
-  permissionMode: PermissionMode | null;
   model: string | null;
   config: { id: string; value: string }[];
   mode: string | null;
@@ -61,7 +59,7 @@ export interface QueuedPrompt {
 
 /** One permission request with its full cross-Home identity. */
 export interface PendingPermissionRequest {
-  homeId: string;
+  workspaceId: string;
   conversationId: string;
   conversationTitle: string;
   runId: string;
@@ -108,7 +106,7 @@ export type TerminalStatus = "starting" | "running" | "reconnecting" | "exited" 
 
 export interface TerminalSession {
   id: string;
-  homeId: string;
+  workspaceId: string;
   agentId: string;
   /** Workspace target the shell was started in (home, agent, conversation or project). */
   scopeKey: string;

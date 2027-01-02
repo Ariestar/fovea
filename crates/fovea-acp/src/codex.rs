@@ -12,13 +12,42 @@ use tokio::process::Command as ProcessCommand;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::{
-    Command, Event, ModelChoice, PermissionMode, PermissionOption, PlanEntry, SessionNotice,
-};
+use crate::{AgentMode, Command, Event, ModelChoice, PermissionOption, PlanEntry, SessionNotice};
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_APPROVALS: usize = 64;
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
+const READ_ONLY_MODE: &str = "read-only";
+const FULL_ACCESS_MODE: &str = "full-access";
+
+fn codex_modes() -> Vec<AgentMode> {
+    vec![
+        AgentMode {
+            id: READ_ONLY_MODE.into(),
+            name: "Read only".into(),
+            description: "Inspect files without making changes".into(),
+        },
+        AgentMode {
+            id: FULL_ACCESS_MODE.into(),
+            name: "Full access".into(),
+            description: "Run tools and change files without asking".into(),
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexAccess {
+    ReadOnly,
+    FullAccess,
+}
+
+fn codex_access(mode: &str) -> Result<CodexAccess> {
+    match mode {
+        READ_ONLY_MODE => Ok(CodexAccess::ReadOnly),
+        FULL_ACCESS_MODE => Ok(CodexAccess::FullAccess),
+        other => bail!("unsupported Codex mode: {other}"),
+    }
+}
 
 pub(super) fn matches(executable: &Path, args: &[String]) -> bool {
     args == ["app-server"]
@@ -35,6 +64,7 @@ pub(super) async fn run(
     notice: Option<SessionNotice>,
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
+    inspect: bool,
 ) -> Result<()> {
     ensure!(
         cwd.is_absolute() && cwd.is_dir(),
@@ -50,9 +80,25 @@ pub(super) async fn run(
         .stderr(Stdio::null())
         .spawn()
         .context("failed to start Codex app-server")?;
-    let reader = BufReader::new(child.stdout.take().context("missing Codex stdout")?);
-    let writer = child.stdin.take().context("missing Codex stdin")?;
-    let result = session(reader, writer, cwd, resume, notice, commands, events).await;
+    let mut reader = BufReader::new(child.stdout.take().context("missing Codex stdout")?);
+    let mut writer = child.stdin.take().context("missing Codex stdin")?;
+    let result = if inspect {
+        let catalog = initialize(&mut reader, &mut writer, cwd, None, true).await?;
+        events
+            .send(Event::Config {
+                id: "catalog".into(),
+                current: catalog.model,
+                models: catalog.models,
+                configs: vec![],
+                mode: Some(READ_ONLY_MODE.into()),
+                modes: codex_modes(),
+            })
+            .await?;
+        drop(writer);
+        Ok(())
+    } else {
+        session(reader, writer, cwd, resume, notice, commands, events).await
+    };
     match timeout(Duration::from_secs(2), child.wait()).await {
         Ok(status) => {
             status.context("failed to reap Codex app-server")?;
@@ -105,6 +151,7 @@ struct Thread {
     id: String,
     model: Option<String>,
     models: Vec<ModelChoice>,
+    mode: String,
 }
 
 async fn initialize(
@@ -112,6 +159,7 @@ async fn initialize(
     writer: &mut (impl AsyncWrite + Unpin),
     cwd: &str,
     resume: Option<String>,
+    inspect: bool,
 ) -> Result<Thread> {
     let mut params = json!({"cwd":cwd,"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":"read-only"});
     let method = if let Some(id) = resume {
@@ -123,7 +171,9 @@ async fn initialize(
     };
     let mut buf = Vec::new();
     let mut thread = None;
-    for (id, method, params) in [
+    let mut cursors = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut requests = std::collections::VecDeque::from([
         (
             1,
             "initialize",
@@ -131,7 +181,11 @@ async fn initialize(
         ),
         (2, method, params),
         (3, "model/list", json!({"limit":100})),
-    ] {
+    ]);
+    while let Some((id, method, params)) = requests.pop_front() {
+        if inspect && id == 2 {
+            continue;
+        }
         send(writer, json!({"id":id,"method":method,"params":params})).await?;
         let reply = loop {
             let msg = read(reader, &mut buf).await?;
@@ -157,34 +211,86 @@ async fn initialize(
                         .to_owned(),
                     model: result["model"].as_str().map(str::to_owned),
                     models: Vec::new(),
+                    mode: READ_ONLY_MODE.into(),
                 })
             }
             _ => {
-                let mut thread = thread.context("missing Codex thread")?;
-                thread.models = result["data"]
-                    .as_array()
-                    .context("missing Codex models")?
-                    .iter()
-                    .filter_map(|m| {
-                        let value = m["model"].as_str().or_else(|| m["id"].as_str())?;
-                        Some(ModelChoice {
+                if inspect && thread.is_none() {
+                    thread = Some(Thread {
+                        id: String::new(),
+                        model: None,
+                        models: Vec::new(),
+                        mode: READ_ONLY_MODE.into(),
+                    });
+                }
+                let catalog = thread.as_mut().context("missing Codex thread")?;
+                for item in result["data"].as_array().context("missing Codex models")? {
+                    let value = item["model"]
+                        .as_str()
+                        .or_else(|| item["id"].as_str())
+                        .context("missing Codex model id")?;
+                    if inspect && item["isDefault"] == true {
+                        catalog.model = Some(value.to_owned());
+                    }
+                    if seen.insert(value.to_owned()) {
+                        catalog.models.push(ModelChoice {
                             value: value.to_owned(),
-                            name: m["displayName"].as_str().unwrap_or(value).to_owned(),
-                        })
-                    })
-                    .collect();
-                return Ok(thread);
+                            name: item["displayName"].as_str().unwrap_or(value).to_owned(),
+                        });
+                    }
+                }
+                if let Some(cursor) = result["nextCursor"].as_str().filter(|s| !s.is_empty()) {
+                    ensure!(
+                        cursors.len() < 64 && cursors.insert(cursor.to_owned()),
+                        "invalid Codex model pagination"
+                    );
+                    requests.push_back((
+                        id + 1,
+                        "model/list",
+                        json!({"cursor":cursor,"limit":100}),
+                    ));
+                } else {
+                    return thread.context("missing Codex catalog");
+                }
             }
         }
     }
     unreachable!("model/list is the last handshake request")
 }
 
+fn codex_approval_paths(value: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    fn walk(value: &Value, paths: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, item) in map {
+                    if matches!(key.as_str(), "path" | "filePath" | "file_path" | "cwd")
+                        && let Some(path) = item.as_str()
+                    {
+                        paths.push(path.to_owned());
+                    } else {
+                        walk(item, paths);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, paths);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(value, &mut paths);
+    paths
+}
+
 struct Turn {
     id: String,
     rpc: u64,
     native: Option<String>,
-    permission: PermissionMode,
+    full_access: bool,
+    read_only_roots: Vec<PathBuf>,
     pending: HashMap<String, Value>,
     streamed: HashSet<String>,
     cancelled: bool,
@@ -330,7 +436,7 @@ async fn session(
 ) -> Result<()> {
     let mut thread = timeout(
         Duration::from_secs(30),
-        initialize(&mut reader, &mut writer, cwd, resume),
+        initialize(&mut reader, &mut writer, cwd, resume, false),
     )
     .await
     .context("Codex initialization timed out")??;
@@ -373,10 +479,10 @@ async fn session(
             Input::Command(Command::Prompt {
                 id,
                 text,
-                permission_mode,
                 model,
                 configs,
                 mode,
+                read_only_roots,
             }) => {
                 if active.is_some() {
                     events
@@ -387,18 +493,43 @@ async fn session(
                         .await?;
                     continue;
                 }
-                if !configs.is_empty() || mode.is_some() {
+                if !configs.is_empty() {
                     events
                         .send(Event::Error {
                             id,
-                            message: "Codex does not support ACP configs or modes".into(),
+                            message: "Codex does not support ACP configs".into(),
                         })
                         .await?;
                     continue;
                 }
-                let (policy, sandbox) = match permission_mode {
-                    PermissionMode::Ask => ("on-request", "readOnly"),
-                    PermissionMode::FullAccess => ("never", "dangerFullAccess"),
+                let access = match mode.as_deref() {
+                    Some(requested) => match codex_access(requested) {
+                        Ok(access) => access,
+                        Err(error) => {
+                            events
+                                .send(Event::Error {
+                                    id,
+                                    message: error.to_string(),
+                                })
+                                .await?;
+                            continue;
+                        }
+                    },
+                    None => CodexAccess::ReadOnly,
+                };
+                thread.mode = match access {
+                    CodexAccess::ReadOnly => READ_ONLY_MODE,
+                    CodexAccess::FullAccess => FULL_ACCESS_MODE,
+                }
+                .into();
+                let (policy, sandbox) = match access {
+                    CodexAccess::ReadOnly => ("on-request", "readOnly"),
+                    CodexAccess::FullAccess if read_only_roots.is_empty() => {
+                        ("never", "dangerFullAccess")
+                    }
+                    // Keep approval round-trips when references are protected so
+                    // the bridge can decline writes outside the writable scope.
+                    CodexAccess::FullAccess => ("on-request", "dangerFullAccess"),
                 };
                 let model = model.or_else(|| thread.model.clone());
                 let params = json!({"threadId":thread.id,"input":[{"type":"text","text":text,"text_elements":[]}],
@@ -415,15 +546,16 @@ async fn session(
                         current: thread.model.clone(),
                         models: thread.models.clone(),
                         configs: vec![],
-                        mode: None,
-                        modes: vec![],
+                        mode: Some(thread.mode.clone()),
+                        modes: codex_modes(),
                     })
                     .await?;
                 active = Some(Turn {
                     id,
                     rpc,
                     native: None,
-                    permission: permission_mode,
+                    full_access: access == CodexAccess::FullAccess,
+                    read_only_roots,
                     pending: HashMap::new(),
                     streamed: HashSet::new(),
                     cancelled: false,
@@ -470,7 +602,17 @@ async fn session(
                         send(&mut writer, decision(request, None)).await?;
                         continue;
                     };
-                    if t.permission == PermissionMode::FullAccess {
+                    let approval_paths = codex_approval_paths(p);
+                    if crate::targets_read_only(
+                        std::path::Path::new(cwd),
+                        &t.read_only_roots,
+                        approval_paths,
+                        p,
+                    ) {
+                        send(&mut writer, decision(request, Some("decline"))).await?;
+                        continue;
+                    }
+                    if t.full_access {
                         send(&mut writer, decision(request, Some("accept"))).await?;
                         continue;
                     }
@@ -610,18 +752,29 @@ mod tests {
                 if method == "thread/resume" { assert_eq!(msg["params"]["threadId"],"thread"); }
                 if !result.is_null() { send(&mut writer,json!({"id":msg["id"],"result":result})).await?; }
             }
-            for (id,permission_mode) in [("one",PermissionMode::Ask),("two",PermissionMode::FullAccess)] {
-                input.send(Command::Prompt{id:id.into(),text:"hello".into(),permission_mode,model:Some("selected".into()),mode:None,configs:vec![]}).await?;
+            for (id,requested_mode) in [
+                ("one",None),
+                ("two",Some("full-access")),
+                ("three",Some("read-only")),
+                ("four",Some("full-access")),
+            ] {
+                let full_access = requested_mode == Some("full-access");
+                input.send(Command::Prompt{id:id.into(),text:"hello".into(),model:Some("selected".into()),mode:requested_mode.map(str::to_owned),configs:vec![],read_only_roots:vec![]}).await?;
                 let msg = read(&mut reader,&mut buf).await?;
                 assert_eq!(msg["method"],"turn/start");
                 assert_eq!(msg["params"]["model"],"selected");
-                assert!(matches!(received.recv().await,Some(Event::Config{models,..}) if models[0].name=="Selected"));
+                assert_eq!(msg["params"]["approvalPolicy"],if full_access {"never"} else {"on-request"});
+                assert_eq!(msg["params"]["sandboxPolicy"]["type"],if full_access {"dangerFullAccess"} else {"readOnly"});
+                let Some(Event::Config{models,modes,mode,..}) = received.recv().await else { bail!("expected config"); };
+                assert_eq!(models[0].name,"Selected");
+                assert_eq!(modes.len(),2);
+                assert_eq!(mode.as_deref(),Some(if full_access {"full-access"} else {"read-only"}));
                 send(&mut writer,json!({"id":msg["id"],"result":{"turn":{"id":id}}})).await?;
                 send(&mut writer,json!({"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":id,"itemId":"m","delta":"ok"}})).await?;
                 send(&mut writer,json!({"method":"item/completed","params":{"threadId":"thread","turnId":id,"item":{"type":"agentMessage","id":"m","text":"ok"}}})).await?;
                 assert!(matches!(received.recv().await,Some(Event::Delta{text,..}) if text=="ok"));
                 send(&mut writer,json!({"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":id,"command":"pwd"}})).await?;
-                if permission_mode == PermissionMode::Ask {
+                if !full_access {
                     let Some(Event::PermissionRequest{request_id,..}) = received.recv().await else { bail!("expected approval"); };
                     input.send(Command::PermissionDecision{request_id,option_id:Some("decline".into())}).await?;
                     assert_eq!(read(&mut reader,&mut buf).await?["result"]["decision"],"decline");
@@ -633,7 +786,7 @@ mod tests {
                     assert_eq!(interrupt["params"]["turnId"],id);
                 }
                 send(&mut writer,json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":id,"status":"completed"}}})).await?;
-                let terminal = if permission_mode==PermissionMode::Ask { Event::Done{id:id.into()} } else { Event::Error{id:id.into(),message:"cancelled".into()} };
+                let terminal = if !full_access { Event::Done{id:id.into()} } else { Event::Error{id:id.into(),message:"cancelled".into()} };
                 assert_eq!(received.recv().await,Some(terminal));
             }
             drop(input);

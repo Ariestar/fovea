@@ -1,6 +1,6 @@
+import { ModelCatalog } from "./runtime/model-catalog";
 import { selectedStyles, type ChatWidth, type Scheme } from "./theme";
 import { Notifications, batch, signal } from "nsh";
-import { getRunDiffSnapshot, loadRunDiffSnapshots, rememberRunDiffSnapshot } from "./runDiffSnapshots";
 import { currentWindow, isAvailable as hasDesktop } from "nsh/desktop";
 import { FoveaClient, frameId } from "./client";
 import type {
@@ -8,7 +8,7 @@ import type {
   TerminalEvent,
   TerminalExitEvent,
 } from "./protocol";
-import type { PermissionMode, TransportConfig, TransportLike } from "./protocol";
+import type { TransportConfig, TransportLike } from "./protocol";
 import { ConnectionRuntime } from "./connection";
 import type { ConnectionState, ReconnectOptions } from "./connection";
 export type { ConnectionState } from "./connection";
@@ -24,7 +24,6 @@ import {
   toAgent,
   toAttention,
   toConversation,
-  toHome,
   toInstruction,
   toMerge,
   toMergeList,
@@ -41,7 +40,6 @@ import type {
   ChatMessage,
   Conversation,
   ConversationMerge,
-  HomeInfo,
   InstructionView,
   MessageSearchHit,
   PendingMessage,
@@ -62,7 +60,6 @@ import { WorkspaceRuntime } from "./runtime/workspace";
 import { storeOperations } from "./store/operations";
 import { NotificationPolicy } from "./store/notification-policy";
 import {
-  parseHomes,
   parseAgents,
   parseProjects,
   parseConversations,
@@ -133,11 +130,11 @@ export class FoveaStore {
     detail: string | null;
   }>({ state: "idle", detail: null });
   readonly endpoint = signal("");
-  readonly homes = signal<HomeInfo[]>([]);
-  readonly homeId = signal<string | null>(null);
+  readonly workspaceId = signal<string | null>(null);
   readonly agents = signal<AgentInfo[]>([]);
   readonly projects = signal<ProjectInfo[]>([]);
   readonly conversations = signal<Conversation[]>([]);
+  readonly draftTitle = signal("");
   readonly draftParentId = signal<string | null>(null);
   /** Messages selected when a branch draft was opened from the transcript. */
   readonly draftContextIds = signal<string[]>([]);
@@ -182,7 +179,7 @@ export class FoveaStore {
   });
   readonly terminalRuntime = new TerminalRuntime({
     client: () => this.client,
-    homeId: () => this.homeId(),
+    workspaceId: () => this.workspaceId(),
     agentId: () => this.agent()?.id ?? null,
     target: (id) => this.workspaceTarget(id),
     scope: () => this.terminalScopeKey(),
@@ -209,7 +206,6 @@ export class FoveaStore {
   readonly draftWorktree = signal<{ path: string; branch: string } | null>(null);
   readonly draftReferences = signal<ProjectReference[]>([]);
   readonly draftModel = signal<string | null>(null);
-  readonly draftPermissionMode = signal<PermissionMode | null>(null);
   /** Active tab of the right panel (Context / Files / Git / Terminal). */
   readonly rightTab = signal<"overview" | "files" | "git" | "terminal" | "preview">("overview");
   /** Global attention spotlight; peripheral surfaces dim while active. */
@@ -241,18 +237,29 @@ export class FoveaStore {
   readonly projectProbes = signal<Record<string, ProjectProbe>>({});
   /** Known ACP adapters detected on PATH for quick onboarding. */
   readonly detectedAgents = signal<DetectedAgent[]>([]);
+  /** Workspaces whose automatic Agent discovery is already in flight. */
+  readonly provisioningAgents = new Set<string>();
   readonly detectingAgents = signal(false);
   readonly agentSelection = signal<string | null>(null);
   readonly notice = signal<string | null>(null);
 
+  readonly modelCatalog: ModelCatalog;
+  readonly agentSettingsRequested = signal(false);
+  readonly defaultAgents = signal<Record<string,string>>({});
+  setDefaultAgent(id: string) {
+    const workspace = this.workspaceId();
+    if (!workspace || !this.agents().some((agent) => agent.id === id)) return;
+    this.prefs.defaultAgentByWorkspace = {...this.defaultAgents(), [workspace]:id};
+    this.defaultAgents.set(this.prefs.defaultAgentByWorkspace);
+    this.touch();
+  }
   readonly preferences: PreferencesRuntime;
   get styles() { return this.preferences.styles; }
   get theme() { return this.preferences.theme; }
   get chatWidth() { return this.preferences.chatWidth; }
-  get showMachineActivity() { return this.preferences.showMachineActivity; }
   get attentionDeferred() { return this.preferences.attentionDeferred; }
   get attentionRead() { return this.preferences.attentionRead; }
-  get rightFollow() { return this.preferences.rightFollow; }
+
   get showComposerContext() { return this.preferences.showComposerContext; }
   get notificationsEnabled() { return this.preferences.notificationsEnabled; }
   get readingPositionCount() { return this.preferences.readingPositionCount; }
@@ -269,7 +276,7 @@ export class FoveaStore {
   private readonly options: StoreOptions;
   readonly runtime: ConnectionRuntime;
   prefs: UiPrefs;
-  homeVersion = 0;
+  workspaceVersion = 0;
   refreshVersion: Record<string, number> = {};
   historyVersion: Record<string, number> = {};
   runHistoryVersion: Record<string, number> = {};
@@ -284,6 +291,8 @@ export class FoveaStore {
   constructor(options: StoreOptions) {
     this.options = options;
     this.prefs = options.prefs;
+    this.modelCatalog = new ModelCatalog(this);
+    this.defaultAgents.set(options.prefs.defaultAgentByWorkspace);
     this.preferences = new PreferencesRuntime(options.prefs,
       () => this.touch(), (message) => this.showNotice(message),
       () => this.draftKey(), () => this.draft(), () => this.key());
@@ -306,14 +315,7 @@ export class FoveaStore {
       },
       options.reconnect,
     );
-    void loadRunDiffSnapshots().then((snapshots) => {
-      for (const [runId, snapshot] of Object.entries(snapshots)) {
-        if (!this.runSnapshots.has(runId)) this.runSnapshots.set(runId, snapshot);
-      }
-      if (Object.keys(snapshots).length > 0) {
-        this.runDiffReady.set({ ...this.runDiffReady(), ...Object.fromEntries(Object.keys(snapshots).map((id) => [id, true])) });
-      }
-    });
+
   }
 
   get client(): FoveaClient | null {
@@ -329,7 +331,7 @@ export class FoveaStore {
     const projectId = this.effectiveProject()?.id ?? null;
     const worktree = conversationId === null ? this.draftWorktree() : null;
     return {
-      homeId: this.homeId(),
+      workspaceId: this.workspaceId(),
       agentId,
       ...(conversationId ? {
         conversationId,
@@ -363,12 +365,12 @@ export class FoveaStore {
     bytes: number;
   } | null> {
     const client = this.client;
-    const home = this.homeId();
+    const home = this.workspaceId();
     if (!client || !home) return null;
     try {
       const raw = await client.rpc<Record<string, unknown>>(
-        "homes.export",
-        outPath ? { homeId: home, path: outPath } : { homeId: home },
+        "backup.export",
+        outPath ? { workspaceId: home, path: outPath } : { workspaceId: home },
       );
       const path = typeof raw.path === "string" ? raw.path : null;
       if (!path) throw new Error("missing export path");
@@ -391,7 +393,7 @@ export class FoveaStore {
     const clean = path.trim();
     if (!client || !clean) return false;
     try {
-      await client.rpc<unknown>("homes.import", { path: clean });
+      await client.rpc<unknown>("backup.import", { path: clean });
       await this.reconnectLoad(client, this.session);
       this.showNotice(t("settings.storage.importDone"));
       return true;
@@ -404,11 +406,11 @@ export class FoveaStore {
   readonly attentionClientId = frameId("client");
   async acquireAttentionLease(instructionId: string): Promise<boolean> {
     const client = this.client;
-    const home = this.homeId();
+    const home = this.workspaceId();
     if (!client || !home) return false;
     try {
       await client.rpc("attention.lease.acquire", {
-        homeId: home,
+        workspaceId: home,
         instructionId,
         clientId: this.attentionClientId,
         ttlMs: 60_000,
@@ -423,11 +425,11 @@ export class FoveaStore {
 
   async releaseAttentionLease(instructionId: string): Promise<boolean> {
     const client = this.client;
-    const home = this.homeId();
+    const home = this.workspaceId();
     if (!client || !home) return false;
     try {
       await client.rpc("attention.lease.release", {
-        homeId: home,
+        workspaceId: home,
         instructionId,
         clientId: this.attentionClientId,
       });
@@ -444,11 +446,11 @@ export class FoveaStore {
 
   async loadAttentionDeadlines(): Promise<void> {
     const client = this.client;
-    const home = this.homeId();
+    const home = this.workspaceId();
     if (!client || !home) return;
     try {
-      const raw = await client.rpc<unknown[]>("attention.deadline.list", { homeId: home });
-      if (client !== this.client || home !== this.homeId()) return;
+      const raw = await client.rpc<unknown[]>("attention.deadline.list", { workspaceId: home });
+      if (client !== this.client || home !== this.workspaceId()) return;
       const map: Record<string, number> = {};
       for (const item of Array.isArray(raw) ? raw : []) {
         const row = item as Record<string, unknown> | null;
@@ -460,11 +462,11 @@ export class FoveaStore {
 
   async loadAttentionLeases(): Promise<void> {
     const client = this.client;
-    const home = this.homeId();
+    const home = this.workspaceId();
     if (!client || !home) return;
     try {
-      const raw = await client.rpc<unknown[]>("attention.lease.list", { homeId: home });
-      if (client !== this.client || home !== this.homeId()) return;
+      const raw = await client.rpc<unknown[]>("attention.lease.list", { workspaceId: home });
+      if (client !== this.client || home !== this.workspaceId()) return;
       const map: Record<string, { clientId: string; expiresAt: number }> = {};
       for (const item of Array.isArray(raw) ? raw : []) {
         const row = item as Record<string, unknown> | null;
@@ -480,11 +482,11 @@ export class FoveaStore {
 
   async loadAttentionReceipts(): Promise<void> {
     const client = this.client;
-    const home = this.homeId();
+    const home = this.workspaceId();
     if (!client || !home) return;
     try {
-      const raw = await client.rpc<unknown[]>("attention.receipt.list", { homeId: home });
-      if (!client || client !== this.client || home !== this.homeId()) return;
+      const raw = await client.rpc<unknown[]>("attention.receipt.list", { workspaceId: home });
+      if (!client || client !== this.client || home !== this.workspaceId()) return;
       const list = Array.isArray(raw) ? raw : [];
       this.attentionReceipts.set(
         list.flatMap((item) => {
@@ -506,68 +508,30 @@ export class FoveaStore {
 
   readonly runDiffReady = signal<Record<string, boolean>>({});
   readonly runDiffs = signal<Record<string, string>>({});
-  readonly runSnapshots = new Map<string, { rev: string; params: Record<string, unknown> }>();
-
-  /** Captures a lightweight Git snapshot before a turn starts. */
-  async captureRunSnapshot(target: QueuedPromptTarget): Promise<{ rev: string; params: Record<string, unknown> } | null> {
-    const client = this.client;
-    if (!client) return null;
-    const params = {
-      homeId: target.homeId,
-      conversationId: target.conversationId,
-      agentId: target.agentId,
-    };
-    try {
-      const raw = await client.rpc<Record<string, unknown>>("git.snapshot", params);
-      const rev = typeof raw.rev === "string" && raw.rev.length > 0 ? raw.rev : null;
-      return rev ? { rev, params } : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /** Loads the working-tree diff since a run's start snapshot. */
+  /** Historical evidence is captured at turn completion, never recomputed against today's files. */
   async loadRunDiff(runId: string): Promise<void> {
     const client = this.client;
-    let snapshot = this.runSnapshots.get(runId) ?? await getRunDiffSnapshot(runId);
-    if (!snapshot && client) {
-      try {
-        const remote = await client.rpc<Record<string, unknown>>("runDiff.get", { runId });
-        if (remote && typeof remote.rev === "string" && remote.params && typeof remote.params === "object") {
-          snapshot = { rev: remote.rev, params: remote.params as Record<string, unknown> };
-        }
-      } catch {
-        snapshot = null;
-      }
-    }
-    if (!client || !snapshot) {
-      this.showNotice(t("store.failed.gitDiff", { message: "no run snapshot" }));
-      return;
-    }
-    if (!this.runSnapshots.has(runId)) {
-      this.runSnapshots.set(runId, snapshot);
-      this.runDiffReady.update((all) => ({ ...all, [runId]: true }));
-    }
+    const workspaceId = this.workspaceId();
+    if (!client || !workspaceId || this.runDiffs()[runId] !== undefined) return;
     try {
-      const raw = await client.rpc<Record<string, unknown>>("git.diff_ref", {
-        ...snapshot.params,
-        hash: snapshot.rev,
-      });
-      const patch = typeof raw.patch === "string" ? raw.patch : "";
-      this.runDiffs.update((all) => ({ ...all, [runId]: patch }));
+      const result = await client.rpc<{patch: string | null}>("runDiff.get", { workspaceId, runId });
+      if (client !== this.client || this.workspaceId() !== workspaceId || result.patch === null) return;
+      if (typeof result.patch !== "string") throw new Error("Invalid run evidence");
+      this.runDiffs.update((all) => ({ ...all, [runId]: result.patch as string }));
+      this.runDiffReady.update((all) => ({ ...all, [runId]: true }));
     } catch (error) {
-      this.showNotice(t("store.failed.gitDiff", { message: messageOf(error) }));
+      if (client === this.client) this.showNotice(t("store.failed.gitDiff", { message: messageOf(error) }));
     }
   }
 
   /** Clears the stored ACP session for this conversation/Agent so the next prompt starts fresh. */
   async resetAgentSession(conversationId: string, agentId: string): Promise<boolean> {
     const client = this.client;
-    const home = this.homeId();
+    const home = this.workspaceId();
     if (!client || !home) return false;
     try {
       await client.rpc<unknown>("conversations.resetSession", {
-        homeId: home,
+        workspaceId: home,
         conversationId,
         agentId,
       });
@@ -587,7 +551,7 @@ export class FoveaStore {
     if (this.conversationId() !== conversationId) {
       await this.selectConversation(conversationId);
     }
-    const home = this.homeId();
+    const home = this.workspaceId();
     if (home) {
       await this.ensureMessageLoaded(home, conversationId, messageId);
     }
@@ -600,7 +564,7 @@ export class FoveaStore {
   /** Searches messages across the current Home for a literal string. */
   async searchMessages(query: string): Promise<void> {
     const client = this.client;
-    const home = this.homeId();
+    const home = this.workspaceId();
     if (!client || !home) return;
     const clean = query.trim();
     if (clean.length < 2) {
@@ -612,7 +576,7 @@ export class FoveaStore {
     this.messageSearch.set([]);
     try {
       const raw = await client.rpc<unknown>("conversations.search", {
-        homeId: home,
+        workspaceId: home,
         query: clean,
       });
       if (version !== this.messageSearchVersion || client !== this.client) return;
@@ -639,7 +603,7 @@ export class FoveaStore {
 
   /** Starts the host-provided interactive CLI as a PTY, without sending shell text. */
   async startAgentTui(): Promise<string | null> {
-    const home = this.homeId();
+    const home = this.workspaceId();
     const agent = this.agent();
     if (!home || !agent) return null;
     if (!agent.interactive) {
@@ -649,12 +613,15 @@ export class FoveaStore {
     return this.terminalRuntime.start(home, agent.id, "agent");
   }
 
-  terminalScopeKey(): string | null { return this.terminalRuntime.scope(); }
-  terminalsFor(homeId: string, agentId: string, scopeKey: string): TerminalSession[] {
-    return this.terminalRuntime.sessionsFor(homeId, agentId, scopeKey);
+  terminalScopeKey(): string | null {
+    if (!this.conversationId() && !this.draftProjectId()) return null;
+    return this.terminalRuntime.scope();
   }
-  async startTerminal(homeId: string, agentId: string): Promise<string | null> {
-    return this.terminalRuntime.start(homeId, agentId, "shell");
+  terminalsFor(workspaceId: string, agentId: string, scopeKey: string): TerminalSession[] {
+    return this.terminalRuntime.sessionsFor(workspaceId, agentId, scopeKey);
+  }
+  async startTerminal(workspaceId: string, agentId: string): Promise<string | null> {
+    return this.terminalRuntime.start(workspaceId, agentId, "shell");
   }
   selectTerminal(id: string): void { this.terminalRuntime.selectTerminal(id); }
   terminalInput(id: string, data: string): void { this.terminalRuntime.terminalInput(id, data); }
@@ -711,7 +678,7 @@ export class FoveaStore {
     this.evidenceRunId.set(run?.id ?? null);
     if (!run) return;
     void this.loadRunDiff(run.id);
-    if (this.rightFollow()) this.rightTab.set("overview");
+
   }
 
   notify(title: string, body: string, id: string): void {
@@ -721,11 +688,10 @@ export class FoveaStore {
   saveReadingPosition(key: string, position: ReadingPosition): void { this.preferences.saveReadingPosition(key, position); }
   clearReadingPositions(): void { this.preferences.clearReadingPositions(); }
   setChatWidth(width: ChatWidth): void { this.preferences.setChatWidth(width); }
-  setRightFollow(value: boolean): void { this.preferences.setRightFollow(value); }
+
   deferAttention(id: string, until: number): void { this.preferences.deferAttention(id, until); }
-  markAttentionRead(id: string): void { this.preferences.markAttentionRead(id); }
+  markResultsRead(ids: string[]): void { this.preferences.markResultsRead(ids); }
   clearAttentionRead(): void { this.preferences.clearAttentionRead(); }
-  setShowMachineActivity(value: boolean): void { this.preferences.setShowMachineActivity(value); }
   setShowComposerContext(value: boolean): void { this.preferences.setShowComposerContext(value); }
   setNotificationsEnabled(value: boolean): void { this.preferences.setNotificationsEnabled(value); }
   enableNotifications(): Promise<boolean> { return this.preferences.enableNotifications(); }

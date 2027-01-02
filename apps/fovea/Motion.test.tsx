@@ -133,7 +133,7 @@ test("Parked list expands, returns a thought to the composer and removes it", as
 test("Contemplate opens a blank conversation that can be used normally", async () => {
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
   await app.waitFor("id:open-think");
-  expect(app.texts("id:open-think").join("")).toContain("沉思");
+  expect(app.texts("id:open-think").join("")).toContain("新对话");
   await app.press("id:open-think");
   await app.waitFor("id:blank-line");
   await app.waitFor("id:composer");

@@ -131,7 +131,7 @@ impl Phase {
 struct InstructionRow {
     seq: i64,
     id: String,
-    home_id: String,
+    workspace_id: String,
     title: String,
     description: Option<String>,
     required_capability: Option<String>,
@@ -193,7 +193,7 @@ fn map_instruction_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<InstructionRow
     Ok(InstructionRow {
         seq: r.get(0)?,
         id: r.get(1)?,
-        home_id: r.get(2)?,
+        workspace_id: r.get(2)?,
         title: r.get(3)?,
         description: r.get(4)?,
         required_capability: r.get(5)?,
@@ -216,26 +216,29 @@ fn map_instruction_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<InstructionRow
 
 fn load_instruction_opt(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     id: &str,
 ) -> Result<Option<InstructionRow>> {
     let sql = format!("{INSTRUCTION_SELECT} WHERE home_id = ?1 AND id = ?2");
     let row = conn
-        .query_row(&sql, params![home_id, id], map_instruction_row)
+        .query_row(&sql, params![workspace_id, id], map_instruction_row)
         .optional()?;
     Ok(row)
 }
 
-fn load_instruction(conn: &Connection, home_id: &str, id: &str) -> Result<InstructionRow> {
-    load_instruction_opt(conn, home_id, id)?
-        .ok_or_else(|| anyhow!("instruction '{id}' not found in home '{home_id}'"))
+fn load_instruction(conn: &Connection, workspace_id: &str, id: &str) -> Result<InstructionRow> {
+    load_instruction_opt(conn, workspace_id, id)?
+        .ok_or_else(|| anyhow!("instruction '{id}' not found in home '{workspace_id}'"))
 }
 
-fn load_instructions_for_home(conn: &Connection, home_id: &str) -> Result<Vec<InstructionRow>> {
+fn load_instructions_for_home(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<Vec<InstructionRow>> {
     let sql = format!("{INSTRUCTION_SELECT} WHERE home_id = ?1 ORDER BY seq ASC");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
-        .query_map(params![home_id], map_instruction_row)?
+        .query_map(params![workspace_id], map_instruction_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -255,11 +258,15 @@ fn condition_state_db(state: ConditionState) -> &'static str {
     }
 }
 
-fn load_condition(conn: &Connection, home_id: &str, key: &str) -> Result<Option<ConditionView>> {
+fn load_condition(
+    conn: &Connection,
+    workspace_id: &str,
+    key: &str,
+) -> Result<Option<ConditionView>> {
     let raw = conn
         .query_row(
             "SELECT key, state, detail, updated_at FROM conditions WHERE home_id = ?1 AND key = ?2",
-            params![home_id, key],
+            params![workspace_id, key],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -294,7 +301,7 @@ fn map_artifact_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArtifactView> {
 
 fn get_artifact_version(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     artifact_id: &str,
     version: i64,
 ) -> Result<Option<ArtifactView>> {
@@ -303,7 +310,7 @@ fn get_artifact_version(
     let row = conn
         .query_row(
             sql,
-            params![home_id, artifact_id, version],
+            params![workspace_id, artifact_id, version],
             map_artifact_row,
         )
         .optional()?;
@@ -312,34 +319,38 @@ fn get_artifact_version(
 
 fn latest_artifact_version(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     artifact_id: &str,
 ) -> Result<Option<ArtifactView>> {
     let sql = "SELECT artifact_id, version, digest, content_ref, instruction_id, created_at \
                FROM artifact_versions WHERE home_id = ?1 AND artifact_id = ?2 \
                ORDER BY version DESC LIMIT 1";
     let row = conn
-        .query_row(sql, params![home_id, artifact_id], map_artifact_row)
+        .query_row(sql, params![workspace_id, artifact_id], map_artifact_row)
         .optional()?;
     Ok(row)
 }
 
-fn permission_granted(conn: &Connection, home_id: &str, capability: &str) -> Result<bool> {
+fn permission_granted(conn: &Connection, workspace_id: &str, capability: &str) -> Result<bool> {
     let found: i64 = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM permissions WHERE home_id = ?1 AND capability = ?2)",
-        params![home_id, capability],
+        params![workspace_id, capability],
         |r| r.get(0),
     )?;
     Ok(found != 0)
 }
 
-fn running_attempt(conn: &Connection, home_id: &str, instruction_id: &str) -> Result<Option<u32>> {
+fn running_attempt(
+    conn: &Connection,
+    workspace_id: &str,
+    instruction_id: &str,
+) -> Result<Option<u32>> {
     let raw = conn
         .query_row(
             "SELECT attempt_no FROM attempts \
              WHERE home_id = ?1 AND instruction_id = ?2 AND status = 'running' \
              ORDER BY id DESC LIMIT 1",
-            params![home_id, instruction_id],
+            params![workspace_id, instruction_id],
             |r| r.get::<_, i64>(0),
         )
         .optional()?;
@@ -374,21 +385,25 @@ const ACCEPTANCE_SELECT: &str = "SELECT id, instruction_id, spec_version, artifa
 
 fn latest_acceptance(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     instruction_id: &str,
 ) -> Result<Option<AcceptanceRecordView>> {
     let sql = format!(
         "{ACCEPTANCE_SELECT} WHERE home_id = ?1 AND instruction_id = ?2 ORDER BY id DESC LIMIT 1"
     );
     let row = conn
-        .query_row(&sql, params![home_id, instruction_id], acceptance_from_row)
+        .query_row(
+            &sql,
+            params![workspace_id, instruction_id],
+            acceptance_from_row,
+        )
         .optional()?;
     Ok(row)
 }
 
 fn acceptance_matching(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     instruction_id: &str,
     spec_version: i64,
     artifact_id: &str,
@@ -401,17 +416,27 @@ fn acceptance_matching(
     let row = conn
         .query_row(
             &sql,
-            params![home_id, instruction_id, spec_version, artifact_id, version],
+            params![
+                workspace_id,
+                instruction_id,
+                spec_version,
+                artifact_id,
+                version
+            ],
             acceptance_from_row,
         )
         .optional()?;
     Ok(row)
 }
 
-fn any_acceptance_exists(conn: &Connection, home_id: &str, instruction_id: &str) -> Result<bool> {
+fn any_acceptance_exists(
+    conn: &Connection,
+    workspace_id: &str,
+    instruction_id: &str,
+) -> Result<bool> {
     let found: i64 = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM acceptance_records WHERE home_id = ?1 AND instruction_id = ?2)",
-        params![home_id, instruction_id],
+        params![workspace_id, instruction_id],
         |r| r.get(0),
     )?;
     Ok(found != 0)
@@ -419,11 +444,11 @@ fn any_acceptance_exists(conn: &Connection, home_id: &str, instruction_id: &str)
 
 fn evaluate_dependency(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     dep: &Dependency,
 ) -> Result<DependencyState> {
     match dep {
-        Dependency::Condition { key } => match load_condition(conn, home_id, key)? {
+        Dependency::Condition { key } => match load_condition(conn, workspace_id, key)? {
             None => Ok(DependencyState::Condition {
                 key: key.clone(),
                 status: DependencyStatus::Pending,
@@ -449,7 +474,7 @@ fn evaluate_dependency(
             },
         },
         Dependency::Instruction { instruction_id } => {
-            let Some(upstream) = load_instruction_opt(conn, home_id, instruction_id)? else {
+            let Some(upstream) = load_instruction_opt(conn, workspace_id, instruction_id)? else {
                 return Ok(DependencyState::Instruction {
                     instruction_id: instruction_id.clone(),
                     status: DependencyStatus::Failed,
@@ -531,7 +556,7 @@ fn compute_acceptance_state(
     if let (Some(artifact_id), Some(output)) = (&row.output_artifact_id, output)
         && let Some(record) = acceptance_matching(
             conn,
-            &row.home_id,
+            &row.workspace_id,
             &row.id,
             row.spec_version,
             artifact_id,
@@ -550,7 +575,7 @@ fn compute_acceptance_state(
             AcceptanceState::Failed
         });
     }
-    if any_acceptance_exists(conn, &row.home_id, &row.id)? {
+    if any_acceptance_exists(conn, &row.workspace_id, &row.id)? {
         Ok(AcceptanceState::Stale)
     } else {
         Ok(AcceptanceState::None)
@@ -640,7 +665,7 @@ fn derive_status(
     }
 
     if let Some(capability) = &row.required_capability
-        && !permission_granted(conn, &row.home_id, capability)?
+        && !permission_granted(conn, &row.workspace_id, capability)?
     {
         return Ok(StatusDerivation {
             status: Status::NeedsHuman,
@@ -678,14 +703,14 @@ fn available_actions(status: Status) -> Vec<String> {
 }
 
 fn instruction_view(conn: &Connection, row: &InstructionRow) -> Result<InstructionView> {
-    let running = running_attempt(conn, &row.home_id, &row.id)?;
+    let running = running_attempt(conn, &row.workspace_id, &row.id)?;
     let mut dependency_states = Vec::with_capacity(row.dependencies.len());
     for dep in &row.dependencies {
-        dependency_states.push(evaluate_dependency(conn, &row.home_id, dep)?);
+        dependency_states.push(evaluate_dependency(conn, &row.workspace_id, dep)?);
     }
-    let latest_acceptance = latest_acceptance(conn, &row.home_id, &row.id)?;
+    let latest_acceptance = latest_acceptance(conn, &row.workspace_id, &row.id)?;
     let output_artifact = match &row.output_artifact_id {
-        Some(artifact_id) => latest_artifact_version(conn, &row.home_id, artifact_id)?,
+        Some(artifact_id) => latest_artifact_version(conn, &row.workspace_id, artifact_id)?,
         None => None,
     };
     let acceptance_state = compute_acceptance_state(conn, row, output_artifact.as_ref())?;
@@ -693,7 +718,7 @@ fn instruction_view(conn: &Connection, row: &InstructionRow) -> Result<Instructi
     let status = derived.status;
     Ok(InstructionView {
         id: row.id.clone(),
-        home_id: row.home_id.clone(),
+        workspace_id: row.workspace_id.clone(),
         title: row.title.clone(),
         description: row.description.clone(),
         required_capability: row.required_capability.clone(),
@@ -779,7 +804,7 @@ fn validate_optional_capability(capability: Option<&str>) -> Result<()> {
 
 fn validate_dependencies(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     self_id: &str,
     dependencies: &[Dependency],
 ) -> Result<()> {
@@ -801,9 +826,9 @@ fn validate_dependencies(
                 if !seen.insert(format!("instruction:{instruction_id}")) {
                     bail!("duplicate dependency on instruction '{instruction_id}'");
                 }
-                if load_instruction_opt(conn, home_id, instruction_id)?.is_none() {
+                if load_instruction_opt(conn, workspace_id, instruction_id)?.is_none() {
                     bail!(
-                        "dependency instruction '{instruction_id}' not found in home '{home_id}'"
+                        "dependency instruction '{instruction_id}' not found in home '{workspace_id}'"
                     );
                 }
                 instruction_deps.push(instruction_id.clone());
@@ -814,7 +839,7 @@ fn validate_dependencies(
     // Rebuild the instruction -> instruction dependency graph to reject cycles.
     let mut stmt =
         conn.prepare("SELECT id, dependencies_json FROM instructions WHERE home_id = ?1")?;
-    let rows = stmt.query_map(params![home_id], |r| {
+    let rows = stmt.query_map(params![workspace_id], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
     })?;
     let mut graph: HashMap<String, Vec<String>> = HashMap::new();
@@ -887,13 +912,13 @@ pub(crate) fn recover(conn: &Connection) -> Result<()> {
     }
     let now = now_ms();
     let message = "attempt interrupted by scheduler restart";
-    for (attempt_id, home_id, instruction_id) in running {
+    for (attempt_id, workspace_id, instruction_id) in running {
         conn.execute(
             "UPDATE attempts SET status = 'interrupted', ended_at = ?1, error = ?2 \
              WHERE id = ?3 AND status = 'running'",
             params![now, message, attempt_id],
         )?;
-        if let Some(row) = load_instruction_opt(conn, &home_id, &instruction_id)?
+        if let Some(row) = load_instruction_opt(conn, &workspace_id, &instruction_id)?
             && row.phase == Phase::Active
         {
             if row.attempts >= row.max_attempts {
@@ -901,13 +926,13 @@ pub(crate) fn recover(conn: &Connection) -> Result<()> {
                     "UPDATE instructions SET phase = 'failed', terminal_reason = 'retryExhausted', \
                      terminal_detail = ?1, last_error = ?1, updated_at = ?2 \
                      WHERE home_id = ?3 AND id = ?4",
-                    params![message, now, home_id, instruction_id],
+                    params![message, now, workspace_id, instruction_id],
                 )?;
             } else {
                 conn.execute(
                     "UPDATE instructions SET last_error = ?1, updated_at = ?2 \
                      WHERE home_id = ?3 AND id = ?4",
-                    params![message, now, home_id, instruction_id],
+                    params![message, now, workspace_id, instruction_id],
                 )?;
             }
         }
@@ -917,7 +942,7 @@ pub(crate) fn recover(conn: &Connection) -> Result<()> {
 
 pub(crate) fn create_instruction(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     params: CreateParams,
 ) -> Result<InstructionView> {
     validate_non_empty("title", &params.title)?;
@@ -938,7 +963,7 @@ pub(crate) fn create_instruction(
         |r| r.get(0),
     )?;
     let id = format!("instr-{next_seq}");
-    validate_dependencies(conn, home_id, &id, &params.dependencies)?;
+    validate_dependencies(conn, workspace_id, &id, &params.dependencies)?;
 
     let now = now_ms();
     conn.execute(
@@ -951,7 +976,7 @@ pub(crate) fn create_instruction(
         params![
             next_seq,
             id.as_str(),
-            home_id,
+            workspace_id,
             params.title.as_str(),
             params.description.as_deref(),
             params.required_capability.as_deref(),
@@ -962,16 +987,16 @@ pub(crate) fn create_instruction(
             now,
         ],
     )?;
-    let row = load_instruction(conn, home_id, &id)?;
+    let row = load_instruction(conn, workspace_id, &id)?;
     instruction_view(conn, &row)
 }
 
 pub(crate) fn update_instruction(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     params: UpdateParams,
 ) -> Result<InstructionView> {
-    let row = load_instruction(conn, home_id, &params.instruction_id)?;
+    let row = load_instruction(conn, workspace_id, &params.instruction_id)?;
     if row.phase != Phase::Active {
         bail!(
             "cannot update instruction '{}' because it is {}",
@@ -979,7 +1004,7 @@ pub(crate) fn update_instruction(
             row.phase.as_str()
         );
     }
-    if let Some(attempt_no) = running_attempt(conn, home_id, &row.id)? {
+    if let Some(attempt_no) = running_attempt(conn, workspace_id, &row.id)? {
         bail!(
             "cannot update instruction '{}' while attempt {attempt_no} is running; cancel instead",
             row.id
@@ -1023,7 +1048,7 @@ pub(crate) fn update_instruction(
     let dependencies = params
         .dependencies
         .unwrap_or_else(|| row.dependencies.clone());
-    validate_dependencies(conn, home_id, &row.id, &dependencies)?;
+    validate_dependencies(conn, workspace_id, &row.id, &dependencies)?;
     let data_refs = params.data_refs.unwrap_or_else(|| row.data_refs.clone());
     validate_data_refs(&data_refs)?;
     let acceptance_criteria = params
@@ -1047,33 +1072,33 @@ pub(crate) fn update_instruction(
             serde_json::to_string(&acceptance_criteria)?,
             row.spec_version + 1,
             now,
-            home_id,
+            workspace_id,
             row.id.as_str(),
         ],
     )?;
-    let updated = load_instruction(conn, home_id, &row.id)?;
+    let updated = load_instruction(conn, workspace_id, &row.id)?;
     instruction_view(conn, &updated)
 }
 
 pub(crate) fn get_instruction(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     instruction_id: &str,
 ) -> Result<InstructionView> {
-    let row = load_instruction(conn, home_id, instruction_id)?;
+    let row = load_instruction(conn, workspace_id, instruction_id)?;
     instruction_view(conn, &row)
 }
 
 pub(crate) fn list_instructions(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     status: Option<Status>,
     limit: Option<usize>,
 ) -> Result<Vec<InstructionView>> {
     if let Some(0) = limit {
         bail!("limit must be >= 1");
     }
-    let rows = load_instructions_for_home(conn, home_id)?;
+    let rows = load_instructions_for_home(conn, workspace_id)?;
     let mut views = Vec::with_capacity(rows.len());
     for row in &rows {
         let view = instruction_view(conn, row)?;
@@ -1091,11 +1116,11 @@ pub(crate) fn list_instructions(
 
 pub(crate) fn cancel_instruction(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     instruction_id: &str,
     reason: Option<String>,
 ) -> Result<InstructionView> {
-    let row = load_instruction(conn, home_id, instruction_id)?;
+    let row = load_instruction(conn, workspace_id, instruction_id)?;
     match row.phase {
         Phase::Cancelled => return instruction_view(conn, &row),
         Phase::Completed => bail!("cannot cancel completed instruction '{instruction_id}'"),
@@ -1113,20 +1138,20 @@ pub(crate) fn cancel_instruction(
     conn.execute(
         "UPDATE attempts SET status = 'cancelled', ended_at = ?1, error = ?2 \
          WHERE home_id = ?3 AND instruction_id = ?4 AND status = 'running'",
-        params![now, attempt_error, home_id, instruction_id],
+        params![now, attempt_error, workspace_id, instruction_id],
     )?;
     conn.execute(
         "UPDATE instructions SET phase = 'cancelled', cancelled_at = ?1, updated_at = ?1, \
          terminal_reason = 'cancelled', terminal_detail = ?2 WHERE home_id = ?3 AND id = ?4",
-        params![now, reason.as_deref(), home_id, instruction_id],
+        params![now, reason.as_deref(), workspace_id, instruction_id],
     )?;
-    let updated = load_instruction(conn, home_id, instruction_id)?;
+    let updated = load_instruction(conn, workspace_id, instruction_id)?;
     instruction_view(conn, &updated)
 }
 
 pub(crate) fn resolve_condition(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     key: &str,
     outcome: ConditionState,
     detail: Option<String>,
@@ -1142,7 +1167,7 @@ pub(crate) fn resolve_condition(
          ON CONFLICT(home_id, key) DO UPDATE SET \
          state = excluded.state, detail = excluded.detail, updated_at = excluded.updated_at",
         params![
-            home_id,
+            workspace_id,
             key,
             condition_state_db(outcome),
             detail.as_deref(),
@@ -1159,10 +1184,10 @@ pub(crate) fn resolve_condition(
 
 pub(crate) fn claim_instruction(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     instruction_id: &str,
 ) -> Result<(InstructionView, AttemptView)> {
-    let row = load_instruction(conn, home_id, instruction_id)?;
+    let row = load_instruction(conn, workspace_id, instruction_id)?;
     if row.phase != Phase::Active {
         bail!(
             "instruction '{instruction_id}' is {} and cannot be claimed",
@@ -1200,22 +1225,26 @@ pub(crate) fn claim_instruction(
     let mut resolved_data_refs = Vec::with_capacity(row.data_refs.len());
     for data_ref in &row.data_refs {
         let artifact = match data_ref.version {
-            Some(version) => get_artifact_version(conn, home_id, &data_ref.artifact_id, version)?
-                .ok_or_else(|| {
+            Some(version) => get_artifact_version(
+                conn,
+                workspace_id,
+                &data_ref.artifact_id,
+                version,
+            )?
+            .ok_or_else(|| {
                 anyhow!(
                     "data reference '{}' version {} not found for instruction '{instruction_id}'",
                     data_ref.artifact_id,
                     version
                 )
             })?,
-            None => {
-                latest_artifact_version(conn, home_id, &data_ref.artifact_id)?.ok_or_else(|| {
+            None => latest_artifact_version(conn, workspace_id, &data_ref.artifact_id)?
+                .ok_or_else(|| {
                     anyhow!(
                         "data reference '{}' has no versions for instruction '{instruction_id}'",
                         data_ref.artifact_id
                     )
-                })?
-            }
+                })?,
         };
         resolved_data_refs.push(ResolvedDataRef {
             artifact_id: artifact.artifact_id,
@@ -1240,7 +1269,7 @@ pub(crate) fn claim_instruction(
          VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6, NULL, ?7, NULL)",
         params![
             next_attempt_id,
-            home_id,
+            workspace_id,
             instruction_id,
             attempt_no as i64,
             token.as_str(),
@@ -1250,9 +1279,9 @@ pub(crate) fn claim_instruction(
     )?;
     conn.execute(
         "UPDATE instructions SET attempts = ?1, updated_at = ?2 WHERE home_id = ?3 AND id = ?4",
-        params![attempt_no as i64, now, home_id, instruction_id],
+        params![attempt_no as i64, now, workspace_id, instruction_id],
     )?;
-    let updated = load_instruction(conn, home_id, instruction_id)?;
+    let updated = load_instruction(conn, workspace_id, instruction_id)?;
     let view = instruction_view(conn, &updated)?;
     let attempt = AttemptView {
         attempt_no,
@@ -1265,10 +1294,10 @@ pub(crate) fn claim_instruction(
 
 pub(crate) fn report_artifact(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     params: ReportArtifactParams,
 ) -> Result<(ArtifactView, InstructionView)> {
-    let row = load_instruction(conn, home_id, &params.instruction_id)?;
+    let row = load_instruction(conn, workspace_id, &params.instruction_id)?;
     if row.phase != Phase::Active {
         bail!(
             "instruction '{}' is {} and cannot report artifacts",
@@ -1285,7 +1314,7 @@ pub(crate) fn report_artifact(
         .query_row(
             "SELECT id FROM attempts WHERE home_id = ?1 AND instruction_id = ?2 \
              AND token = ?3 AND status = 'running'",
-            params![home_id, row.id.as_str(), params.attempt_token.as_str()],
+            params![workspace_id, row.id.as_str(), params.attempt_token.as_str()],
             |r| r.get::<_, i64>(0),
         )
         .optional()?
@@ -1306,7 +1335,7 @@ pub(crate) fn report_artifact(
         );
     }
 
-    let latest = latest_artifact_version(conn, home_id, &params.artifact_id)?;
+    let latest = latest_artifact_version(conn, workspace_id, &params.artifact_id)?;
     let now = now_ms();
     let version = match params.version {
         Some(version) => {
@@ -1314,12 +1343,12 @@ pub(crate) fn report_artifact(
                 bail!("version must be >= 1");
             }
             if let Some(existing) =
-                get_artifact_version(conn, home_id, &params.artifact_id, version)?
+                get_artifact_version(conn, workspace_id, &params.artifact_id, version)?
             {
                 if existing.digest == params.digest
                     && existing.instruction_id.as_deref() == Some(row.id.as_str())
                 {
-                    let updated = load_instruction(conn, home_id, &row.id)?;
+                    let updated = load_instruction(conn, workspace_id, &row.id)?;
                     let view = instruction_view(conn, &updated)?;
                     return Ok((existing, view));
                 }
@@ -1345,7 +1374,7 @@ pub(crate) fn report_artifact(
         "INSERT INTO artifact_versions (home_id, artifact_id, version, digest, content_ref, \
          instruction_id, attempt_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
-            home_id,
+            workspace_id,
             params.artifact_id.as_str(),
             version,
             params.digest.as_str(),
@@ -1359,35 +1388,40 @@ pub(crate) fn report_artifact(
         conn.execute(
             "UPDATE instructions SET output_artifact_id = ?1, updated_at = ?2 \
              WHERE home_id = ?3 AND id = ?4",
-            params![params.artifact_id.as_str(), now, home_id, row.id.as_str()],
+            params![
+                params.artifact_id.as_str(),
+                now,
+                workspace_id,
+                row.id.as_str()
+            ],
         )?;
     } else {
         conn.execute(
             "UPDATE instructions SET updated_at = ?1 WHERE home_id = ?2 AND id = ?3",
-            params![now, home_id, row.id.as_str()],
+            params![now, workspace_id, row.id.as_str()],
         )?;
     }
-    let artifact =
-        get_artifact_version(conn, home_id, &params.artifact_id, version)?.ok_or_else(|| {
+    let artifact = get_artifact_version(conn, workspace_id, &params.artifact_id, version)?
+        .ok_or_else(|| {
             anyhow!(
                 "failed to reload artifact '{}' version {version}",
                 params.artifact_id
             )
         })?;
-    let updated = load_instruction(conn, home_id, &row.id)?;
+    let updated = load_instruction(conn, workspace_id, &row.id)?;
     let view = instruction_view(conn, &updated)?;
     Ok((artifact, view))
 }
 
 pub(crate) fn fail_attempt(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     instruction_id: &str,
     attempt_token: &str,
     error: &str,
 ) -> Result<InstructionView> {
     validate_non_empty("error", error)?;
-    let row = load_instruction(conn, home_id, instruction_id)?;
+    let row = load_instruction(conn, workspace_id, instruction_id)?;
     if row.phase != Phase::Active {
         bail!(
             "instruction '{instruction_id}' is {} and has no running attempt",
@@ -1398,7 +1432,7 @@ pub(crate) fn fail_attempt(
         .query_row(
             "SELECT id FROM attempts WHERE home_id = ?1 AND instruction_id = ?2 \
              AND token = ?3 AND status = 'running'",
-            params![home_id, instruction_id, attempt_token],
+            params![workspace_id, instruction_id, attempt_token],
             |r| r.get::<_, i64>(0),
         )
         .optional()?
@@ -1417,26 +1451,26 @@ pub(crate) fn fail_attempt(
             "UPDATE instructions SET phase = 'failed', terminal_reason = 'retryExhausted', \
              terminal_detail = ?1, last_error = ?1, updated_at = ?2 \
              WHERE home_id = ?3 AND id = ?4",
-            params![error, now, home_id, instruction_id],
+            params![error, now, workspace_id, instruction_id],
         )?;
     } else {
         conn.execute(
             "UPDATE instructions SET last_error = ?1, updated_at = ?2 \
              WHERE home_id = ?3 AND id = ?4",
-            params![error, now, home_id, instruction_id],
+            params![error, now, workspace_id, instruction_id],
         )?;
     }
-    let updated = load_instruction(conn, home_id, instruction_id)?;
+    let updated = load_instruction(conn, workspace_id, instruction_id)?;
     instruction_view(conn, &updated)
 }
 
 pub(crate) fn complete_instruction(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     instruction_id: &str,
     attempt_token: &str,
 ) -> Result<InstructionView> {
-    let row = load_instruction(conn, home_id, instruction_id)?;
+    let row = load_instruction(conn, workspace_id, instruction_id)?;
     if row.phase != Phase::Active {
         bail!(
             "instruction '{instruction_id}' is {} and cannot be completed",
@@ -1447,7 +1481,7 @@ pub(crate) fn complete_instruction(
         .query_row(
             "SELECT id FROM attempts WHERE home_id = ?1 AND instruction_id = ?2 \
              AND token = ?3 AND status = 'running'",
-            params![home_id, instruction_id, attempt_token],
+            params![workspace_id, instruction_id, attempt_token],
             |r| r.get::<_, i64>(0),
         )
         .optional()?
@@ -1459,7 +1493,7 @@ pub(crate) fn complete_instruction(
 
     let mut dependency_states = Vec::with_capacity(row.dependencies.len());
     for dep in &row.dependencies {
-        dependency_states.push(evaluate_dependency(conn, home_id, dep)?);
+        dependency_states.push(evaluate_dependency(conn, workspace_id, dep)?);
     }
     let failed: Vec<String> = dependency_states
         .iter()
@@ -1488,7 +1522,7 @@ pub(crate) fn complete_instruction(
         );
     }
     if let Some(capability) = &row.required_capability
-        && !permission_granted(conn, home_id, capability)?
+        && !permission_granted(conn, workspace_id, capability)?
     {
         bail!(
             "cannot complete instruction '{instruction_id}': capability '{capability}' has not been granted"
@@ -1500,14 +1534,14 @@ pub(crate) fn complete_instruction(
             "cannot complete instruction '{instruction_id}': no output artifact has been reported"
         );
     };
-    let Some(output) = latest_artifact_version(conn, home_id, artifact_id)? else {
+    let Some(output) = latest_artifact_version(conn, workspace_id, artifact_id)? else {
         bail!(
             "cannot complete instruction '{instruction_id}': no output artifact has been reported"
         );
     };
     match acceptance_matching(
         conn,
-        home_id,
+        workspace_id,
         instruction_id,
         row.spec_version,
         artifact_id,
@@ -1527,7 +1561,7 @@ pub(crate) fn complete_instruction(
         }
         Some(_) => {}
         None => {
-            if any_acceptance_exists(conn, home_id, instruction_id)? {
+            if any_acceptance_exists(conn, workspace_id, instruction_id)? {
                 bail!(
                     "cannot complete instruction '{instruction_id}': acceptance is stale (artifact version or instruction definition changed)"
                 );
@@ -1548,19 +1582,19 @@ pub(crate) fn complete_instruction(
     conn.execute(
         "UPDATE instructions SET phase = 'completed', completed_at = ?1, updated_at = ?1, \
          terminal_reason = NULL, terminal_detail = NULL WHERE home_id = ?2 AND id = ?3",
-        params![now, home_id, instruction_id],
+        params![now, workspace_id, instruction_id],
     )?;
-    let updated = load_instruction(conn, home_id, instruction_id)?;
+    let updated = load_instruction(conn, workspace_id, instruction_id)?;
     instruction_view(conn, &updated)
 }
 
 pub(crate) fn record_acceptance(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     report: AcceptanceReport,
 ) -> Result<AcceptanceRecordView> {
     validate_non_empty("instructionId", &report.instruction_id)?;
-    let row = load_instruction(conn, home_id, &report.instruction_id)?;
+    let row = load_instruction(conn, workspace_id, &report.instruction_id)?;
     if row.phase != Phase::Active {
         bail!(
             "cannot record acceptance for instruction '{}' because it is {}",
@@ -1589,7 +1623,7 @@ pub(crate) fn record_acceptance(
         );
     }
     let version =
-        get_artifact_version(conn, home_id, output_id, report.version)?.ok_or_else(|| {
+        get_artifact_version(conn, workspace_id, output_id, report.version)?.ok_or_else(|| {
             anyhow!(
                 "artifact '{}' version {} not found",
                 report.artifact_id,
@@ -1648,7 +1682,7 @@ pub(crate) fn record_acceptance(
          artifact_version, digest, passed, results_json, evidence_json, verified_by, created_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
-            home_id,
+            workspace_id,
             row.id.as_str(),
             row.spec_version,
             output_id.as_str(),
@@ -1677,25 +1711,29 @@ pub(crate) fn record_acceptance(
     })
 }
 
-pub(crate) fn grant_permission(conn: &Connection, home_id: &str, capability: &str) -> Result<()> {
+pub(crate) fn grant_permission(
+    conn: &Connection,
+    workspace_id: &str,
+    capability: &str,
+) -> Result<()> {
     validate_non_empty("capability", capability)?;
     conn.execute(
         "INSERT INTO permissions (home_id, capability, granted_at) VALUES (?1, ?2, ?3) \
          ON CONFLICT(home_id, capability) DO UPDATE SET granted_at = excluded.granted_at",
-        params![home_id, capability, now_ms()],
+        params![workspace_id, capability, now_ms()],
     )?;
     Ok(())
 }
 
 pub(crate) fn revoke_permission(
     conn: &Connection,
-    home_id: &str,
+    workspace_id: &str,
     capability: &str,
 ) -> Result<bool> {
     validate_non_empty("capability", capability)?;
     Ok(conn.execute(
         "DELETE FROM permissions WHERE home_id = ?1 AND capability = ?2",
-        params![home_id, capability],
+        params![workspace_id, capability],
     )? > 0)
 }
 
@@ -1728,8 +1766,8 @@ fn blocked_dependents(
         .count()
 }
 
-pub(crate) fn attention_list(conn: &Connection, home_id: &str) -> Result<AttentionList> {
-    let rows = load_instructions_for_home(conn, home_id)?;
+pub(crate) fn attention_list(conn: &Connection, workspace_id: &str) -> Result<AttentionList> {
+    let rows = load_instructions_for_home(conn, workspace_id)?;
     let mut needs_human: Vec<(i64, InstructionView, usize)> = Vec::new();
     let mut machine: Vec<InstructionView> = Vec::new();
     let mut settled: Vec<(i64, InstructionView)> = Vec::new();
@@ -1785,7 +1823,7 @@ pub(crate) fn attention_list(conn: &Connection, home_id: &str) -> Result<Attenti
         settled: settled.len(),
     };
     Ok(AttentionList {
-        home_id: home_id.to_string(),
+        workspace_id: workspace_id.to_string(),
         needs_human,
         machine,
         settled,

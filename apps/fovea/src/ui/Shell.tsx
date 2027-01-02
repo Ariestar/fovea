@@ -286,6 +286,17 @@ export function Shell(props: { store: FoveaStore }) {
       };
     });
   };
+  const paletteQuery = signal("");
+  effect(() => {
+    const term = paletteQuery().trim();
+    if (palette() !== "commands") {
+      if (term) {paletteQuery.set(""); store.clearMessageSearch();}
+      return;
+    }
+    if (term.length < 2) {store.clearMessageSearch(); return;}
+    const timer = setTimeout(() => void store.searchMessages(term), 120);
+    return () => clearTimeout(timer);
+  });
   const commands = (): PaletteCommand[] => [
     {
       id: "park",
@@ -417,6 +428,22 @@ export function Shell(props: { store: FoveaStore }) {
           },
         }))
       : []),
+    ...(online() && paletteQuery().trim().length >= 2 ? [
+      ...store.messageSearch().map((hit) => ({
+        id: `message-${hit.messageId}`, label: hit.snippet, hint: hit.title, icon: "message" as const,
+        keywords: [hit.title, hit.snippet],
+        run: () => { settingsOpen.set(false); void store.focusMessageInConversation(hit.conversationId, hit.messageId); },
+      })),
+      ...store.projects().map((project) => ({
+        id: `project-${project.id}`, label: `${t("composer.project")} · ${project.name}`, hint: project.path, icon: "folder" as const,
+        keywords: [project.path, project.name], disabled: !!store.currentRun() || store.workbench.workspaceDirty(),
+        run: () => { void store.setProject(project.id); },
+      })),
+      ...store.agents().map((agent) => ({
+        id: `agent-${agent.id}`, label: `Agent · ${agent.name}`, icon: "agent" as const,
+        keywords: [agent.name, agent.id], disabled: !!store.currentRun(), run: () => {store.selectAgent(agent.id);},
+      })),
+    ] : []),
     ...fileCommands(),
   ];
 
@@ -433,9 +460,11 @@ export function Shell(props: { store: FoveaStore }) {
       store.showNotice(t("store.connectToCreateBranch"));
       return;
     }
-    void store.createConversation({ title: t("topbar.newChat"), parentId: null, messageIds: [] }).then((created) => {
-      if (created) focusComposer();
-    });
+    if (store.workbench.workspaceDirty()) {
+      store.showNotice(t("workspace.unsavedBlock"));
+      return;
+    }
+    void store.openConversation(null, { initial: true }).then(focusComposer);
   };
 
   const sidebar = (onNavigate?: () => void): JSX.Element => (
@@ -460,7 +489,7 @@ export function Shell(props: { store: FoveaStore }) {
 
   return (
     <View
-      sharedScope={store.homeId() ?? undefined}
+      sharedScope={store.workspaceId() ?? undefined}
       class="flex-1 flex-col bg-canvas pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       style={transitionStyle("background-color", "normal")}
     >
@@ -588,7 +617,7 @@ export function Shell(props: { store: FoveaStore }) {
                         <View
                           testID="right-panel-dim"
                           class="w-full h-full"
-                          style={dimStyle(spotlight(), "quiet")}
+                          style={dimStyle(spotlight(), "panel")}
                         >
                           <RightPanel
                             store={store}
@@ -671,6 +700,7 @@ export function Shell(props: { store: FoveaStore }) {
       </If>
       <If when={palette() !== null}>
         <CommandPalette
+          onSearch={(query) => paletteQuery.set(query)}
           filesOnly={palette() === "files"}
           commands={() => palette() === "files" ? fileCommands() : commands()}
           fileIndex={store.workbench.workspaceIndex()}

@@ -2,7 +2,7 @@
 //! and replay resumption.
 
 use anyhow::bail;
-use fovea_acp::{Command, ConfigValue, PermissionMode};
+use fovea_acp::{Command, ConfigValue};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -31,9 +31,8 @@ impl std::fmt::Display for ReplayExpired {
 impl std::error::Error for ReplayExpired {}
 
 impl Sessions {
-    /// Start a prompt run on the session for `(home_id, conversation_id,
-    /// agent_id)` with the safe [`PermissionMode::Ask`] default and return a
-    /// live subscription to its events.
+    /// Start a prompt run on the session for `(workspace_id, conversation_id,
+    /// agent_id)` and return a live subscription to its events.
     ///
     /// The session is created on first use and kept alive for later prompts.
     /// A prompt is rejected while the session still has an active run, while
@@ -42,7 +41,7 @@ impl Sessions {
     #[cfg(test)]
     pub async fn prompt(
         &self,
-        home_id: String,
+        workspace_id: String,
         conversation_id: String,
         agent_id: String,
         agent: Agent,
@@ -50,13 +49,12 @@ impl Sessions {
         text: String,
     ) -> anyhow::Result<mpsc::Receiver<Value>> {
         self.prompt_with_session(
-            home_id,
+            workspace_id,
             conversation_id,
             agent_id,
             agent,
             id,
             text,
-            PermissionMode::Ask,
             None,
             None,
             Vec::new(),
@@ -70,19 +68,18 @@ impl Sessions {
     #[allow(clippy::too_many_arguments)]
     pub async fn prompt_with_session(
         &self,
-        home_id: String,
+        workspace_id: String,
         conversation_id: String,
         agent_id: String,
         agent: Agent,
         id: String,
         text: String,
-        permission_mode: PermissionMode,
         resume_session: Option<String>,
         model: Option<String>,
         configs: Vec<ConfigValue>,
         mode: Option<String>,
     ) -> anyhow::Result<mpsc::Receiver<Value>> {
-        check_token("home id", &home_id)?;
+        check_token("home id", &workspace_id)?;
         check_token("conversation id", &conversation_id)?;
         check_token("agent id", &agent_id)?;
         check_token("run id", &id)?;
@@ -91,8 +88,9 @@ impl Sessions {
             bail!("prompt text must not be empty");
         }
 
+        let read_only_roots = agent.read_only_roots.clone();
         let key = SessionKey {
-            home: home_id,
+            home: workspace_id,
             conversation: conversation_id,
             agent: agent_id,
             cwd: agent.cwd.clone(),
@@ -235,10 +233,10 @@ impl Sessions {
             .send(Command::Prompt {
                 id: id.clone(),
                 text,
-                permission_mode,
                 model,
                 configs,
                 mode,
+                read_only_roots,
             })
             .await
             .is_err()
@@ -250,12 +248,12 @@ impl Sessions {
     }
 
     /// Closes agent sessions whose working directory is about to change or be removed.
-    pub fn close_conversation(&self, home_id: &str, conversation_id: &str) -> usize {
+    pub fn close_conversation(&self, workspace_id: &str, conversation_id: &str) -> usize {
         let mut state = lock(&self.inner.state);
         let keys: Vec<SessionKey> = state
             .sessions
             .keys()
-            .filter(|key| key.home == home_id && key.conversation == conversation_id)
+            .filter(|key| key.home == workspace_id && key.conversation == conversation_id)
             .cloned()
             .collect();
         let mut closed = 0;
@@ -274,14 +272,14 @@ impl Sessions {
     /// Snapshots of still-running runs for a Home, optionally filtered by conversation.
     pub fn active_runs(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         conversation_id: Option<&str>,
     ) -> Vec<super::ActiveRunSnapshot> {
         let state = lock(&self.inner.state);
         let mut active = Vec::new();
         for (id, run) in &state.runs {
             if run.terminal
-                || run.key.home != home_id
+                || run.key.home != workspace_id
                 || conversation_id.is_some_and(|want| run.key.conversation != want)
             {
                 continue;
@@ -362,7 +360,7 @@ impl Sessions {
             }
             active.push(super::ActiveRunSnapshot {
                 id: id.clone(),
-                home_id: run.key.home.clone(),
+                workspace_id: run.key.home.clone(),
                 conversation_id: run.key.conversation.clone(),
                 agent_id: run.key.agent.clone(),
                 seq: run.next_seq.saturating_sub(1),

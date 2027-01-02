@@ -237,7 +237,7 @@ test("palette jumps to another branch by title or id", async () => {
   await app.waitFor("id:command-branch-line_dark");
   await app.keyboard.press("enter");
   await app.waitUntil(() => !app.shows("id:command-palette"));
-  await app.waitUntil(() => !joined(app).includes("先说结果：三条分支已经合并"));
+  await app.waitFor("id:message-msg_a2", { state: "gone" });
 });
 
 test("Mod+P finds files by path without mixing in commands or consuming the draft", async () => {

@@ -29,13 +29,13 @@ export interface TopbarProps {
 
 export function Topbar(props: TopbarProps) {
   const store = props.store;
-  const title = () => store.conversation()?.title ?? t("topbar.newChat");
+  const title = () => store.conversation()?.title ?? (store.draftTitle() || t("topbar.newChat"));
   const renameTarget = signal<string | null>(null);
   const parent = () => store.parentOf() ?? store.conversations().find((line) => line.id === store.draftParentId());
   const online = () => store.connection() === "online";
 
   const pathKey = () => {
-    const home = store.homeId() ?? "";
+    const home = store.workspaceId() ?? "";
     const conversation = store.conversationId();
     if (conversation !== null) return `conversation:${home}:${conversation}`;
     const draftParent = store.draftParentId();
@@ -97,7 +97,7 @@ export function Topbar(props: TopbarProps) {
                 <Text class="text-(--size-caption) text-subtle">/</Text>
               </If>
               <If
-                when={store.conversationId() !== null}
+                when={online() && !store.draftParentId() || store.conversationId() !== null}
                 else={
                   <Text
                     class="shrink min-w-0 text-(--size-body) font-semibold text-ink"
@@ -116,7 +116,9 @@ export function Topbar(props: TopbarProps) {
                   onSave={(next) => {
                     const id = renameTarget() ?? store.conversationId();
                     renameTarget.set(null);
-                    return id ? store.renameConversation(id, next) : false;
+                    if (id) return store.renameConversation(id, next);
+                    store.draftTitle.set(next);
+                    return true;
                   }}
                 />
               </If>

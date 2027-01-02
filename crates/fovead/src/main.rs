@@ -320,7 +320,7 @@ mod tests {
             "token": "a".repeat(64),
             "workers": {
                 "repo-inspector": {
-                    "homeId": home.id.clone(),
+                    "workspaceId": home.id.clone(),
                     "repository": repo,
                     "capability": "git.inspect",
                     "pollIntervalMs": 10

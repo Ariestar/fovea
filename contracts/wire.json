@@ -1,6 +1,6 @@
 {
-  "protocolVersion": 1,
-  "supportedProtocolVersions": [1],
+  "protocolVersion": 2,
+  "supportedProtocolVersions": [2],
   "clientCapabilities": ["structuredErrors", "workspaceGeneration"],
   "serverCapabilities": ["structuredErrors", "workspaceGeneration", "replay", "terminals"],
   "errorCodes": [
@@ -14,11 +14,10 @@
     "prompt": [
       "type",
       "id",
-      "homeId",
+      "workspaceId",
       "conversationId",
       "agentId",
       "text",
-      "permissionMode",
       "model",
       "config",
       "mode",

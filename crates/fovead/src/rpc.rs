@@ -47,9 +47,8 @@ fn agent_json(store: &Store, home: &str, agent: &AgentProfile) -> Result<Value> 
     Ok(json!({
         "id": agent.id,
         "name": agent.name,
-        "homeId": home,
+        "workspaceId": home,
         "model": agent.model,
-        "permissionMode": agent.permission_mode,
         "projectId": agent.project_id,
         "executable": agent.executable,
         "adapter": crate::adapters::preset_id_for(std::path::Path::new(&agent.executable)),
@@ -85,10 +84,6 @@ fn line_json_with_scope(line: &Line, scope: Option<&ConversationScope>) -> Resul
         );
         object.insert("model".into(), json!(scope.and_then(|s| s.model.clone())));
         object.insert(
-            "permissionMode".into(),
-            json!(scope.and_then(|s| s.permission_mode.clone())),
-        );
-        object.insert(
             "workspaceGeneration".into(),
             json!(scope.map_or(0, |s| s.workspace_generation)),
         );
@@ -109,7 +104,6 @@ fn run_json(run: &RunRecord) -> Result<Value> {
         "assistantMessageId": run.assistant_message_id,
         "agentId": run.agent_id,
         "model": run.model,
-        "permissionMode": run.permission_mode,
         "status": run.status.as_str(),
         "error": run.error,
         "text": run.text,
@@ -181,7 +175,6 @@ fn run_page_item(run: &RunRecord) -> Result<Value> {
         "assistantMessageId": run.assistant_message_id,
         "agentId": run.agent_id,
         "model": run.model,
-        "permissionMode": run.permission_mode,
         "status": run.status.as_str(),
         "error": run.error.as_deref().filter(|error| error.chars().count() <= 2048),
         "text": "",
@@ -238,7 +231,7 @@ pub fn consolidate_attention_metadata(data_root: &std::path::Path, canonical: &s
                 .context("attention metadata is missing instructionId")?
                 .to_owned();
             if let Some(object) = value.as_object_mut() {
-                object.insert("homeId".into(), Value::String(canonical.to_owned()));
+                object.insert("workspaceId".into(), Value::String(canonical.to_owned()));
             }
             next.insert(format!("{canonical}:{instruction}"), value);
         }
@@ -255,7 +248,7 @@ pub fn consolidate_attention_metadata(data_root: &std::path::Path, canonical: &s
             let Some(object) = item.as_object_mut() else {
                 return false;
             };
-            object.insert("homeId".into(), Value::String(canonical.to_owned()));
+            object.insert("workspaceId".into(), Value::String(canonical.to_owned()));
             let key = (
                 object
                     .get("instructionId")
@@ -281,22 +274,9 @@ pub fn consolidate_attention_metadata(data_root: &std::path::Path, canonical: &s
 pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
     ensure!(params.is_object(), "params must be an object");
     match method {
-        "homes.list" => {
-            let default = store.default_home()?;
-            return Ok(Value::Array(
-                store
-                    .list_homes()
-                    .iter()
-                    .map(|h| json!({"id":h.id,"name":h.name,"isDefault":h.id==default.id}))
-                    .collect(),
-            ));
-        }
-        "homes.create" => {
-            let home = store.create_home(field(&params, "name")?)?;
-            return Ok(json!({"id":home.id,"name":home.name,"isDefault":false}));
-        }
-        "homes.export" => {
-            let home = field(&params, "homeId")?;
+        "session.workspace" => return Ok(json!({"id":store.default_home()?.id})),
+        "backup.export" => {
+            let home = field(&params, "workspaceId")?;
             store.get_home(home)?;
             let file = params
                 .get("path")
@@ -330,7 +310,7 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
         _ => {}
     }
     if method == "attention.deadline.put" {
-        let home = field(&params, "homeId")?.trim().to_owned();
+        let home = field(&params, "workspaceId")?.trim().to_owned();
         let instruction = field(&params, "instructionId")?.trim().to_owned();
         let deadline = params
             .get("deadlineAt")
@@ -347,7 +327,7 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             .unwrap_or_default();
         map.insert(
             format!("{home}:{instruction}"),
-            json!({"homeId":home,"instructionId":instruction,"deadlineAt":deadline}),
+            json!({"workspaceId":home,"instructionId":instruction,"deadlineAt":deadline}),
         );
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&Value::Object(map))?)?;
@@ -355,7 +335,7 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     if method == "attention.deadline.list" {
-        let home = field(&params, "homeId")?.trim();
+        let home = field(&params, "workspaceId")?.trim();
         let path = store.data_root().join("attention_deadlines.json");
         let map: serde_json::Map<String, Value> = std::fs::read(&path)
             .ok()
@@ -363,7 +343,7 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             .unwrap_or_default();
         return Ok(Value::Array(
             map.into_values()
-                .filter(|v| v.get("homeId").and_then(Value::as_str) == Some(home))
+                .filter(|v| v.get("workspaceId").and_then(Value::as_str) == Some(home))
                 .collect(),
         ));
     }
@@ -386,14 +366,14 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
                 .is_some_and(|exp| exp > now)
         });
         if method == "attention.lease.list" {
-            let home = field(&params, "homeId")?.trim();
+            let home = field(&params, "workspaceId")?.trim();
             return Ok(Value::Array(
                 map.into_values()
-                    .filter(|v| v.get("homeId").and_then(Value::as_str) == Some(home))
+                    .filter(|v| v.get("workspaceId").and_then(Value::as_str) == Some(home))
                     .collect(),
             ));
         }
-        let home = field(&params, "homeId")?.trim().to_owned();
+        let home = field(&params, "workspaceId")?.trim().to_owned();
         let instruction = field(&params, "instructionId")?.trim().to_owned();
         let client = field(&params, "clientId")?.trim().to_owned();
         ensure!(
@@ -424,7 +404,7 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
         {
             bail!("attention item is leased by another client");
         }
-        let lease = json!({"homeId":home,"instructionId":instruction,"clientId":client,"expiresAt":now + ttl});
+        let lease = json!({"workspaceId":home,"instructionId":instruction,"clientId":client,"expiresAt":now + ttl});
         map.insert(key, lease.clone());
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&Value::Object(map))?)?;
@@ -432,7 +412,7 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
         return Ok(lease);
     }
     if method == "attention.receipt.put" {
-        let home = field(&params, "homeId")?.trim().to_owned();
+        let home = field(&params, "workspaceId")?.trim().to_owned();
         let instruction = field(&params, "instructionId")?.trim().to_owned();
         let action = field(&params, "action")?.trim().to_owned();
         let version = params.get("version").and_then(Value::as_i64).unwrap_or(0);
@@ -450,14 +430,14 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         if !list.iter().any(|item| {
-            item.get("homeId").and_then(Value::as_str) == Some(home.as_str())
+            item.get("workspaceId").and_then(Value::as_str) == Some(home.as_str())
                 && item.get("instructionId").and_then(Value::as_str) == Some(instruction.as_str())
                 && item.get("action").and_then(Value::as_str) == Some(action.as_str())
                 && item.get("version").and_then(Value::as_i64) == Some(version)
         }) {
             list.push(json!({
                 "id": uuid::Uuid::new_v4().simple().to_string(),
-                "homeId": home,
+                "workspaceId": home,
                 "instructionId": instruction,
                 "action": action,
                 "version": version,
@@ -473,7 +453,7 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
         return Ok(Value::Array(list));
     }
     if method == "attention.receipt.list" {
-        let home = field(&params, "homeId")?.trim();
+        let home = field(&params, "workspaceId")?.trim();
         let path = store.data_root().join("attention_receipts.json");
         let list: Vec<Value> = std::fs::read(&path)
             .ok()
@@ -481,42 +461,11 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             .unwrap_or_default();
         return Ok(Value::Array(
             list.into_iter()
-                .filter(|item| item.get("homeId").and_then(Value::as_str) == Some(home))
+                .filter(|item| item.get("workspaceId").and_then(Value::as_str) == Some(home))
                 .collect(),
         ));
     }
-    if method == "runDiff.put" {
-        let run_id = field(&params, "runId")?.trim().to_owned();
-        let rev = field(&params, "rev")?.trim().to_owned();
-        ensure!(!run_id.is_empty() && run_id.len() <= 200, "invalid run id");
-        ensure!(
-            !rev.is_empty() && rev.len() <= 80,
-            "invalid run snapshot revision"
-        );
-        let target = params.get("params").cloned().unwrap_or_else(|| json!({}));
-        ensure!(target.is_object(), "snapshot target must be an object");
-        let path = store.data_root().join("run_snapshots.json");
-        let mut map: serde_json::Map<String, Value> = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        map.insert(run_id, json!({ "rev": rev, "params": target }));
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(&Value::Object(map))?)?;
-        std::fs::rename(&tmp, &path)?;
-        return Ok(Value::Null);
-    }
-    if method == "runDiff.get" {
-        let run_id = field(&params, "runId")?.trim();
-        ensure!(!run_id.is_empty() && run_id.len() <= 200, "invalid run id");
-        let path = store.data_root().join("run_snapshots.json");
-        let map: serde_json::Map<String, Value> = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        return Ok(map.get(run_id).cloned().unwrap_or(Value::Null));
-    }
-    if method == "homes.import" {
+    if method == "backup.import" {
         let path = field(&params, "path")?.trim();
         ensure!(!path.is_empty(), "import path must not be empty");
         ensure!(
@@ -524,13 +473,9 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             "import path must be absolute"
         );
         let summary = store.import_home_into(path)?;
-        return Ok(json!({
-            "home": {"id": summary.home.id, "name": summary.home.name, "isDefault": summary.became_default},
-            "defaultHomeId": summary.default_home_id,
-            "becameDefault": summary.became_default,
-        }));
+        return Ok(json!({"workspaceId":summary.home.id}));
     }
-    if method == "agents.list" && params.get("homeId").is_none_or(Value::is_null) {
+    if method == "agents.list" && params.get("workspaceId").is_none_or(Value::is_null) {
         let mut agents = Vec::new();
         for home in store.list_homes() {
             for agent in store.list_agents(&home.id)? {
@@ -539,13 +484,9 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
         }
         return Ok(Value::Array(agents));
     }
-    let home = field(&params, "homeId")?;
+    let home = field(&params, "workspaceId")?;
     store.get_home(home)?;
     match method {
-        "homes.setDefault" => {
-            store.set_default_home(home)?;
-            Ok(Value::Null)
-        }
         "projects.list" => Ok(Value::Array(
             store
                 .list_projects(home)?
@@ -596,8 +537,6 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             let args = string_array(&params, "args")?;
             let project_id = optional_string(&params, "projectId")?;
             let model = optional_string(&params, "model")?;
-            let permission_mode =
-                optional_string(&params, "permissionMode")?.unwrap_or_else(|| "ask".to_string());
             let name = field(&params, "name")?;
             let agent = if method == "agents.create" {
                 store.create_agent(
@@ -608,7 +547,6 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
                     &args,
                     project_id.as_deref(),
                     model.as_deref(),
-                    &permission_mode,
                 )?
             } else {
                 store.update_agent(
@@ -619,7 +557,6 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
                     &args,
                     project_id.as_deref(),
                     model.as_deref(),
-                    &permission_mode,
                 )?
             };
             Ok(agent_json(store, home, &agent)?)
@@ -631,6 +568,10 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
         "agents.delete" => {
             store.delete_agent(home, field(&params, "agentId")?)?;
             Ok(Value::Null)
+        }
+        "conversations.scope" => {
+            let line = store.get_line(home, field(&params, "conversationId")?)?;
+            line_json(store, home, &line)
         }
         "conversations.list" => {
             let lines = store.list_lines_with_scopes(home)?;
@@ -655,7 +596,14 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
                 ensure!(params.get("messageIds").is_none(), "context needs a parent");
                 store.create_line(home, title)?
             };
-            line_json(store, home, &line)
+            let scope = store.set_scope(
+                home,
+                &ConversationScope {
+                    line_id: line.id.clone(),
+                    ..Default::default()
+                },
+            )?;
+            line_json_with_scope(&line, Some(&scope))
         }
         "conversations.rename" => {
             let title = field(&params, "title")?;
@@ -722,14 +670,19 @@ pub fn call(store: &mut Store, method: &str, params: Value) -> Result<Value> {
             )?;
             Ok(json!({"id":m.id,"role":m.role.as_str(),"text":m.content}))
         }
+        "runDiff.get" => Ok(json!({"patch":store.run_patch(home, field(&params,"runId")?)?})),
         "runs.list" => {
             let line_id = field(&params, "conversationId")?;
             let request = history::page_request(&params)?;
             let page = store.run_history_page(home, line_id, request.before, request.limit)?;
             let mut kept = Vec::new();
             let mut used = 0usize;
+            let evidence = store.evidence_ids(home, line_id)?;
             for run in page.items.iter().rev() {
-                let item = run_page_item(run)?;
+                let mut item = run_page_item(run)?;
+                if evidence.contains(&run.id) {
+                    item["hasPatch"] = json!(true);
+                }
                 if !push_page_item(&mut kept, &mut used, item)? {
                     break;
                 }

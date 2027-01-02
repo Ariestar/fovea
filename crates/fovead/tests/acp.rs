@@ -64,31 +64,24 @@ fn compile_mock() -> PathBuf {
 struct AgentSpec {
     id: String,
     name: String,
-    home_id: String,
+    workspace_id: String,
     scenario: String,
     model: Option<String>,
-    permission_mode: Option<String>,
 }
 
 impl AgentSpec {
-    fn new(id: &str, home_id: &str, scenario: &str) -> Self {
+    fn new(id: &str, workspace_id: &str, scenario: &str) -> Self {
         Self {
             id: id.to_owned(),
             name: format!("Agent {id}"),
-            home_id: home_id.to_owned(),
+            workspace_id: workspace_id.to_owned(),
             scenario: scenario.to_owned(),
             model: None,
-            permission_mode: None,
         }
     }
 
     fn model(mut self, model: &str) -> Self {
         self.model = Some(model.to_owned());
-        self
-    }
-
-    fn permission_mode(mut self, mode: &str) -> Self {
-        self.permission_mode = Some(mode.to_owned());
         self
     }
 }
@@ -123,7 +116,7 @@ impl Env {
             std::fs::create_dir_all(&scratch).expect("create mock agent dir");
             let mut profile = json!({
                 "name": spec.name,
-                "homeId": spec.home_id,
+                "workspaceId": spec.workspace_id,
                 "executable": self.mock.to_string_lossy().into_owned(),
                 "args": [
                     spec.scenario,
@@ -133,9 +126,6 @@ impl Env {
             });
             if let Some(model) = spec.model {
                 profile["model"] = json!(model);
-            }
-            if let Some(mode) = spec.permission_mode {
-                profile["permissionMode"] = json!(mode);
             }
             profiles.insert(spec.id.clone(), profile);
             agent_dirs.insert(spec.id, scratch);
@@ -196,10 +186,6 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn data_dir(&self) -> PathBuf {
-        self._temp.path().join("data")
-    }
-
     fn agent_dir(&self, id: &str) -> &Path {
         self.agent_dirs
             .get(id)
@@ -259,7 +245,7 @@ impl Client {
             .expect("connect to fovead");
         stream
             .send(WsMessage::text(
-                json!({"type":"auth","token":token,"protocolVersion":1,"capabilities":[]})
+                json!({"type":"auth","token":token,"protocolVersion":2,"capabilities":[]})
                     .to_string(),
             ))
             .await
@@ -272,7 +258,7 @@ impl Client {
         let ready = client.recv_raw().await;
         assert_eq!(
             ready,
-            json!({"type":"ready","protocolVersion":1,"capabilities":[]})
+            json!({"type":"ready","protocolVersion":2,"capabilities":[]})
         );
         client
     }
@@ -345,24 +331,19 @@ impl Client {
 
 fn prompt_frame(
     id: &str,
-    home_id: &str,
+    workspace_id: &str,
     conversation_id: &str,
     agent_id: &str,
     text: &str,
-    permission_mode: Option<&str>,
 ) -> Value {
-    let mut frame = json!({
+    json!({
         "type": "prompt",
         "id": id,
-        "homeId": home_id,
+        "workspaceId": workspace_id,
         "conversationId": conversation_id,
         "agentId": agent_id,
         "text": text
-    });
-    if let Some(mode) = permission_mode {
-        frame["permissionMode"] = json!(mode);
-    }
-    frame
+    })
 }
 
 fn decision_frame(id: &str, request_id: &str, option_id: Option<&str>) -> Value {
@@ -402,21 +383,19 @@ async fn expect_permission(client: &mut Client, run_id: &str) -> (String, Value)
     (request_id, frame)
 }
 
-fn new_line(env: &Env, home_id: &str, title: &str) -> String {
-    env.with_store(|store| store.create_line(home_id, title).unwrap().id)
+fn new_line(env: &Env, workspace_id: &str, title: &str) -> String {
+    env.with_store(|store| store.create_line(workspace_id, title).unwrap().id)
 }
 
 #[tokio::test]
-async fn agents_list_reports_model_and_permission_mode_defaults() {
+async fn agents_list_reports_model_defaults() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
     let temp = env.temp.path().to_path_buf();
     let daemon = env
         .start(vec![
-            AgentSpec::new("plain", &home_id, "basic"),
-            AgentSpec::new("full", &home_id, "basic")
-                .model("claude-opus-5-6")
-                .permission_mode("full_access"),
+            AgentSpec::new("plain", &workspace_id, "basic"),
+            AgentSpec::new("full", &workspace_id, "basic").model("claude-opus-5-6"),
         ])
         .await;
     let mut client = daemon.connect().await;
@@ -428,9 +407,8 @@ async fn agents_list_reports_model_and_permission_mode_defaults() {
         .expect("plain agent listed");
     let plain_dir = temp.join("agent-plain");
     assert_eq!(plain["name"], "Agent plain");
-    assert_eq!(plain["homeId"], home_id);
+    assert_eq!(plain["workspaceId"], workspace_id);
     assert_eq!(plain["model"], Value::Null);
-    assert_eq!(plain["permissionMode"], "ask");
     assert_eq!(
         plain["workspace"],
         json!({"name": "agent-plain", "path": plain_dir.to_string_lossy()})
@@ -449,9 +427,8 @@ async fn agents_list_reports_model_and_permission_mode_defaults() {
         .expect("full agent listed");
     let full_dir = temp.join("agent-full");
     assert_eq!(full["name"], "Agent full");
-    assert_eq!(full["homeId"], home_id);
+    assert_eq!(full["workspaceId"], workspace_id);
     assert_eq!(full["model"], "claude-opus-5-6");
-    assert_eq!(full["permissionMode"], "full_access");
     assert_eq!(
         full["workspace"],
         json!({"name": "agent-full", "path": full_dir.to_string_lossy()})
@@ -461,21 +438,20 @@ async fn agents_list_reports_model_and_permission_mode_defaults() {
 #[tokio::test]
 async fn session_and_run_history_survive_daemon_restart() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
-    let conversation_id = new_line(&env, &home_id, "Restart chat");
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation_id = new_line(&env, &workspace_id, "Restart chat");
     let temp = env.temp.path().to_path_buf();
     let daemon = env
-        .start(vec![AgentSpec::new("resume", &home_id, "resume")])
+        .start(vec![AgentSpec::new("resume", &workspace_id, "resume")])
         .await;
     let mut client = daemon.connect().await;
     client
         .send(prompt_frame(
             "p-restart-1",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "resume",
             "hello before restart",
-            None,
         ))
         .await;
     let events = collect_terminal(&mut client).await;
@@ -486,7 +462,7 @@ async fn session_and_run_history_survive_daemon_restart() {
     let runs = client
         .rpc(
             "runs.list",
-            json!({"homeId": home_id, "conversationId": conversation_id}),
+            json!({"workspaceId": workspace_id, "conversationId": conversation_id}),
         )
         .await;
     let runs = runs["items"].as_array().unwrap();
@@ -503,11 +479,10 @@ async fn session_and_run_history_survive_daemon_restart() {
     client
         .send(prompt_frame(
             "p-restart-2",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "resume",
             "hello after restart",
-            None,
         ))
         .await;
     let events = collect_terminal(&mut client).await;
@@ -521,7 +496,7 @@ async fn session_and_run_history_survive_daemon_restart() {
     let runs = client
         .rpc(
             "runs.list",
-            json!({"homeId": home_id, "conversationId": conversation_id}),
+            json!({"workspaceId": workspace_id, "conversationId": conversation_id}),
         )
         .await;
     assert_eq!(runs["items"].as_array().unwrap().len(), 2);
@@ -532,20 +507,19 @@ async fn session_and_run_history_survive_daemon_restart() {
 #[tokio::test]
 async fn runs_persist_tool_calls_and_plans() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
-    let conversation_id = new_line(&env, &home_id, "Events chat");
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation_id = new_line(&env, &workspace_id, "Events chat");
     let daemon = env
-        .start(vec![AgentSpec::new("events", &home_id, "events")])
+        .start(vec![AgentSpec::new("events", &workspace_id, "events")])
         .await;
     let mut client = daemon.connect().await;
     client
         .send(prompt_frame(
             "p-events",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "events",
             "run tools",
-            None,
         ))
         .await;
     let events = collect_terminal(&mut client).await;
@@ -556,7 +530,7 @@ async fn runs_persist_tool_calls_and_plans() {
     let runs = client
         .rpc(
             "runs.list",
-            json!({"homeId": home_id, "conversationId": conversation_id}),
+            json!({"workspaceId": workspace_id, "conversationId": conversation_id}),
         )
         .await;
     let run = &runs["items"][0];
@@ -578,7 +552,7 @@ async fn runs_persist_tool_calls_and_plans() {
 #[tokio::test]
 async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
     let temp = env.temp.path().to_path_buf();
     let mock = env.mock.clone();
     let project_dir = temp.join("demo-repo");
@@ -616,7 +590,7 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
     let project = client
         .rpc(
             "projects.create",
-            json!({"homeId": home_id, "name": "Demo", "path": project_dir}),
+            json!({"workspaceId": workspace_id, "name": "Demo", "path": project_dir}),
         )
         .await;
     let project_id = project["id"].as_str().unwrap().to_owned();
@@ -626,13 +600,12 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
         .rpc(
             "agents.create",
             json!({
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "name": "Custom Agent",
                 "executable": mock,
                 "args": ["model_config", scratch],
                 "projectId": project_id,
                 "model": "model-1",
-                "permissionMode": "ask"
             }),
         )
         .await;
@@ -643,7 +616,7 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
     let line = client
         .rpc(
             "conversations.create",
-            json!({"homeId": home_id, "title": "Worktree work"}),
+            json!({"workspaceId": workspace_id, "title": "Worktree work"}),
         )
         .await;
     let line_id = line["id"].as_str().unwrap().to_owned();
@@ -651,23 +624,21 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
         .rpc(
             "conversations.bindAgent",
             json!({
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "conversationId": line_id,
                 "agentId": agent_id,
                 "model": "model-2",
-                "permissionMode": "full_access"
             }),
         )
         .await;
     assert_eq!(scope["agentId"], agent_id);
     assert_eq!(scope["model"], "model-2");
-    assert_eq!(scope["permissionMode"], "full_access");
 
     let bound = client
         .rpc(
             "conversations.bindProject",
             json!({
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "conversationId": line_id,
                 "projectId": project_id,
                 "isolate": true
@@ -682,7 +653,7 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
         .rpc(
             "workspace.files",
             json!({
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "agentId": agent_id,
                 "conversationId": line_id,
                 "path": ""
@@ -701,7 +672,7 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
         .rpc(
             "git.status",
             json!({
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "agentId": agent_id,
                 "conversationId": line_id
             }),
@@ -718,11 +689,10 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
 
     let mut prompt = prompt_frame(
         "p-worktree",
-        &home_id,
+        &workspace_id,
         &line_id,
         &agent_id,
         "run inside worktree",
-        None,
     );
     prompt["workspaceGeneration"] = bound["workspaceGeneration"].clone();
     client.send(prompt).await;
@@ -734,14 +704,13 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
     let store = Store::open(temp.join("data")).unwrap();
     assert_eq!(
         store
-            .agent_session(&home_id, &line_id, &agent_id, &worktree)
+            .agent_session(&workspace_id, &line_id, &agent_id, &worktree)
             .unwrap()
             .as_deref(),
         Some("mock-session")
     );
-    let runs = store.list_runs(&home_id, &line_id).unwrap();
+    let runs = store.list_runs(&workspace_id, &line_id).unwrap();
     assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].permission_mode, "full_access");
     assert_eq!(runs[0].model.as_deref(), Some("model-2"));
 
     let old = Path::new(&worktree);
@@ -751,7 +720,7 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
         .rpc(
             "conversations.bindProject",
             json!({
-                "homeId":home_id, "conversationId":line_id, "projectId":project_id, "isolate":false,
+                "workspaceId":workspace_id, "conversationId":line_id, "projectId":project_id, "isolate":false,
                 "workspaceGeneration":bound["workspaceGeneration"]
             }),
         )
@@ -781,7 +750,7 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
     client
         .send(
             json!({"type":"rpc","id":"stale","method":"workspace.create","params":{
-                "homeId":home_id,"conversationId":line_id,"agentId":agent_id,
+                "workspaceId":workspace_id,"conversationId":line_id,"agentId":agent_id,
                 "workspaceGeneration":bound["workspaceGeneration"], "path":"stale.txt"
             }}),
         )
@@ -795,7 +764,7 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
         .rpc(
             "conversations.bindProject",
             json!({
-                "homeId":home_id, "conversationId":line_id, "projectId":project_id, "isolate":false,
+                "workspaceId":workspace_id, "conversationId":line_id, "projectId":project_id, "isolate":false,
                 "worktreePath":worktree, "worktreeBranch":format!("fovea/{line_id}"),
                 "workspaceGeneration":detached["workspaceGeneration"]
             }),
@@ -813,7 +782,7 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
         .rpc(
             "conversations.bindProject",
             json!({
-                "homeId":home_id, "conversationId":line_id,"projectId":project_id,"isolate":true,
+                "workspaceId":workspace_id, "conversationId":line_id,"projectId":project_id,"isolate":true,
                 "workspaceGeneration":selected["workspaceGeneration"]
             }),
         )
@@ -826,16 +795,16 @@ async fn projects_agents_scope_and_worktrees_are_configured_through_rpc() {
 #[tokio::test]
 async fn terminal_streams_output_in_the_configured_agent_workspace() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
     let daemon = env
-        .start(vec![AgentSpec::new("shell", &home_id, "basic")])
+        .start(vec![AgentSpec::new("shell", &workspace_id, "basic")])
         .await;
     let mut client = daemon.connect().await;
     let started = client
         .rpc(
             "terminal.start",
             json!({
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "agentId": "shell",
                 "terminalId": "term-e2e",
                 "cols": 80,
@@ -853,7 +822,7 @@ async fn terminal_streams_output_in_the_configured_agent_workspace() {
     client
         .rpc(
             "terminal.write",
-            json!({"homeId": home_id, "agentId": "shell", "id": "term-e2e", "data": command}),
+            json!({"workspaceId": workspace_id, "agentId": "shell", "id": "term-e2e", "data": command}),
         )
         .await;
 
@@ -875,7 +844,7 @@ async fn terminal_streams_output_in_the_configured_agent_workspace() {
                     "id": "rpc-cpr",
                     "method": "terminal.write",
                     "params": {
-                        "homeId": home_id,
+                        "workspaceId": workspace_id,
                         "agentId": "shell",
                         "id": "term-e2e",
                         "data": "\u{1b}[1;1R"
@@ -889,7 +858,7 @@ async fn terminal_streams_output_in_the_configured_agent_workspace() {
     let closed = client
         .rpc(
             "terminal.close",
-            json!({"homeId": home_id, "agentId": "shell", "id": "term-e2e"}),
+            json!({"workspaceId": workspace_id, "agentId": "shell", "id": "term-e2e"}),
         )
         .await;
     assert_eq!(closed, json!({"closed": true}));
@@ -900,7 +869,7 @@ async fn terminal_streams_output_in_the_configured_agent_workspace() {
             "id": "rpc-foreign-agent",
             "method": "terminal.start",
             "params": {
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "agentId": "missing",
                 "terminalId": "term-foreign",
                 "cols": 80,
@@ -919,12 +888,12 @@ async fn terminal_streams_output_in_the_configured_agent_workspace() {
 }
 
 #[tokio::test]
-async fn ask_mode_permission_allow_deny_cancel_and_recovery() {
+async fn permission_requests_allow_deny_cancel_and_recovery() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
-    let conversation_id = new_line(&env, &home_id, "Permission chat");
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation_id = new_line(&env, &workspace_id, "Permission chat");
     let daemon = env
-        .start(vec![AgentSpec::new("ask", &home_id, "permission")])
+        .start(vec![AgentSpec::new("ask", &workspace_id, "permission")])
         .await;
     let mut client = daemon.connect().await;
 
@@ -932,11 +901,10 @@ async fn ask_mode_permission_allow_deny_cancel_and_recovery() {
     client
         .send(prompt_frame(
             "run-allow",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "ask",
             "write a file",
-            None,
         ))
         .await;
     let (request_id, permission) = expect_permission(&mut client, "run-allow").await;
@@ -971,11 +939,10 @@ async fn ask_mode_permission_allow_deny_cancel_and_recovery() {
     client
         .send(prompt_frame(
             "run-deny",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "ask",
             "write a file",
-            None,
         ))
         .await;
     let (deny_request_id, _) = expect_permission(&mut client, "run-deny").await;
@@ -1017,11 +984,10 @@ async fn ask_mode_permission_allow_deny_cancel_and_recovery() {
     client
         .send(prompt_frame(
             "run-reject",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "ask",
             "write a file",
-            Some("ask"),
         ))
         .await;
     let (reject_request_id, _) = expect_permission(&mut client, "run-reject").await;
@@ -1044,11 +1010,10 @@ async fn ask_mode_permission_allow_deny_cancel_and_recovery() {
     client
         .send(prompt_frame(
             "run-cancel",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "ask",
             "write a file",
-            None,
         ))
         .await;
     let _ = expect_permission(&mut client, "run-cancel").await;
@@ -1066,11 +1031,10 @@ async fn ask_mode_permission_allow_deny_cancel_and_recovery() {
     client
         .send(prompt_frame(
             "run-after",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "ask",
             "write a file",
-            None,
         ))
         .await;
     let (after_request_id, _) = expect_permission(&mut client, "run-after").await;
@@ -1091,159 +1055,21 @@ async fn ask_mode_permission_allow_deny_cancel_and_recovery() {
 }
 
 #[tokio::test]
-async fn full_access_auto_allows_from_profile_and_prompt_override() {
-    let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
-    let conversation_id = new_line(&env, &home_id, "Access chat");
-    let daemon = env
-        .start(vec![
-            AgentSpec::new("full", &home_id, "permission").permission_mode("full_access"),
-            AgentSpec::new("always", &home_id, "permission_always").permission_mode("full_access"),
-            AgentSpec::new("ask", &home_id, "permission"),
-        ])
-        .await;
-    let mut client = daemon.connect().await;
-
-    // Profile-level FullAccess selects allow_once.
-    client
-        .send(prompt_frame(
-            "full-profile",
-            &home_id,
-            &conversation_id,
-            "full",
-            "write",
-            None,
-        ))
-        .await;
-    assert_eq!(
-        collect_terminal(&mut client).await,
-        vec![
-            json!({"type":"delta","id":"full-profile","seq":1,"text":"permission:allowed"}),
-            json!({"type":"done","id":"full-profile","seq":2}),
-        ]
-    );
-
-    // FullAccess falls back to allow_always when allow_once is absent.
-    client
-        .send(prompt_frame(
-            "full-always",
-            &home_id,
-            &conversation_id,
-            "always",
-            "write",
-            None,
-        ))
-        .await;
-    assert_eq!(
-        collect_terminal(&mut client).await,
-        vec![
-            json!({"type":"delta","id":"full-always","seq":1,"text":"permission:allowed:allow-always"}),
-            json!({"type":"done","id":"full-always","seq":2}),
-        ]
-    );
-
-    // Explicit per-prompt FullAccess overrides the Ask profile for that run only.
-    client
-        .send(prompt_frame(
-            "full-override",
-            &home_id,
-            &conversation_id,
-            "ask",
-            "write",
-            Some("full_access"),
-        ))
-        .await;
-    assert_eq!(
-        collect_terminal(&mut client).await,
-        vec![
-            json!({"type":"delta","id":"full-override","seq":1,"text":"permission:allowed"}),
-            json!({"type":"done","id":"full-override","seq":2}),
-        ]
-    );
-
-    // Explicit Ask similarly overrides a FullAccess profile for one run.
-    client
-        .send(prompt_frame(
-            "ask-override",
-            &home_id,
-            &conversation_id,
-            "full",
-            "write",
-            Some("ask"),
-        ))
-        .await;
-    let (request_id, _) = expect_permission(&mut client, "ask-override").await;
-    client.expect_silent(Duration::from_millis(150)).await;
-    client
-        .send(decision_frame("permission-frame-ask", &request_id, None))
-        .await;
-    assert_eq!(
-        collect_terminal(&mut client).await,
-        vec![
-            json!({"type":"delta","id":"ask-override","seq":2,"text":"permission:denied"}),
-            json!({"type":"done","id":"ask-override","seq":3}),
-        ]
-    );
-
-    // The next prompt on the same session is back to Ask and must wait.
-    client
-        .send(prompt_frame(
-            "ask-again",
-            &home_id,
-            &conversation_id,
-            "ask",
-            "write",
-            None,
-        ))
-        .await;
-    let (request_id, _) = expect_permission(&mut client, "ask-again").await;
-    client.expect_silent(Duration::from_millis(150)).await;
-    client
-        .send(decision_frame("ask-again", &request_id, None))
-        .await;
-    assert_eq!(
-        collect_terminal(&mut client).await,
-        vec![
-            json!({"type":"delta","id":"ask-again","seq":2,"text":"permission:denied"}),
-            json!({"type":"done","id":"ask-again","seq":3}),
-        ]
-    );
-
-    // Invalid permissionMode is rejected as an invalid request.
-    client
-        .send(prompt_frame(
-            "bad-mode",
-            &home_id,
-            &conversation_id,
-            "ask",
-            "write",
-            Some("yolo"),
-        ))
-        .await;
-    let error = client.next().await;
-    assert_eq!(error["type"], "error");
-    assert_eq!(error["id"], "bad-mode");
-    assert_eq!(error["message"], "invalid request");
-    assert!(error.get("seq").is_none());
-}
-
-#[tokio::test]
 async fn structured_tool_plan_events_and_resume_replay() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
-    let conversation_id = new_line(&env, &home_id, "Events chat");
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation_id = new_line(&env, &workspace_id, "Events chat");
     let daemon = env
-        .start(vec![AgentSpec::new("events", &home_id, "events")])
+        .start(vec![AgentSpec::new("events", &workspace_id, "events")])
         .await;
     let mut client = daemon.connect().await;
     client
         .send(prompt_frame(
             "run-events",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "events",
             "do work",
-            None,
         ))
         .await;
     let events = collect_terminal(&mut client).await;
@@ -1292,20 +1118,19 @@ async fn structured_tool_plan_events_and_resume_replay() {
 #[tokio::test]
 async fn permission_request_survives_disconnect_and_resume() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
-    let conversation_id = new_line(&env, &home_id, "Resume permission");
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation_id = new_line(&env, &workspace_id, "Resume permission");
     let daemon = env
-        .start(vec![AgentSpec::new("ask", &home_id, "permission")])
+        .start(vec![AgentSpec::new("ask", &workspace_id, "permission")])
         .await;
     let mut first = daemon.connect().await;
     first
         .send(prompt_frame(
             "run-resume",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "ask",
             "write",
-            None,
         ))
         .await;
     let (request_id, permission) = expect_permission(&mut first, "run-resume").await;
@@ -1335,7 +1160,7 @@ async fn permission_request_survives_disconnect_and_resume() {
 #[tokio::test]
 async fn selected_context_is_injected_into_agent_prompt_only() {
     let env = Env::new();
-    let (home_id, child_id, root_id) = env.with_store(|store| {
+    let (workspace_id, child_id, root_id) = env.with_store(|store| {
         let home = store.default_home().unwrap();
         let parent = store.create_line(&home.id, "Parent").unwrap();
         store
@@ -1368,18 +1193,17 @@ async fn selected_context_is_injected_into_agent_prompt_only() {
         (home.id, child.id, root.id)
     });
     let daemon = env
-        .start(vec![AgentSpec::new("basic", &home_id, "basic")])
+        .start(vec![AgentSpec::new("basic", &workspace_id, "basic")])
         .await;
     let mut client = daemon.connect().await;
 
     client
         .send(prompt_frame(
             "root-run",
-            &home_id,
+            &workspace_id,
             &root_id,
             "basic",
             "ROOT_ORIGINAL",
-            None,
         ))
         .await;
     assert_eq!(
@@ -1396,11 +1220,10 @@ async fn selected_context_is_injected_into_agent_prompt_only() {
     client
         .send(prompt_frame(
             "child-run",
-            &home_id,
+            &workspace_id,
             &child_id,
             "basic",
             "CHILD_ORIGINAL",
-            None,
         ))
         .await;
     assert_eq!(
@@ -1430,7 +1253,7 @@ CHILD_ORIGINAL";
     let messages = client
         .rpc(
             "messages.list",
-            json!({"homeId":home_id,"conversationId":child_id}),
+            json!({"workspaceId":workspace_id,"conversationId":child_id}),
         )
         .await;
     let messages = messages["items"].as_array().unwrap();
@@ -1458,13 +1281,13 @@ CHILD_ORIGINAL";
 #[tokio::test]
 async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
-    let conv1 = new_line(&env, &home_id, "Conversation one");
-    let conv2 = new_line(&env, &home_id, "Conversation two");
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conv1 = new_line(&env, &workspace_id, "Conversation one");
+    let conv2 = new_line(&env, &workspace_id, "Conversation two");
     let daemon = env
         .start(vec![
-            AgentSpec::new("hold", &home_id, "long"),
-            AgentSpec::new("basic", &home_id, "basic"),
+            AgentSpec::new("hold", &workspace_id, "long"),
+            AgentSpec::new("basic", &workspace_id, "basic"),
         ])
         .await;
     // Concurrent writable tasks require a real Git checkout to isolate into.
@@ -1493,32 +1316,55 @@ async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected
     // Two agents on different conversations both hold their first prompt open.
     client
         .send(prompt_frame(
-            "hold-a", &home_id, &conv1, "hold", "hold", None,
+            "hold-a",
+            &workspace_id,
+            &conv1,
+            "hold",
+            "hold",
         ))
         .await;
     client.expect_silent(Duration::from_millis(150)).await;
     client
         .send(prompt_frame(
-            "hold-b", &home_id, &conv2, "hold", "hold", None,
+            "hold-b",
+            &workspace_id,
+            &conv2,
+            "hold",
+            "hold",
         ))
         .await;
     client.expect_silent(Duration::from_millis(150)).await;
 
     // The second independent task was moved into its own registered worktree.
-    let second_scope = {
-        let store = Store::open(daemon.data_dir()).expect("reopen store");
-        store
-            .get_scope(&home_id, &conv2)
-            .unwrap()
-            .expect("conv2 scope")
-    };
-    let isolated = second_scope.worktree_path.expect("conv2 isolated worktree");
-    assert_ne!(PathBuf::from(&isolated), shared.canonicalize().unwrap());
-    assert!(PathBuf::from(&isolated).is_dir());
+    let second_scope = timeout(Duration::from_secs(8), async {
+        loop {
+            let lines = client
+                .rpc("conversations.list", json!({"workspaceId":workspace_id}))
+                .await;
+            let task = lines
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|line| line["id"] == conv2)
+                .unwrap();
+            if task["worktreePath"].is_string() {
+                break task.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("isolated scope was not published");
+    let isolated = PathBuf::from(second_scope["worktreePath"].as_str().unwrap());
+    assert_ne!(
+        isolated.canonicalize().unwrap(),
+        shared.canonicalize().unwrap()
+    );
+    assert!(isolated.join(".git").is_file());
 
     // A different agent on the first conversation is not blocked by the held runs.
     client
-        .send(prompt_frame("quick", &home_id, &conv1, "basic", "hi", None))
+        .send(prompt_frame("quick", &workspace_id, &conv1, "basic", "hi"))
         .await;
     assert_eq!(
         collect_terminal(&mut client).await,
@@ -1533,11 +1379,10 @@ async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected
     client
         .send(prompt_frame(
             "hold-busy",
-            &home_id,
+            &workspace_id,
             &conv1,
             "hold",
             "second",
-            None,
         ))
         .await;
     let busy = client.next().await;
@@ -1550,8 +1395,8 @@ async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected
     assert!(busy.get("seq").is_none());
 
     // A duplicate run id is rejected even on an idle key.
-    let mut duplicate_prompt = prompt_frame("hold-a", &home_id, &conv2, "basic", "duplicate", None);
-    duplicate_prompt["workspaceGeneration"] = json!(second_scope.workspace_generation);
+    let mut duplicate_prompt = prompt_frame("hold-a", &workspace_id, &conv2, "basic", "duplicate");
+    duplicate_prompt["workspaceGeneration"] = second_scope["workspaceGeneration"].clone();
     client.send(duplicate_prompt).await;
     let duplicate = client.next().await;
     assert_eq!(duplicate["type"], "error");
@@ -1579,7 +1424,11 @@ async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected
     // second prompt with chunk-2 right away.
     client
         .send(prompt_frame(
-            "hold-a2", &home_id, &conv1, "hold", "again", None,
+            "hold-a2",
+            &workspace_id,
+            &conv1,
+            "hold",
+            "again",
         ))
         .await;
     assert_eq!(
@@ -1602,21 +1451,20 @@ async fn multiple_agents_run_concurrently_and_busy_or_duplicate_ids_are_rejected
 #[tokio::test]
 async fn rejected_prompts_do_not_persist_phantom_user_messages() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
-    let conversation = new_line(&env, &home_id, "Conversation");
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation = new_line(&env, &workspace_id, "Conversation");
     let daemon = env
-        .start(vec![AgentSpec::new("hold", &home_id, "long")])
+        .start(vec![AgentSpec::new("hold", &workspace_id, "long")])
         .await;
     let mut client = daemon.connect().await;
 
     client
         .send(prompt_frame(
             "held",
-            &home_id,
+            &workspace_id,
             &conversation,
             "hold",
             "first prompt",
-            None,
         ))
         .await;
     client.expect_silent(Duration::from_millis(150)).await;
@@ -1625,11 +1473,10 @@ async fn rejected_prompts_do_not_persist_phantom_user_messages() {
     client
         .send(prompt_frame(
             "busy-run",
-            &home_id,
+            &workspace_id,
             &conversation,
             "hold",
             "BUSY_REJECTED",
-            None,
         ))
         .await;
     let busy = client.next().await;
@@ -1641,11 +1488,10 @@ async fn rejected_prompts_do_not_persist_phantom_user_messages() {
     client
         .send(prompt_frame(
             "held",
-            &home_id,
+            &workspace_id,
             &conversation,
             "hold",
             "DUPLICATE_REJECTED",
-            None,
         ))
         .await;
     let duplicate = client.next().await;
@@ -1661,7 +1507,7 @@ async fn rejected_prompts_do_not_persist_phantom_user_messages() {
     let messages = client
         .rpc(
             "messages.list",
-            json!({"homeId":home_id,"conversationId":conversation}),
+            json!({"workspaceId":workspace_id,"conversationId":conversation}),
         )
         .await;
     let texts: Vec<&str> = messages["items"]
@@ -1684,19 +1530,39 @@ async fn rejected_prompts_do_not_persist_phantom_user_messages() {
 #[tokio::test]
 async fn prompt_applies_model_config_and_mode_before_running() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
-    let conversation_id = new_line(&env, &home_id, "Tuned chat");
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation_id = new_line(&env, &workspace_id, "Tuned chat");
     let daemon = env
-        .start(vec![AgentSpec::new("tuned", &home_id, "model_config")])
+        .start(vec![AgentSpec::new("tuned", &workspace_id, "model_config")])
         .await;
     let mut client = daemon.connect().await;
+    let catalog = client
+        .rpc(
+            "agents.models",
+            json!({"workspaceId":workspace_id,"agentId":"tuned","conversationId":conversation_id}),
+        )
+        .await;
+    assert!(
+        catalog["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["value"] == "model-2")
+    );
+    assert!(daemon.prompt_texts("tuned").is_empty());
+    let history = client
+        .rpc(
+            "runs.list",
+            json!({"workspaceId":workspace_id,"conversationId":conversation_id}),
+        )
+        .await;
+    assert_eq!(history["items"], json!([]));
     let mut frame = prompt_frame(
         "run-tuned",
-        &home_id,
+        &workspace_id,
         &conversation_id,
         "tuned",
         "hello",
-        None,
     );
     frame["model"] = json!("model-2");
     frame["config"] = json!([{"id":"thought_level","value":"high"}]);
@@ -1725,20 +1591,19 @@ async fn prompt_applies_model_config_and_mode_before_running() {
 #[tokio::test]
 async fn reset_session_clears_stored_acp_session_and_next_prompt_starts_fresh() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
-    let conversation_id = new_line(&env, &home_id, "Reset chat");
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation_id = new_line(&env, &workspace_id, "Reset chat");
     let daemon = env
-        .start(vec![AgentSpec::new("fresh", &home_id, "basic")])
+        .start(vec![AgentSpec::new("fresh", &workspace_id, "basic")])
         .await;
     let mut client = daemon.connect().await;
     client
         .send(prompt_frame(
             "run-before-reset",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "fresh",
             "first",
-            None,
         ))
         .await;
     let events = collect_terminal(&mut client).await;
@@ -1750,7 +1615,7 @@ async fn reset_session_clears_stored_acp_session_and_next_prompt_starts_fresh() 
         let store = Store::open(&data_dir).expect("open store to inspect session id");
         assert_eq!(
             store
-                .agent_session(&home_id, &conversation_id, "fresh", &cwd)
+                .agent_session(&workspace_id, &conversation_id, "fresh", &cwd)
                 .unwrap()
                 .as_deref(),
             Some("mock-session")
@@ -1761,7 +1626,7 @@ async fn reset_session_clears_stored_acp_session_and_next_prompt_starts_fresh() 
         .rpc(
             "conversations.resetSession",
             json!({
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "conversationId": conversation_id,
                 "agentId": "fresh"
             }),
@@ -1772,7 +1637,7 @@ async fn reset_session_clears_stored_acp_session_and_next_prompt_starts_fresh() 
         let store = Store::open(&data_dir).expect("open store after reset");
         assert_eq!(
             store
-                .agent_session(&home_id, &conversation_id, "fresh", &cwd)
+                .agent_session(&workspace_id, &conversation_id, "fresh", &cwd)
                 .unwrap(),
             None
         );
@@ -1781,11 +1646,10 @@ async fn reset_session_clears_stored_acp_session_and_next_prompt_starts_fresh() 
     client
         .send(prompt_frame(
             "run-after-reset",
-            &home_id,
+            &workspace_id,
             &conversation_id,
             "fresh",
             "second",
-            None,
         ))
         .await;
     let events = collect_terminal(&mut client).await;
@@ -1796,10 +1660,10 @@ async fn reset_session_clears_stored_acp_session_and_next_prompt_starts_fresh() 
 #[tokio::test]
 async fn durable_queue_runs_after_the_client_disconnects_and_pauses_on_scope_drift() {
     let env = Env::new();
-    let home_id = env.with_store(|store| store.default_home().unwrap().id);
-    let conversation = new_line(&env, &home_id, "Queue without client");
+    let workspace_id = env.with_store(|store| store.default_home().unwrap().id);
+    let conversation = new_line(&env, &workspace_id, "Queue without client");
     let daemon = env
-        .start(vec![AgentSpec::new("basic", &home_id, "basic")])
+        .start(vec![AgentSpec::new("basic", &workspace_id, "basic")])
         .await;
     let mut client = daemon.connect().await;
     let queued = client
@@ -1807,11 +1671,10 @@ async fn durable_queue_runs_after_the_client_disconnects_and_pauses_on_scope_dri
             "queue.enqueue",
             json!({
                 "id": "queued-follow-up",
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "conversationId": conversation,
                 "agentId": "basic",
                 "text": "run while detached",
-                "permissionMode": "ask",
                 "workspaceGeneration": 0
             }),
         )
@@ -1836,7 +1699,9 @@ async fn durable_queue_runs_after_the_client_disconnects_and_pauses_on_scope_dri
     let mut client = daemon.connect().await;
     timeout(Duration::from_secs(3), async {
         loop {
-            let remaining = client.rpc("queue.list", json!({"homeId": home_id})).await;
+            let remaining = client
+                .rpc("queue.list", json!({"workspaceId": workspace_id}))
+                .await;
             if remaining["items"] == json!([]) {
                 break;
             }
@@ -1850,11 +1715,10 @@ async fn durable_queue_runs_after_the_client_disconnects_and_pauses_on_scope_dri
             "queue.enqueue",
             json!({
                 "id": "drifted-queued",
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "conversationId": conversation,
                 "agentId": "basic",
                 "text": "must pause",
-                "permissionMode": "ask",
                 "workspaceGeneration": 99
             }),
         )
@@ -1862,7 +1726,9 @@ async fn durable_queue_runs_after_the_client_disconnects_and_pauses_on_scope_dri
     assert_eq!(drift["id"], "drifted-queued");
     timeout(Duration::from_secs(3), async {
         loop {
-            let listed = client.rpc("queue.list", json!({"homeId": home_id})).await;
+            let listed = client
+                .rpc("queue.list", json!({"workspaceId": workspace_id}))
+                .await;
             if listed["items"][0]["paused"] == true {
                 assert!(
                     listed["items"][0]["reason"]

@@ -5,7 +5,7 @@ import { parseActiveRun, RunRuntime } from "./runs";
 function makeRun(id: string, overrides: Partial<Run> = {}): Run {
   return {
     id,
-    homeId: "home-1",
+    workspaceId: "home-1",
     conversationId: "conv-1",
     agentId: "agent-a",
     agentName: "Agent A",
@@ -126,7 +126,7 @@ test("parseActiveRun reads every valid snapshot and rejects malformed entries", 
       ],
     },
     {
-      homeId: "home-1",
+      workspaceId: "home-1",
       agentName: (agentId) => `Name ${agentId}`,
       now: 10,
     },
@@ -141,7 +141,7 @@ test("parseActiveRun reads every valid snapshot and rejects malformed entries", 
     parseActiveRun(
       { id: "run-1", agentId: "agent-a", seq: -1 },
       {
-        homeId: "home-1",
+        workspaceId: "home-1",
         agentName: (agentId) => agentId,
         now: 10,
       },

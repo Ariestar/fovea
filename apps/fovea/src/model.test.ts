@@ -151,30 +151,23 @@ test("keys split and dedupe keeps order", () => {
   expect(dedupeMessages(messages).length).toBe(2);
 });
 
-test("maps Agent model and permission mode from agents.list", () => {
+test("maps Agent model from agents.list and ignores removed permission fields", () => {
   const agent = toAgent({
     id: "a1",
     name: "Claude Code",
-    homeId: "h1",
+    workspaceId: "h1",
     model: "claude-sonnet-5-6",
     permissionMode: "ask",
   });
   expect(agent).toEqual({
     id: "a1",
     name: "Claude Code",
-    homeId: "h1",
+    workspaceId: "h1",
     model: "claude-sonnet-5-6",
-    permissionMode: "ask",
   });
   expect(toAgent({ id: "a2", name: "Reviewer", permissionMode: "full_access" })).toEqual({
     id: "a2",
     name: "Reviewer",
-    permissionMode: "full_access",
-  });
-  // Unknown or missing modes stay undeclared; they are never treated as ask.
-  expect(toAgent({ id: "a3", name: "Old", permissionMode: "custom" })).toEqual({
-    id: "a3",
-    name: "Old",
   });
 });
 
@@ -232,7 +225,7 @@ test("duplicate permission events keep the pending decision state", () => {
 function instructionWire(id: string, status: string, reason: string | null, extra: Record<string, unknown> = {}) {
   return {
     id,
-    homeId: "h1",
+    workspaceId: "h1",
     title: `指令 ${id}`,
     description: null,
     requiredCapability: null,
@@ -261,7 +254,7 @@ function instructionWire(id: string, status: string, reason: string | null, extr
 
 test("attention parsing keeps the backend groups, counts, criteria and rejects broken data", () => {
   const wire = {
-    homeId: "h1",
+    workspaceId: "h1",
     needsHuman: [instructionWire("i1", "needsHuman", "permissionRequired", {
       neededCapability: "doc.update",
       detail: "capability 'doc.update' has not been granted",
@@ -285,14 +278,14 @@ test("attention parsing keeps the backend groups, counts, criteria and rejects b
 
   // Unknown statuses or malformed group arrays are dropped, never invented.
   expect(toInstruction(instructionWire("bad", "mystery", null))).toBe(null);
-  expect(toAttention({ homeId: "h1", needsHuman: [], counts: {} })).toBe(null);
-  expect(toAttention({ homeId: "h1", needsHuman: [instructionWire("bad", "mystery", null)], machine: [], settled: [] })).toBe(null);
+  expect(toAttention({ workspaceId: "h1", needsHuman: [], counts: {} })).toBe(null);
+  expect(toAttention({ workspaceId: "h1", needsHuman: [instructionWire("bad", "mystery", null)], machine: [], settled: [] })).toBe(null);
 });
 
 test("fresh backend instructions regroup a snapshot and preserve human priority", () => {
   const base = toAttention(
     {
-      homeId: "h1",
+      workspaceId: "h1",
       needsHuman: [instructionWire("p", "needsHuman", "permissionRequired")],
       machine: [instructionWire("m", "waitingMachine", "conditionsPending")],
       settled: [],

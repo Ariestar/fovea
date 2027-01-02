@@ -8,7 +8,7 @@ import type {
   RunNote,
 } from "../../model";
 import { FoveaStore } from "../../store";
-import { conversationRows } from "./rows";
+import { activityExpanded, conversationRows, runHasFailure } from "./rows";
 import type { RowSource } from "./rows";
 
 class CountingStore extends FoveaStore {
@@ -24,15 +24,15 @@ class CountingStore extends FoveaStore {
     });
   }
 
-  override messagesFor(homeId: string, conversationId: string): ChatMessage[] {
+  override messagesFor(workspaceId: string, conversationId: string): ChatMessage[] {
     this.historyReads += 1;
-    return super.messagesFor(homeId, conversationId);
+    return super.messagesFor(workspaceId, conversationId);
   }
 }
 
 function makeStore(messages: ChatMessage[]): CountingStore {
   const store = new CountingStore();
-  store.homeId.set("h1");
+  store.workspaceId.set("h1");
   store.conversationId.set("c1");
   store.messages.set({ "h1:c1": messages });
   const line: Conversation = {
@@ -49,7 +49,7 @@ function makeStore(messages: ChatMessage[]): CountingStore {
 function activeRun(id: string, text: string, conversationId = "c1"): Run {
   return {
     id,
-    homeId: "h1",
+    workspaceId: "h1",
     conversationId,
     agentId: "a1",
     agentName: "Agent",
@@ -72,7 +72,6 @@ function persistedRun(id: string, extra: Partial<PersistedRun> = {}): PersistedR
     assistantMessageId: null,
     agentId: "a1",
     model: null,
-    permissionMode: "ask",
     status: "completed",
     error: null,
     text: "",
@@ -347,7 +346,7 @@ test("Child execution tracks stream, isolate homes and reconcile persisted resul
   run.plan = [{ content: "Verify" }];
   run.permissions = [{ requestId: "write", title: "Save?", busy: false, options: [], pendingOptionId: null, error: null }];
   store.runDiffReady.set({ child: true });
-  store.runs.set({ child: run, foreign: { ...run, id: "foreign", homeId: "other" } });
+  store.runs.set({ child: run, foreign: { ...run, id: "foreign", workspaceId: "other" } });
   const complete = persistedRun("child", { conversationId: "branch", text: "final" });
   store.persistedRuns.set({ "h1:branch": [complete] });
   const rows = conversationRows(store, () => new Set(["branch"]), () => new Set(["branch"]));
@@ -429,4 +428,70 @@ test("Nested steps never rejoin an unrelated live run", () => {
   expect(step.track?.nestRejoin).toBeUndefined();
   expect(rows.at(5).kind).toBe("run");
   expect(rows.at(5).track).toBeUndefined();
+});
+
+test("execution lifecycle surfaces approvals and failures unless the user chose", () => {
+  const run = activeRun("live", "");
+  run.tools = [
+    { callId: "read", title: "Read", status: "running" },
+    { callId: "test", title: "Test", status: "pending" },
+  ];
+  expect(activityExpanded({}, run.id, true, run)).toBe(false);
+
+  run.permissions = [{
+    requestId: "write",
+    title: "Save?",
+    busy: false,
+    options: [],
+    pendingOptionId: null,
+    error: null,
+  }];
+  expect(activityExpanded({}, run.id, true, run)).toBe(true);
+  expect(activityExpanded({ "activity:live": false }, run.id, true, run)).toBe(false);
+
+  run.permissions = [];
+  run.tools = [
+    { callId: "test", title: "Test", status: "failed" },
+    { callId: "read", title: "Read", status: "completed" },
+  ];
+  expect(runHasFailure(run)).toBe(true);
+  expect(activityExpanded({}, run.id, true, run)).toBe(true);
+  expect(activityExpanded({ "activity:live": false }, run.id, true, run)).toBe(false);
+
+  const done = persistedRun("done", {
+    status: "completed",
+    tools: [{ callId: "read", title: "Read", status: "completed" }],
+  });
+  expect(activityExpanded({}, done.id, false, done)).toBe(false);
+  expect(activityExpanded({ "activity:done": true }, done.id, false, done)).toBe(true);
+});
+
+test("approval rows expand a many-step live run without rebuilding history", () => {
+  const store = makeStore(threeMessages);
+  const run = activeRun("live", "answer");
+  run.tools = [
+    { callId: "read", title: "Read", status: "completed" },
+    { callId: "test", title: "Test", status: "running" },
+  ];
+  store.runs.set({ live: run });
+  const rows = conversationRows(store);
+  const collapsed = rows();
+  const historyReads = store.historyReads;
+  expect(keys(collapsed)).toEqual(["m1", "m2", "m3", "run-live"]);
+
+  run.permissions = [{
+    requestId: "write",
+    title: "Save?",
+    busy: false,
+    options: [],
+    pendingOptionId: null,
+    error: null,
+  }];
+  store.runs.set({ live: { ...run } });
+  const expanded = rows();
+  expect(store.historyReads).toBe(historyReads);
+  expect(keys(expanded)).toEqual([
+    "m1", "m2", "m3",
+    "activity-live", "step-live-tool-read", "step-live-tool-test", "run-live",
+  ]);
 });

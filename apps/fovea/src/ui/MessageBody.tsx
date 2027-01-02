@@ -4,13 +4,13 @@ import { t } from "nsh/i18n";
 
 /** Reading typography of message bodies, built on the theme's semantic tokens. */
 const prose = "text-(--size-reading) leading-[1.6]";
-const section = "text-(--size-title) leading-[1.4] font-semibold text-ink";
+const section = "text-(--size-title) leading-[1.35] font-semibold text-ink";
 const minorHeading = "text-(--size-reading) leading-[1.4] font-semibold text-ink";
-const CLASSES = {
+const BASE_CLASSES = {
   root: `${prose} text-ink`,
   paragraph: `${prose} text-ink`,
   heading: section,
-  heading1: "text-(--size-heading) leading-[1.25] font-semibold text-ink",
+  heading1: section,
   heading2: section,
   heading3: minorHeading,
   heading4: minorHeading,
@@ -22,7 +22,7 @@ const CLASSES = {
   listItem: prose,
   listMarker: "text-subtle",
   code: "rounded-(--radius-control) bg-surface px-1 font-mono text-(--size-label) text-ink",
-  codeBlock: "rounded-(--radius-control) border border-rule-soft bg-surface",
+  codeBlock: "w-full min-w-0 rounded-(--radius-control) border border-rule-soft bg-surface",
   codeBlockCode: "font-mono text-(--size-label) leading-[1.5] text-ink",
   strong: "font-semibold text-ink",
   emphasis: "italic",
@@ -33,6 +33,11 @@ const CLASSES = {
   rule: "border-rule",
   summary: "text-(--size-label) text-ink",
   footnotes: "text-(--size-caption) text-muted-foreground",
+};
+const USER_CLASSES = {
+  ...BASE_CLASSES,
+  root: `${prose} font-medium text-ink`,
+  paragraph: `${prose} font-medium text-ink`,
 };
 
 const OPTIONS = { preserveLineBreaks: true };
@@ -53,13 +58,15 @@ export function MessageBody(props: {
    * start on the message body. Text stays selectable and copyable by keyboard.
    */
   onContextMenu?: (event: ContextMenuEvent) => void;
+  /** User speech carries one quiet weight step above the assistant reply. */
+  emphasis?: boolean;
 }) {
   return (
     <TextView
       markdown={props.text()}
       selectable
       options={props.streaming ? STREAM_OPTIONS : OPTIONS}
-      classes={CLASSES}
+      classes={props.emphasis ? USER_CLASSES : BASE_CLASSES}
       codeBlockActions={copyActions()}
       contextMenu={props.onContextMenu ? [] : copyActions()}
       onContextMenu={props.onContextMenu}

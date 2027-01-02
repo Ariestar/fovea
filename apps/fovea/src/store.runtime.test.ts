@@ -68,7 +68,7 @@ test("restores every active run by id with independent approval and cancellation
   fake.setActiveRuns("home_studio", "line_attention", [
     {
       id: "run-a",
-      homeId: "home_studio",
+      workspaceId: "home_studio",
       conversationId: "line_attention",
       agentId: "agent_claude",
       seq: 2,
@@ -85,7 +85,7 @@ test("restores every active run by id with independent approval and cancellation
     },
     {
       id: "run-b",
-      homeId: "home_studio",
+      workspaceId: "home_studio",
       conversationId: "line_attention",
       agentId: "agent_review",
       seq: 5,
@@ -121,7 +121,7 @@ test("restores every active run by id with independent approval and cancellation
   expect(pending.length).toBe(2);
   expect(pending.map((item) => item.requestId).sort()).toEqual(["req-a", "req-b"]);
   expect(pending.find((item) => item.requestId === "req-a")).toMatchObject({
-    homeId: "home_studio",
+    workspaceId: "home_studio",
     conversationId: "line_attention",
     conversationTitle: "Attention shell",
     runId: "run-a",
@@ -153,7 +153,6 @@ test("queued prompts advance without focus and keep their frozen target", async 
   store.setAgentConfig("thought_level", "high");
   store.setAgentMode("plan");
   expect(await store.setModel("model-2")).toBe(true);
-  expect(await store.setPermissionMode("full_access")).toBe(true);
 
   expect(await store.send("第一段")).toBe("prompted");
   expect(await store.send("接着做")).toBe("queued");
@@ -161,10 +160,9 @@ test("queued prompts advance without focus and keep their frozen target", async 
   expect(queued.length).toBe(1);
   expect(queued[0].paused).toBe(false);
   expect(queued[0].target).toMatchObject({
-    homeId: "home_studio",
+    workspaceId: "home_studio",
     conversationId: "line_attention",
     agentId: "agent_claude",
-    permissionMode: "full_access",
     model: "model-2",
     config: [{ id: "thought_level", value: "high" }],
     mode: "plan",
@@ -173,16 +171,14 @@ test("queued prompts advance without focus and keep their frozen target", async 
 
   await store.selectConversation("line_dark");
   expect(await store.setModel("other-model")).toBe(true);
-  expect(await store.setPermissionMode("ask")).toBe(true);
   expect(store.conversationId()).toBe("line_dark");
 
   await waitFor(() => fake.startedPrompts.some((request) => request.text === "接着做"));
   const sent = fake.startedPrompts.find((request) => request.text === "接着做");
   expect(sent).toMatchObject({
-    homeId: "home_studio",
+    workspaceId: "home_studio",
     conversationId: "line_attention",
     agentId: "agent_claude",
-    permissionMode: "full_access",
     model: "model-2",
     config: [{ id: "thought_level", value: "high" }],
     mode: "plan",
@@ -297,18 +293,18 @@ test("permission requests never cross Home boundaries", async () => {
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(64))).toBe(true);
   await waitFor(() => store.pendingPermissions().length === 1);
   expect(store.pendingPermissions()[0]).toMatchObject({
-    homeId: "home_studio",
+    workspaceId: "home_studio",
     conversationId: "line_attention",
     runId: "run-a",
     requestId: "req-a",
   });
 
-  await store.selectHome("home_second");
+  await store.loadWorkspace("home_second", store.session);
   await waitFor(() => store.pendingPermissions().some((item) => item.requestId === "req-b"));
   const second = store.pendingPermissions();
   expect(second.length).toBe(1);
   expect(second[0]).toMatchObject({
-    homeId: "home_second",
+    workspaceId: "home_second",
     conversationId: "line_second",
     runId: "run-b",
     agentId: "agent_other",
@@ -317,7 +313,7 @@ test("permission requests never cross Home boundaries", async () => {
   expect(store.decidePermission("req-a", "allow", "run-a")).toBe(false);
   expect(store.decidePermission("req-b", "allow", "run-b")).toBe(true);
 
-  await store.selectHome("home_studio");
+  await store.loadWorkspace("home_studio", store.session);
   await waitFor(() => store.pendingPermissions().length === 1);
   expect(store.pendingPermissions().map((item) => item.requestId)).toEqual(["req-a"]);
   store.disconnect();

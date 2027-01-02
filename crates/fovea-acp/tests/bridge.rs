@@ -3,7 +3,7 @@ mod support;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use fovea_acp::{Event, PermissionMode, PermissionOption, PlanEntry};
+use fovea_acp::{Event, PermissionOption, PlanEntry};
 use support::{Harness, TempDir};
 
 #[tokio::test]
@@ -238,32 +238,6 @@ async fn permission_decision_with_unoffered_option_is_cancelled() {
     harness.decide(&request_id, Some("not-offered")).await;
     let last_delta = finish_permission_turn(&mut harness, "p1").await;
     assert_eq!(last_delta, "permission:denied");
-
-    harness.finish().await.expect("clean shutdown");
-}
-
-#[tokio::test]
-async fn full_access_auto_selects_allow_once() {
-    let mut harness = Harness::spawn("permission");
-    harness
-        .prompt_with_mode("p1", "write a file", PermissionMode::FullAccess)
-        .await;
-
-    let last_delta = finish_permission_turn(&mut harness, "p1").await;
-    assert_eq!(last_delta, "permission:allowed");
-
-    harness.finish().await.expect("clean shutdown");
-}
-
-#[tokio::test]
-async fn full_access_falls_back_to_allow_always() {
-    let mut harness = Harness::spawn("permission_always");
-    harness
-        .prompt_with_mode("p1", "write a file", PermissionMode::FullAccess)
-        .await;
-
-    let last_delta = finish_permission_turn(&mut harness, "p1").await;
-    assert_eq!(last_delta, "permission:allowed:allow-always");
 
     harness.finish().await.expect("clean shutdown");
 }

@@ -31,9 +31,8 @@ interface FixtureHome {
 interface FixtureAgent {
   id: string;
   name: string;
-  homeId: string;
+  workspaceId: string;
   model?: string;
-  permissionMode?: "ask" | "full_access";
   workspace?: { name: string; path: string };
   projectId?: string | null;
   executable?: string;
@@ -46,7 +45,7 @@ interface FixtureProject {
   name: string;
   path: string;
   createdAt?: string;
-  homeId?: string;
+  workspaceId?: string;
 }
 
 interface FixtureScope {
@@ -58,7 +57,6 @@ interface FixtureScope {
   referenceProjects: { projectId: string; access: "read_only" | "writable" }[];
   agentId: string | null;
   model: string | null;
-  permissionMode: "ask" | "full_access" | null;
 }
 
 interface ActivePrompt {
@@ -79,7 +77,7 @@ type FixtureStatus =
 
 interface FixtureInstruction {
   id: string;
-  homeId: string;
+  workspaceId: string;
   title: string;
   description: string | null;
   requiredCapability: string | null;
@@ -137,7 +135,7 @@ function makeInstruction(
         : null;
   return {
     id: input.id,
-    homeId: input.homeId ?? "home_studio",
+    workspaceId: input.workspaceId ?? "home_studio",
     title: input.title,
     description: input.description ?? null,
     requiredCapability: input.requiredCapability ?? null,
@@ -195,27 +193,27 @@ export class FakeTransport implements TransportLike {
   private readonly active = new Map<string, ActivePrompt>();
   private readonly runConversations = new Map<string, string>();
   private readonly queued = new Map<string, {
-    homeId: string; conversationId: string; text: string; request: PromptRequest;
+    workspaceId: string; conversationId: string; text: string; request: PromptRequest;
     paused: boolean; reason: string | null; running: boolean;
   }>();
   private readonly instructions = new Map<string, FixtureInstruction[]>();
   private readonly mergesByHome = new Map<string, FixtureMerge[]>();
-  private readonly terminals = new Map<string, { homeId: string; agentId: string }>();
+  private readonly terminals = new Map<string, { workspaceId: string; agentId: string }>();
   private readonly projects: FixtureProject[] = [
-    { id: "project_demo", name: "fovea-demo", path: "/workspace/fovea-demo", homeId: "home_studio" },
-    { id: "project_docs", name: "docs-site", path: "/workspace/docs-site", homeId: "home_studio" },
+    { id: "project_demo", name: "fovea-demo", path: "/workspace/fovea-demo", workspaceId: "home_studio" },
+    { id: "project_docs", name: "docs-site", path: "/workspace/docs-site", workspaceId: "home_studio" },
   ];
   private readonly activeRuns = new Map<string, unknown[]>();
   private readonly persistedRuns: Record<string, unknown[]> = {
     line_attention: [
       {
         id: "run-history-1",
+        hasPatch: true,
         conversationId: "line_attention",
         userMessageId: "msg_a1",
         assistantMessageId: "msg_a2",
         agentId: "agent_claude",
         model: "claude-sonnet-5-6",
-        permissionMode: "ask",
         status: "completed",
         error: null,
         text: "",
@@ -296,9 +294,8 @@ export class FakeTransport implements TransportLike {
       {
         id: "agent_claude",
         name: "Claude Code",
-        homeId: "home_studio",
+        workspaceId: "home_studio",
         model: "claude-sonnet-5-6",
-        permissionMode: "ask",
         projectId: "project_demo",
         executable: "/usr/local/bin/claude-agent",
         args: ["--acp"],
@@ -307,9 +304,8 @@ export class FakeTransport implements TransportLike {
       {
         id: "agent_review",
         name: "Reviewer",
-        homeId: "home_studio",
+        workspaceId: "home_studio",
         model: "gpt-5.2-codex",
-        permissionMode: "full_access",
         projectId: "project_demo",
         executable: "/usr/local/bin/codex-agent",
         args: ["--acp"],
@@ -318,8 +314,7 @@ export class FakeTransport implements TransportLike {
       {
         id: "agent_other",
         name: "Second Agent",
-        homeId: "home_second",
-        permissionMode: "ask",
+        workspaceId: "home_second",
       },
     ];
     this.lines = [
@@ -443,8 +438,8 @@ export class FakeTransport implements TransportLike {
   }
 
   /** Test hook: exposes a daemon-style active run snapshot for `runs.active`. */
-  setActiveRuns(homeId: string, conversationId: string, runs: unknown[]): void {
-    this.activeRuns.set(`${homeId}:${conversationId}`, runs);
+  setActiveRuns(workspaceId: string, conversationId: string, runs: unknown[]): void {
+    this.activeRuns.set(`${workspaceId}:${conversationId}`, runs);
   }
 
   private emit(event: AgentEvent): void {
@@ -460,8 +455,8 @@ export class FakeTransport implements TransportLike {
     return this.lines.find((item) => item.id === id);
   }
 
-  private requireHome(homeId: string): void {
-    if (!homeId || !this.homes.some((home) => home.id === homeId)) {
+  private requireHome(workspaceId: string): void {
+    if (!workspaceId || !this.homes.some((home) => home.id === workspaceId)) {
       throw new Error("home not found");
     }
   }
@@ -472,7 +467,7 @@ export class FakeTransport implements TransportLike {
     method: string,
   ): void {
     for (const key of Object.keys(params)) {
-      const routingWorktree = key === "worktreePath" && allowed.includes("homeId") && allowed.includes("agentId");
+      const routingWorktree = key === "worktreePath" && allowed.includes("workspaceId") && allowed.includes("agentId");
       if (!allowed.includes(key) && !routingWorktree) {
         throw new Error(`invalid params for ${method}: unknown field '${key}'`);
       }
@@ -506,21 +501,21 @@ export class FakeTransport implements TransportLike {
   }
 
   private route(method: string, params: Record<string, unknown>): unknown {
-    const homeId = typeof params.homeId === "string" ? params.homeId : "";
+    const workspaceId = typeof params.workspaceId === "string" ? params.workspaceId : "";
     if ((method.startsWith("workspace.") || method.startsWith("git.") || method === "terminal.start") && params.conversationId) {
       const { workspaceGeneration, expectedProjectId, ...fields } = params;
       const scope = this.scopeOf(String(params.conversationId));
       const agent = this.agents.find((item) => item.id === params.agentId);
-      if (workspaceGeneration !== scope.workspaceGeneration || expectedProjectId !== (scope.projectId ?? agent?.projectId ?? null)) {
+      if (workspaceGeneration !== scope.workspaceGeneration || expectedProjectId !== scope.projectId) {
         throw new Error("SCOPE_CHANGED");
       }
       params = fields;
     }
     switch (method) {
-      case "homes.list":
-        return this.homes.map((home) => ({ ...home }));
-      case "homes.export": {
-        this.requireHome(homeId);
+      case "session.workspace":
+        return { id: this.homes[0].id };
+      case "backup.export": {
+        this.requireHome(workspaceId);
         return {
           path: typeof params.path === "string" && params.path ? params.path : "/data/exports/home.fovea.json",
           lines: 2,
@@ -529,35 +524,25 @@ export class FakeTransport implements TransportLike {
           bytes: 1024,
         };
       }
-      case "homes.import": {
+      case "backup.import": {
         const path = typeof params.path === "string" ? params.path.trim() : "";
         if (!path) throw new Error("import path must not be empty");
-        return {
-          home: { id: "home_imported", name: "Imported", isDefault: false },
-          defaultHomeId: "home_studio",
-          becameDefault: false,
-        };
-      }
-      case "homes.create": {
-        const name = String(params.name ?? "Home");
-        const home = { id: this.id("home"), name, isDefault: false };
-        this.homes.push(home);
-        return { ...home };
+        return { workspaceId: "home_studio" };
       }
       case "agents.list":
         return this.agents
-          .filter((agent) => !homeId || agent.homeId === homeId)
+          .filter((agent) => !workspaceId || agent.workspaceId === workspaceId)
           .map((agent) => ({ ...agent }));
       case "projects.list":
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         return this.projects
-          .filter((project) => (project.homeId ?? "home_studio") === homeId)
+          .filter((project) => (project.workspaceId ?? "home_studio") === workspaceId)
           .map((project) => ({ ...project }));
       case "projects.probe": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "projectId"], "projects.probe");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "projectId"], "projects.probe");
         const project = this.projects.find(
-          (item) => item.id === params.projectId && item.homeId === homeId,
+          (item) => item.id === params.projectId && item.workspaceId === workspaceId,
         );
         if (!project) throw new Error("project not found");
         const missing = project.path.includes("missing");
@@ -571,8 +556,8 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "projects.create": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "name", "path"], "projects.create");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "name", "path"], "projects.create");
         const name = String(params.name ?? "").trim();
         const path = String(params.path ?? "").trim();
         if (!name || !path) throw new Error("project name and path are required");
@@ -580,12 +565,12 @@ export class FakeTransport implements TransportLike {
         if (this.projects.some((project) => project.path === path)) {
           throw new Error("a project already exists at this path");
         }
-        const project = { id: this.id("project"), name, path, homeId };
+        const project = { id: this.id("project"), name, path, workspaceId };
         this.projects.push(project);
         return { ...project };
       }
       case "projects.delete": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         const projectId = String(params.projectId ?? "");
         const index = this.projects.findIndex((project) => project.id === projectId);
         if (index < 0) throw new Error("project not found");
@@ -597,10 +582,10 @@ export class FakeTransport implements TransportLike {
       }
       case "agents.create":
       case "agents.update": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "name", "executable", "args", "projectId", "model", "permissionMode"],
+          ["workspaceId", "agentId", "name", "executable", "args", "projectId", "model"],
           method,
         );
         const name = String(params.name ?? "").trim();
@@ -615,10 +600,9 @@ export class FakeTransport implements TransportLike {
         if (projectId && !this.projects.some((project) => project.id === projectId)) {
           throw new Error("project not found");
         }
-        const mode = params.permissionMode === "full_access" ? "full_access" : "ask";
         const model = typeof params.model === "string" && params.model.trim() ? params.model.trim() : undefined;
         if (method === "agents.update") {
-          const index = this.agents.findIndex((agent) => agent.id === params.agentId && agent.homeId === homeId);
+          const index = this.agents.findIndex((agent) => agent.id === params.agentId && agent.workspaceId === workspaceId);
           if (index < 0) throw new Error("agent not found");
           this.agents[index] = {
             ...this.agents[index],
@@ -627,7 +611,6 @@ export class FakeTransport implements TransportLike {
             args,
             projectId,
             ...(model ? { model } : { model: undefined }),
-            permissionMode: mode,
           };
           return { ...this.agents[index] };
         }
@@ -635,20 +618,19 @@ export class FakeTransport implements TransportLike {
         const agent: FixtureAgent = {
           id: this.id("agent"),
           name,
-          homeId,
+          workspaceId,
           executable,
           args,
           projectId,
           ...(model ? { model } : {}),
-          permissionMode: mode,
           ...(project ? { workspace: { name: project.name, path: project.path } } : {}),
         };
         this.agents.push(agent);
         return { ...agent };
       }
       case "agents.discover": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId"], "agents.discover");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId"], "agents.discover");
         return [
           {
             id: "claude-code",
@@ -659,11 +641,20 @@ export class FakeTransport implements TransportLike {
           ...this.extraDetected,
         ];
       }
+      case "agents.models": {
+        this.requireHome(workspaceId);
+        const agent = this.agents.find((item) => item.id === params.agentId && item.workspaceId === workspaceId);
+        if (!agent) throw new Error("agent not found");
+        const models = agent.id === "agent_claude"
+          ? [{value:"model-1",name:"Model 1"}, {value:"model-2",name:"Model 2"}, {value:"default",name:"Default"}]
+          : [{value:"review-1",name:"Review model"}];
+        return {models, current:models[0].value, configs:[], mode:null, modes:[]};
+      }
       case "agents.probe": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId"], "agents.probe");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "agentId"], "agents.probe");
         const agent = this.agents.find(
-          (item) => item.id === params.agentId && item.homeId === homeId,
+          (item) => item.id === params.agentId && item.workspaceId === workspaceId,
         );
         if (!agent) throw new Error("agent not found");
         const executable = agent.executable ?? "";
@@ -678,24 +669,24 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "agents.integrations": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId"], "agents.integrations");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "agentId"], "agents.integrations");
         const agent = this.agents.find(
-          (item) => item.id === params.agentId && item.homeId === homeId,
+          (item) => item.id === params.agentId && item.workspaceId === workspaceId,
         );
         if (!agent) throw new Error("agent not found");
         return { agentId: agent.id, adapter: "claude-code", mcpServers: [], skills: [] };
       }
       case "agents.delete": {
-        this.requireHome(homeId);
-        const index = this.agents.findIndex((agent) => agent.id === params.agentId && agent.homeId === homeId);
+        this.requireHome(workspaceId);
+        const index = this.agents.findIndex((agent) => agent.id === params.agentId && agent.workspaceId === workspaceId);
         if (index < 0) throw new Error("agent not found");
         this.agents.splice(index, 1);
         return null;
       }
       case "conversations.search": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "query"], "conversations.search");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "query"], "conversations.search");
         const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
         if (!query || [...query].length > 200) throw new Error("query must be 1..200 characters");
         const hits: {
@@ -706,7 +697,7 @@ export class FakeTransport implements TransportLike {
           snippet: string;
         }[] = [];
         for (const line of this.lines) {
-          if (this.homeOfLine(line.id) !== homeId) continue;
+          if (this.homeOfLine(line.id) !== workspaceId) continue;
           const messages = this.messages.get(line.id) ?? [];
           for (const message of [...messages].reverse()) {
             if (!message.text.toLowerCase().includes(query)) continue;
@@ -723,50 +714,51 @@ export class FakeTransport implements TransportLike {
         }
         return hits;
       }
+      case "conversations.scope": return this.scopeOf(String(params.conversationId));
       case "conversations.list":
         return this.lines
-          .filter((line) => this.homeOfLine(line.id) === homeId)
+          .filter((line) => this.homeOfLine(line.id) === workspaceId)
           .map((line) => this.withScope(line));
       case "conversations.rename": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "conversationId", "title"],
+          ["workspaceId", "conversationId", "title"],
           "conversations.rename",
         );
         const lineId = typeof params.conversationId === "string" ? params.conversationId : "";
         const line = this.lines.find((item) => item.id === lineId);
-        if (!line || this.homeOfLine(line.id) !== homeId) throw new Error("line not found");
+        if (!line || this.homeOfLine(line.id) !== workspaceId) throw new Error("line not found");
         const title = typeof params.title === "string" ? params.title.trim() : "";
         if (!title || [...title].length > 500) throw new Error("invalid line title");
         line.title = title;
         return { ...this.withScope(line) };
       }
       case "conversations.resetSession": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "conversationId", "agentId"],
+          ["workspaceId", "conversationId", "agentId"],
           "conversations.resetSession",
         );
         const lineId = typeof params.conversationId === "string" ? params.conversationId : "";
         const line = this.lines.find((item) => item.id === lineId);
-        if (!line || this.homeOfLine(line.id) !== homeId) throw new Error("line not found");
+        if (!line || this.homeOfLine(line.id) !== workspaceId) throw new Error("line not found");
         const agent = this.agents.find(
-          (item) => item.id === params.agentId && item.homeId === homeId,
+          (item) => item.id === params.agentId && item.workspaceId === workspaceId,
         );
         if (!agent) throw new Error("agent not found");
         return { cleared: 1 };
       }
       case "conversations.bindProject": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "conversationId", "projectId", "isolate", "worktreePath", "worktreeBranch", "referenceProjects", "workspaceGeneration"],
+          ["workspaceId", "conversationId", "projectId", "isolate", "worktreePath", "worktreeBranch", "referenceProjects", "workspaceGeneration"],
           "conversations.bindProject",
         );
         const line = this.line(String(params.conversationId ?? ""));
-        if (!line || this.homeOfLine(line.id) !== homeId) throw new Error("line not found");
+        if (!line || this.homeOfLine(line.id) !== workspaceId) throw new Error("line not found");
         const projectId = typeof params.projectId === "string" ? params.projectId : null;
         const project = projectId ? this.projects.find((item) => item.id === projectId) : null;
         if (projectId && !project) throw new Error("project not found");
@@ -794,7 +786,7 @@ export class FakeTransport implements TransportLike {
             const access = raw.access;
             if (!id || seen.has(id) || (access !== "read_only" && access !== "writable")) throw new Error("invalid project reference");
             seen.add(id);
-            if (!this.projects.some((project) => project.id === id && project.homeId === homeId)) throw new Error("project not found");
+            if (!this.projects.some((project) => project.id === id && project.workspaceId === workspaceId)) throw new Error("project not found");
             return { projectId: id, access: access as "read_only" | "writable" };
           });
           if (nextReferences.some((item) => item.projectId === projectId)) throw new Error("primary project cannot also be a reference");
@@ -818,18 +810,18 @@ export class FakeTransport implements TransportLike {
         return { ...next };
       }
       case "conversations.bindAgent": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "conversationId", "agentId", "model", "permissionMode"],
+          ["workspaceId", "conversationId", "agentId", "model"],
           "conversations.bindAgent",
         );
         const line = this.line(String(params.conversationId ?? ""));
-        if (!line || this.homeOfLine(line.id) !== homeId) throw new Error("line not found");
+        if (!line || this.homeOfLine(line.id) !== workspaceId) throw new Error("line not found");
         const next = { ...this.scopeOf(line.id) };
         if ("agentId" in params) {
           const agentId = typeof params.agentId === "string" ? params.agentId : null;
-          if (agentId && !this.agents.some((agent) => agent.id === agentId && agent.homeId === homeId)) {
+          if (agentId && !this.agents.some((agent) => agent.id === agentId && agent.workspaceId === workspaceId)) {
             throw new Error("agent not found");
           }
           next.agentId = agentId;
@@ -837,35 +829,28 @@ export class FakeTransport implements TransportLike {
         if ("model" in params) {
           next.model = typeof params.model === "string" && params.model.trim() ? params.model.trim() : null;
         }
-        if ("permissionMode" in params) {
-          const mode = params.permissionMode;
-          if (mode !== null && mode !== "ask" && mode !== "full_access") {
-            throw new Error("invalid permissionMode");
-          }
-          next.permissionMode = mode;
-        }
         this.scopes.set(line.id, next);
         return { ...next };
       }
       case "queue.enqueue": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         const id = String(params.id ?? "");
         if (!id || this.queued.has(id) || this.active.has(id)) throw new Error("queued prompt already exists");
         const conversationId = String(params.conversationId ?? "");
         if (!this.line(conversationId)) throw new Error("line not found");
         const request = { ...params, type: "prompt" } as unknown as PromptRequest;
-        this.queued.set(id, { homeId, conversationId, text: request.text, request, paused: false, reason: null, running: false });
-        this.startNextQueued(homeId, conversationId);
+        this.queued.set(id, { workspaceId, conversationId, text: request.text, request, paused: false, reason: null, running: false });
+        this.startNextQueued(workspaceId, conversationId);
         return { id };
       }
       case "queue.list": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         const conversationId = typeof params.conversationId === "string" ? params.conversationId : null;
         const items = Array.from(this.queued.values())
-          .filter((row) => row.homeId === homeId && (!conversationId || row.conversationId === conversationId))
+          .filter((row) => row.workspaceId === workspaceId && (!conversationId || row.conversationId === conversationId))
           .map((row) => ({
-            id: row.request.id, homeId: row.homeId, conversationId: row.conversationId,
-            agentId: row.request.agentId, text: row.text, permissionMode: row.request.permissionMode ?? null,
+            id: row.request.id, workspaceId: row.workspaceId, conversationId: row.conversationId,
+            agentId: row.request.agentId, text: row.text,
             model: row.request.model ?? null, config: row.request.config ?? [], mode: row.request.mode ?? null,
             workspaceGeneration: row.request.workspaceGeneration ?? 0,
             paused: row.paused, running: row.running, reason: row.reason,
@@ -873,7 +858,7 @@ export class FakeTransport implements TransportLike {
         return { items };
       }
       case "queue.remove": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         const id = String(params.id ?? "");
         const row = this.queued.get(id);
         if (row?.running) this.handleCancel({ type: "cancel", id });
@@ -881,23 +866,23 @@ export class FakeTransport implements TransportLike {
         return { removed: true };
       }
       case "queue.pause": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         const row = this.queued.get(String(params.id ?? ""));
         if (row && !row.running) { row.paused = true; row.reason = String(params.reason ?? ""); }
         return { paused: true };
       }
       case "queue.resume": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         const id = String(params.id ?? "");
         const row = this.queued.get(id);
         if (!row || !row.paused) throw new Error("queued prompt is not paused");
         row.request = { ...params, type: "prompt" } as unknown as PromptRequest;
         row.text = row.request.text; row.paused = false; row.reason = null;
-        this.startNextQueued(homeId, row.conversationId);
+        this.startNextQueued(workspaceId, row.conversationId);
         return { id };
       }
       case "runs.list": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         const conversationId = String(params.conversationId ?? "");
         return {
           items: (this.persistedRuns[conversationId] ?? []).map((run) => JSON.parse(JSON.stringify(run)) as unknown),
@@ -906,25 +891,25 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "runs.active": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         const conversationId = String(params.conversationId ?? "");
-        const seeded = this.activeRuns.get(`${homeId}:${conversationId}`) ?? [];
+        const seeded = this.activeRuns.get(`${workspaceId}:${conversationId}`) ?? [];
         const live = [
           ...Array.from(this.active.values())
-            .filter((prompt) => !prompt.cancelled && prompt.request.homeId === homeId && prompt.request.conversationId === conversationId)
+            .filter((prompt) => !prompt.cancelled && prompt.request.workspaceId === workspaceId && prompt.request.conversationId === conversationId)
             .map((prompt) => prompt.request),
           ...Array.from(this.queued.values())
-            .filter((row) => row.running && row.homeId === homeId && row.conversationId === conversationId)
+            .filter((row) => row.running && row.workspaceId === workspaceId && row.conversationId === conversationId)
             .map((row) => row.request),
         ].map((request) => ({
-          id: request.id, homeId, conversationId, agentId: request.agentId,
+          id: request.id, workspaceId, conversationId, agentId: request.agentId,
           seq: 0, text: "", tools: [], plan: null, permissions: [],
         }));
         return JSON.parse(JSON.stringify([...seeded, ...live])) as unknown[];
       }
       case "conversations.create": {
         const title = String(params.title ?? "新分支");
-        if (!this.homes.some((home) => home.id === homeId)) throw new Error("home not found");
+        if (!this.homes.some((home) => home.id === workspaceId)) throw new Error("home not found");
         const parentId = typeof params.parentId === "string" ? params.parentId : null;
         const ids = Array.isArray(params.messageIds)
           ? params.messageIds.filter((item): item is string => typeof item === "string")
@@ -950,7 +935,7 @@ export class FakeTransport implements TransportLike {
         };
         this.lines.push(line);
         this.messages.set(line.id, []);
-        this.lineHomes.set(line.id, homeId);
+        this.lineHomes.set(line.id, workspaceId);
         this.scopes.set(line.id, this.scopeOf(line.id));
         return this.withScope(line);
       }
@@ -973,9 +958,9 @@ export class FakeTransport implements TransportLike {
         return { ...message };
       }
       case "attention.list": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId"], "attention.list");
-        const all = this.instructions.get(homeId) ?? [];
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId"], "attention.list");
+        const all = this.instructions.get(workspaceId) ?? [];
         const rank = (reason: string | null) =>
           reason === "dependencyFailed" ? 0 : reason === "permissionRequired" ? 1 : 2;
         const needsHuman = all
@@ -992,7 +977,7 @@ export class FakeTransport implements TransportLike {
           )
           .sort((left, right) => right.updatedAt - left.updatedAt);
         return {
-          homeId,
+          workspaceId,
           needsHuman: needsHuman.map(cloneInstruction),
           machine: machine.map(cloneInstruction),
           settled: settled.map(cloneInstruction),
@@ -1004,11 +989,11 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "instructions.create": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
           [
-            "homeId",
+            "workspaceId",
             "title",
             "description",
             "requiredCapability",
@@ -1077,7 +1062,7 @@ export class FakeTransport implements TransportLike {
         }));
         const instruction = makeInstruction({
           id: this.id("instr"),
-          homeId,
+          workspaceId,
           title,
           description,
           requiredCapability,
@@ -1106,21 +1091,21 @@ export class FakeTransport implements TransportLike {
           createdAt: now,
           updatedAt: now,
         });
-        const list = this.instructions.get(homeId) ?? [];
+        const list = this.instructions.get(workspaceId) ?? [];
         list.push(instruction);
-        this.instructions.set(homeId, list);
+        this.instructions.set(workspaceId, list);
         return { instruction: cloneInstruction(instruction) };
       }
       case "instructions.get": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         const instructionId = String(params.instructionId ?? "");
-        const found = (this.instructions.get(homeId) ?? []).find((item) => item.id === instructionId);
+        const found = (this.instructions.get(workspaceId) ?? []).find((item) => item.id === instructionId);
         if (!found) throw new Error(`instruction '${instructionId}' not found`);
         return { instruction: cloneInstruction(found) };
       }
       case "instructions.list": {
-        this.requireHome(homeId);
-        let list = (this.instructions.get(homeId) ?? []).slice();
+        this.requireHome(workspaceId);
+        let list = (this.instructions.get(workspaceId) ?? []).slice();
         if (typeof params.status === "string") {
           list = list.filter((item) => item.status === params.status);
         }
@@ -1130,50 +1115,50 @@ export class FakeTransport implements TransportLike {
         return { instructions: list.map(cloneInstruction) };
       }
       case "attention.deadline.list": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId"], "attention.deadline.list");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId"], "attention.deadline.list");
         return [];
       }
       case "attention.lease.acquire": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "instructionId", "clientId", "ttlMs"], "attention.lease.acquire");
-        return { homeId, instructionId: String(params.instructionId ?? ""), clientId: String(params.clientId ?? ""), expiresAt: Date.now() + 60000 };
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "instructionId", "clientId", "ttlMs"], "attention.lease.acquire");
+        return { workspaceId, instructionId: String(params.instructionId ?? ""), clientId: String(params.clientId ?? ""), expiresAt: Date.now() + 60000 };
       }
       case "attention.lease.release": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "instructionId", "clientId"], "attention.lease.release");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "instructionId", "clientId"], "attention.lease.release");
         return null;
       }
       case "attention.lease.list": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId"], "attention.lease.list");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId"], "attention.lease.list");
         return [];
       }
       case "attention.receipt.list": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId"], "attention.receipt.list");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId"], "attention.receipt.list");
         return [];
       }
       case "attention.receipt.put": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "instructionId", "action", "version"],
+          ["workspaceId", "instructionId", "action", "version"],
           "attention.receipt.put",
         );
         return [{
           id: "receipt-1",
-          homeId,
+          workspaceId,
           instructionId: String(params.instructionId ?? ""),
           action: String(params.action ?? ""),
           version: Number(params.version ?? 0),
         }];
       }
       case "instructions.cancel": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "instructionId", "reason"], "instructions.cancel");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "instructionId", "reason"], "instructions.cancel");
         const instructionId = String(params.instructionId ?? "");
-        const found = (this.instructions.get(homeId) ?? []).find(
+        const found = (this.instructions.get(workspaceId) ?? []).find(
           (item) => item.id === instructionId,
         );
         if (!found) throw new Error(`instruction '${instructionId}' not found`);
@@ -1196,10 +1181,10 @@ export class FakeTransport implements TransportLike {
         return { instruction: cloneInstruction(found) };
       }
       case "conversations.merge": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "sourceId", "targetId", "summary", "messageIds"],
+          ["workspaceId", "sourceId", "targetId", "summary", "messageIds"],
           "conversations.merge",
         );
         const sourceId = typeof params.sourceId === "string" ? params.sourceId : "";
@@ -1208,10 +1193,10 @@ export class FakeTransport implements TransportLike {
         if (!summary) throw new Error("summary must not be empty");
         const source = this.line(sourceId);
         const target = this.line(targetId);
-        if (!source || this.homeOfLine(sourceId) !== homeId) {
+        if (!source || this.homeOfLine(sourceId) !== workspaceId) {
           throw new Error("source conversation not found");
         }
-        if (!target || this.homeOfLine(targetId) !== homeId) {
+        if (!target || this.homeOfLine(targetId) !== workspaceId) {
           throw new Error("target conversation not found");
         }
         if (sourceId === targetId) throw new Error("source and target line must differ");
@@ -1239,16 +1224,16 @@ export class FakeTransport implements TransportLike {
           messageIds,
           createdAt: new Date().toISOString(),
         };
-        const list = this.mergesByHome.get(homeId) ?? [];
+        const list = this.mergesByHome.get(workspaceId) ?? [];
         list.push(merge);
-        this.mergesByHome.set(homeId, list);
+        this.mergesByHome.set(workspaceId, list);
         return { merge: cloneMerge(merge) };
       }
       case "conversations.merges": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         const conversationId =
           typeof params.conversationId === "string" ? params.conversationId : null;
-        const list = (this.mergesByHome.get(homeId) ?? [])
+        const list = (this.mergesByHome.get(workspaceId) ?? [])
           .filter(
             (merge) =>
               !conversationId || merge.targetId === conversationId || merge.sourceId === conversationId,
@@ -1257,8 +1242,8 @@ export class FakeTransport implements TransportLike {
         return { merges: list };
       }
       case "workspace.files": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId", "path", "conversationId", "projectId"], "workspace.files");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "agentId", "path", "conversationId", "projectId"], "workspace.files");
         const path = typeof params.path === "string" ? params.path : "";
         const dirs = new Set<string>();
         const files: { name: string; path: string; kind: "file" }[] = [];
@@ -1285,12 +1270,12 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "workspace.stamp": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         return { stamp: "fake-workspace-stamp" };
       }
       case "workspace.index": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId", "conversationId", "projectId", "offset", "limit"], "workspace.index");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "agentId", "conversationId", "projectId", "offset", "limit"], "workspace.index");
         const entries = Array.from(this.workspaceFiles.keys()).sort().map((path) => ({
           name: path.split("/").pop() ?? path, path, kind: "file",
         }));
@@ -1303,10 +1288,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "workspace.search": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId", "query"],
+          ["workspaceId", "agentId", "conversationId", "projectId", "query"],
           "workspace.search",
         );
         const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
@@ -1334,18 +1319,18 @@ export class FakeTransport implements TransportLike {
         return { results, truncated };
       }
       case "workspace.read": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId", "path", "conversationId", "projectId"], "workspace.read");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "agentId", "path", "conversationId", "projectId"], "workspace.read");
         const path = String(params.path ?? "");
         const text = this.workspaceFiles.get(path);
         if (text === undefined) throw new Error(`file not found: ${path}`);
         return { path, text, truncated: false, revision: `fake-${text.length}` };
       }
       case "workspace.write": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "path", "text", "baseRevision", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "path", "text", "baseRevision", "conversationId", "projectId"],
           "workspace.write",
         );
         const path = String(params.path ?? "");
@@ -1359,10 +1344,10 @@ export class FakeTransport implements TransportLike {
         return { path, text, truncated: false, revision: `fake-${text.length}` };
       }
       case "workspace.create": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "path", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "path", "conversationId", "projectId"],
           "workspace.create",
         );
         const path = typeof params.path === "string" ? params.path.trim() : "";
@@ -1375,10 +1360,10 @@ export class FakeTransport implements TransportLike {
         return { path, text: "", truncated: false, revision: "fake-0" };
       }
       case "workspace.rename": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "from", "to", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "from", "to", "conversationId", "projectId"],
           "workspace.rename",
         );
         const from = typeof params.from === "string" ? params.from : "";
@@ -1395,10 +1380,10 @@ export class FakeTransport implements TransportLike {
         return { from, to };
       }
       case "workspace.delete": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "path", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "path", "conversationId", "projectId"],
           "workspace.delete",
         );
         const path = typeof params.path === "string" ? params.path : "";
@@ -1408,8 +1393,8 @@ export class FakeTransport implements TransportLike {
         return { path };
       }
       case "git.status": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId", "conversationId", "projectId"], "git.status");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "agentId", "conversationId", "projectId"], "git.status");
         return {
           isGit: true,
           branch: this.branchForTarget(params),
@@ -1420,10 +1405,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.stage": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "path", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "path", "conversationId", "projectId"],
           "git.stage",
         );
         const path = typeof params.path === "string" ? params.path : "";
@@ -1441,10 +1426,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.stageAll": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "conversationId", "projectId"],
           "git.stageAll",
         );
         for (const file of this.gitFiles) {
@@ -1461,10 +1446,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.unstageAll": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "conversationId", "projectId"],
           "git.unstageAll",
         );
         for (const file of this.gitFiles) {
@@ -1481,10 +1466,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.unstage": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "path", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "path", "conversationId", "projectId"],
           "git.unstage",
         );
         const path = typeof params.path === "string" ? params.path : "";
@@ -1502,10 +1487,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.commit": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "message", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "message", "conversationId", "projectId"],
           "git.commit",
         );
         const message = typeof params.message === "string" ? params.message.trim() : "";
@@ -1535,10 +1520,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.branch.create": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId", "name"],
+          ["workspaceId", "agentId", "conversationId", "projectId", "name"],
           "git.branch.create",
         );
         const name = String(params.name ?? "").trim();
@@ -1553,10 +1538,10 @@ export class FakeTransport implements TransportLike {
         return { branch: name };
       }
       case "git.branch.rename": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId", "from", "name"],
+          ["workspaceId", "agentId", "conversationId", "projectId", "from", "name"],
           "git.branch.rename",
         );
         const from = typeof params.from === "string" && params.from.trim()
@@ -1571,10 +1556,10 @@ export class FakeTransport implements TransportLike {
         return { branch: name };
       }
       case "git.branch.delete": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId", "name", "force"],
+          ["workspaceId", "agentId", "conversationId", "projectId", "name", "force"],
           "git.branch.delete",
         );
         const name = String(params.name ?? "").trim();
@@ -1585,10 +1570,10 @@ export class FakeTransport implements TransportLike {
         return { deleted: name };
       }
       case "git.branches": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "conversationId", "projectId"],
           "git.branches",
         );
         return {
@@ -1599,24 +1584,24 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "runDiff.get": {
-        this.rejectUnknownFields(params, ["runId"], "runDiff.get");
-        if (params.runId !== "run-history-1") return null;
-        return { rev: "aaaaaaa", params: { homeId: "home_studio", agentId: "agent_claude" } };
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "runId"], "runDiff.get");
+        return { patch: params.runId === "run-history-1" ? "--- a/main.ts\n+++ b/main.ts\n@@ -1 +1 @@\n-old\n+new\n" : null };
       }
       case "git.snapshot": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "conversationId", "projectId"],
           "git.snapshot",
         );
         return { rev: "aaaaaaa" };
       }
       case "git.diff_ref": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId", "hash"],
+          ["workspaceId", "agentId", "conversationId", "projectId", "hash"],
           "git.diff_ref",
         );
         const hash = typeof params.hash === "string" ? params.hash : "";
@@ -1628,10 +1613,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.pr.status": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "conversationId", "projectId"],
           "git.pr.status",
         );
         return {
@@ -1671,10 +1656,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.worktrees": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "conversationId", "projectId"],
           "git.worktrees",
         );
         return {
@@ -1689,10 +1674,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.worktree.prune": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId"],
+          ["workspaceId", "agentId", "conversationId", "projectId"],
           "git.worktree.prune",
         );
         return {
@@ -1707,19 +1692,19 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.hunk": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId", "path", "side", "start", "end", "action"],
+          ["workspaceId", "agentId", "conversationId", "projectId", "path", "side", "start", "end", "action"],
           "git.hunk",
         );
         return {};
       }
       case "git.switch": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId", "branch"],
+          ["workspaceId", "agentId", "conversationId", "projectId", "branch"],
           "git.switch",
         );
         const branch = typeof params.branch === "string" ? params.branch : "";
@@ -1752,10 +1737,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.log": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId", "limit"],
+          ["workspaceId", "agentId", "conversationId", "projectId", "limit"],
           "git.log",
         );
         return {
@@ -1763,10 +1748,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.show": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "conversationId", "projectId", "hash"],
+          ["workspaceId", "agentId", "conversationId", "projectId", "hash"],
           "git.show",
         );
         const hash = typeof params.hash === "string" ? params.hash : "";
@@ -1776,8 +1761,8 @@ export class FakeTransport implements TransportLike {
         return { hash: commit.hash, patch: commit.patch, truncated: false };
       }
       case "git.push": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId", "conversationId", "projectId"], "git.push");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "agentId", "conversationId", "projectId"], "git.push");
         if (this.gitAhead <= 0) throw new Error("git push failed: no upstream or nothing to push");
         this.gitAhead = 0;
         return {
@@ -1790,8 +1775,8 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "git.diff": {
-        this.requireHome(homeId);
-        this.rejectUnknownFields(params, ["homeId", "agentId", "path", "conversationId", "projectId"], "git.diff");
+        this.requireHome(workspaceId);
+        this.rejectUnknownFields(params, ["workspaceId", "agentId", "path", "conversationId", "projectId"], "git.diff");
         const path = typeof params.path === "string" ? params.path : null;
         return {
           path,
@@ -1800,10 +1785,10 @@ export class FakeTransport implements TransportLike {
         };
       }
       case "terminal.start": {
-        this.requireHome(homeId);
+        this.requireHome(workspaceId);
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "terminalId", "cols", "rows", "conversationId", "projectId", "interactive"],
+          ["workspaceId", "agentId", "terminalId", "cols", "rows", "conversationId", "projectId", "interactive"],
           "terminal.start",
         );
         const terminalId = params.terminalId;
@@ -1811,7 +1796,7 @@ export class FakeTransport implements TransportLike {
           throw new Error("invalid terminal id");
         }
         const agent = this.agents.find(
-          (item) => item.id === params.agentId && item.homeId === homeId,
+          (item) => item.id === params.agentId && item.workspaceId === workspaceId,
         );
         if (!agent) throw new Error("agent not configured for this Home");
         if (this.terminals.has(terminalId)) throw new Error("terminal already exists");
@@ -1820,15 +1805,15 @@ export class FakeTransport implements TransportLike {
         if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) {
           throw new Error("invalid terminal size");
         }
-        this.terminals.set(terminalId, { homeId, agentId: agent.id });
+        this.terminals.set(terminalId, { workspaceId, agentId: agent.id });
         this.emit({ type: "terminal", id: terminalId, data: "fovea fake shell\r\n" });
         return { id: terminalId };
       }
       case "terminal.attach": {
-        this.rejectUnknownFields(params, ["homeId", "agentId", "id"], "terminal.attach");
+        this.rejectUnknownFields(params, ["workspaceId", "agentId", "id"], "terminal.attach");
         const id = String(params.id ?? "");
         const terminal = this.terminals.get(id);
-        if (!terminal || terminal.homeId !== homeId || terminal.agentId !== params.agentId) {
+        if (!terminal || terminal.workspaceId !== workspaceId || terminal.agentId !== params.agentId) {
           throw new Error("terminal not found");
         }
         return { id, data: "fovea fake shell\r\n", start: 0, end: 18 };
@@ -1836,11 +1821,11 @@ export class FakeTransport implements TransportLike {
       case "terminal.write": {
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "id", "data"],
+          ["workspaceId", "agentId", "id", "data"],
           "terminal.write",
         );
         const terminal = this.terminals.get(String(params.id ?? ""));
-        if (!terminal || terminal.homeId !== homeId || terminal.agentId !== params.agentId) {
+        if (!terminal || terminal.workspaceId !== workspaceId || terminal.agentId !== params.agentId) {
           throw new Error("terminal not found");
         }
         return { written: String(params.data ?? "").length };
@@ -1848,20 +1833,20 @@ export class FakeTransport implements TransportLike {
       case "terminal.resize": {
         this.rejectUnknownFields(
           params,
-          ["homeId", "agentId", "id", "cols", "rows"],
+          ["workspaceId", "agentId", "id", "cols", "rows"],
           "terminal.resize",
         );
         const terminal = this.terminals.get(String(params.id ?? ""));
-        if (!terminal || terminal.homeId !== homeId || terminal.agentId !== params.agentId) {
+        if (!terminal || terminal.workspaceId !== workspaceId || terminal.agentId !== params.agentId) {
           throw new Error("terminal not found");
         }
         return { ok: true };
       }
       case "terminal.close": {
-        this.rejectUnknownFields(params, ["homeId", "agentId", "id"], "terminal.close");
+        this.rejectUnknownFields(params, ["workspaceId", "agentId", "id"], "terminal.close");
         const id = String(params.id ?? "");
         const terminal = this.terminals.get(id);
-        if (!terminal || terminal.homeId !== homeId || terminal.agentId !== params.agentId) {
+        if (!terminal || terminal.workspaceId !== workspaceId || terminal.agentId !== params.agentId) {
           throw new Error("terminal not found");
         }
         this.terminals.delete(id);
@@ -1877,13 +1862,12 @@ export class FakeTransport implements TransportLike {
       this.scopes.get(lineId) ?? {
         lineId,
         workspaceGeneration: 0,
-        projectId: null,
+        projectId: lineId === "line_attention" ? "project_demo" : null,
         worktreePath: null,
         worktreeBranch: null,
         referenceProjects: [],
         agentId: null,
         model: null,
-        permissionMode: null,
       }
     );
   }
@@ -1910,28 +1894,20 @@ export class FakeTransport implements TransportLike {
 
   private handlePrompt(request: PromptRequest): void {
     const line = this.line(request.conversationId);
-    if (!line || this.homeOfLine(line.id) !== request.homeId) {
+    if (!line || this.homeOfLine(line.id) !== request.workspaceId) {
       this.emit({ type: "error", id: request.id, message: "conversation not found" });
       return;
     }
     const agent = this.agents.find(
-      (item) => item.id === request.agentId && item.homeId === request.homeId,
+      (item) => item.id === request.agentId && item.workspaceId === request.workspaceId,
     );
     if (!agent) {
       this.emit({ type: "error", id: request.id, message: "agent not configured for this Home" });
       return;
     }
-    if (
-      request.permissionMode !== undefined &&
-      request.permissionMode !== "ask" &&
-      request.permissionMode !== "full_access"
-    ) {
-      this.emit({ type: "error", id: request.id, message: "invalid permissionMode" });
-      return;
-    }
     for (const prompt of this.active.values()) {
       if (
-        prompt.request.homeId === request.homeId &&
+        prompt.request.workspaceId === request.workspaceId &&
         prompt.request.conversationId === request.conversationId &&
         !prompt.cancelled
       ) {
@@ -2186,8 +2162,8 @@ export class FakeTransport implements TransportLike {
     const conversationId = this.runConversations.get(request.id);
     this.runConversations.delete(request.id);
     if (conversationId) {
-      const homeId = this.homeOfLine(conversationId);
-      if (homeId) this.startNextQueued(homeId, conversationId);
+      const workspaceId = this.homeOfLine(conversationId);
+      if (workspaceId) this.startNextQueued(workspaceId, conversationId);
     }
   }
 
@@ -2197,13 +2173,13 @@ export class FakeTransport implements TransportLike {
     const conversationId = this.runConversations.get(id);
     this.runConversations.delete(id);
     if (!conversationId) return;
-    const homeId = this.homeOfLine(conversationId);
-    if (homeId) this.startNextQueued(homeId, conversationId);
+    const workspaceId = this.homeOfLine(conversationId);
+    if (workspaceId) this.startNextQueued(workspaceId, conversationId);
   }
 
-  private startNextQueued(homeId: string, conversationId: string): void {
-    if (Array.from(this.active.values()).some((prompt) => prompt.request.homeId === homeId && prompt.request.conversationId === conversationId && !prompt.cancelled)) return;
-    const next = Array.from(this.queued.values()).find((row) => row.homeId === homeId && row.conversationId === conversationId && !row.paused && !row.running);
+  private startNextQueued(workspaceId: string, conversationId: string): void {
+    if (Array.from(this.active.values()).some((prompt) => prompt.request.workspaceId === workspaceId && prompt.request.conversationId === conversationId && !prompt.cancelled)) return;
+    const next = Array.from(this.queued.values()).find((row) => row.workspaceId === workspaceId && row.conversationId === conversationId && !row.paused && !row.running);
     if (!next) return;
     next.running = true;
     setTimeout(() => {

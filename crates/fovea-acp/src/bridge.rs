@@ -15,8 +15,7 @@ use tokio::time::Instant;
 use similar::TextDiff;
 
 use crate::{
-    Command, Event, PermissionDiff, PermissionLocation, PermissionMode, PermissionOption,
-    PlanEntry, SessionNotice,
+    Command, Event, PermissionDiff, PermissionLocation, PermissionOption, PlanEntry, SessionNotice,
 };
 
 /// The only ACP protocol version this client implements.
@@ -46,6 +45,7 @@ pub(crate) async fn run(
     mcp_servers: Vec<Value>,
     mut commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
+    inspect: bool,
 ) -> Result<()> {
     if !cwd.is_absolute() {
         bail!("ACP agent cwd must be an absolute path: {}", cwd.display());
@@ -91,6 +91,7 @@ pub(crate) async fn run(
         available_commands: Vec::new(),
         commands_advertised: false,
         mcp_servers,
+        cwd: cwd.clone(),
     };
 
     let mut pending_commands = VecDeque::new();
@@ -105,6 +106,10 @@ pub(crate) async fn run(
             )
             .await?;
         if !ready {
+            return Ok(());
+        }
+        if inspect {
+            events.send(session.config_event("catalog")).await?;
             return Ok(());
         }
         if let Some(notice) = &on_session {
@@ -255,10 +260,12 @@ struct Session {
     available_commands: Vec<AgentCommand>,
     commands_advertised: bool,
     mcp_servers: Vec<Value>,
+    cwd: PathBuf,
 }
 
 #[derive(Clone)]
 struct ModelOption {
+    native_model: bool,
     id: String,
     current: Option<String>,
     values: Vec<ModelChoice>,
@@ -294,6 +301,7 @@ fn parse_config_options(value: &Value) -> (Option<ModelOption>, Vec<AgentConfigO
         if is_model {
             if model.is_none() {
                 model = Some(ModelOption {
+                    native_model: false,
                     id: id.to_owned(),
                     current,
                     values,
@@ -392,7 +400,7 @@ struct ActivePrompt {
     rpc_id: u64,
     cancel_requested: bool,
     deadline: Option<Instant>,
-    permission_mode: PermissionMode,
+    read_only_roots: Vec<PathBuf>,
     tools: HashMap<String, ToolState>,
 }
 
@@ -585,14 +593,37 @@ impl Session {
     }
 
     fn set_advertised_config(&mut self, value: &Value) -> bool {
-        if value
-            .get("configOptions")
-            .and_then(Value::as_array)
-            .is_none()
+        let (mut model, configs) = parse_config_options(value);
+        if model.is_none()
+            && let Some(options) = value
+                .pointer("/models/availableModels")
+                .and_then(Value::as_array)
         {
+            let values = options
+                .iter()
+                .filter_map(|item| {
+                    let id = item["modelId"]
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty())?;
+                    Some(ModelChoice {
+                        value: id.to_owned(),
+                        name: item["name"].as_str().unwrap_or(id).to_owned(),
+                    })
+                })
+                .collect();
+            model = Some(ModelOption {
+                native_model: true,
+                id: "model".into(),
+                current: value
+                    .pointer("/models/currentModelId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                values,
+            });
+        }
+        if model.is_none() && !value["configOptions"].is_array() {
             return false;
         }
-        let (model, configs) = parse_config_options(value);
         self.model_option = model;
         self.config_options = configs;
         true
@@ -991,10 +1022,10 @@ impl Session {
             Some(Command::Prompt {
                 id,
                 text,
-                permission_mode,
                 model,
                 configs,
                 mode,
+                read_only_roots,
             }) => {
                 if active.is_some() {
                     if events
@@ -1109,7 +1140,7 @@ impl Session {
                     rpc_id,
                     cancel_requested: false,
                     deadline: prompt_timeout.map(|duration| Instant::now() + duration),
-                    permission_mode,
+                    read_only_roots,
                     tools: HashMap::new(),
                 });
                 CommandOutcome::Continue
@@ -1213,6 +1244,34 @@ impl Session {
         let Some(option) = self.model_option.clone() else {
             bail!("agent does not advertise a model selector; cannot apply model '{requested}'");
         };
+        if option.native_model {
+            if option.current.as_deref() == Some(requested) {
+                return Ok(());
+            }
+            if !option.values.iter().any(|m| m.value == requested) {
+                bail!("model '{requested}' is not offered by this agent");
+            }
+            let method = "session/set_model";
+            let rpc = self
+                .send_request(
+                    method,
+                    json!({"sessionId":self.session_id,"modelId":requested}),
+                )
+                .await?;
+            self.wait_for_response(
+                rpc,
+                timeout.map(|d| Instant::now() + d),
+                method,
+                commands,
+                pending,
+            )
+            .await?
+            .context("Agent closed before applying the model")?;
+            if let Some(model) = &mut self.model_option {
+                model.current = Some(requested.to_owned());
+            }
+            return Ok(());
+        }
         self.apply_config_value(&option.id, requested, commands, pending, timeout)
             .await
     }
@@ -1463,23 +1522,30 @@ impl Session {
         let details = tool_details(tool_call);
         let diffs = permission_diffs(tool_call);
         let locations = permission_locations(tool_call);
-        let Some((prompt_id, permission_mode, cancel_requested)) = active.as_ref().map(|prompt| {
-            (
-                prompt.id.clone(),
-                prompt.permission_mode,
-                prompt.cancel_requested,
-            )
-        }) else {
+        let Some((prompt_id, cancel_requested)) = active
+            .as_ref()
+            .map(|prompt| (prompt.id.clone(), prompt.cancel_requested))
+        else {
             return self.send_value(permission_response(id, None)).await;
         };
         if cancel_requested {
             return self.send_value(permission_response(id, None)).await;
         }
-        if permission_mode == PermissionMode::FullAccess {
+        let read_only_roots = active
+            .as_ref()
+            .map(|prompt| prompt.read_only_roots.clone())
+            .unwrap_or_default();
+        let paths = diffs
+            .iter()
+            .map(|diff| diff.path.clone())
+            .chain(locations.iter().map(|location| location.path.clone()));
+        if !(matches!(kind.as_deref(), Some("read" | "search")) && diffs.is_empty())
+            && crate::targets_read_only(&self.cwd, &read_only_roots, paths, tool_call)
+        {
             let choice = options
                 .iter()
-                .find(|option| option.kind == "allow_once")
-                .or_else(|| options.iter().find(|option| option.kind == "allow_always"))
+                .find(|option| option.kind == "reject_once")
+                .or_else(|| options.iter().find(|option| option.kind == "reject_always"))
                 .map(|option| option.option_id.as_str());
             return self.send_value(permission_response(id, choice)).await;
         }

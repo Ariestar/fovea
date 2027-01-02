@@ -82,11 +82,32 @@ export class WorkspaceRuntime {
   private workspaceSearchVersion = 0;
 
   /** Invalidate the old screen synchronously, before issuing any request for a new binding. */
+  private readonly sessions = new Map<string, {
+    tabs: string[]; pinned: ReadonlySet<string>; history: string[]; position: number; path?: string;
+  }>();
+
   syncWorkspaceOwner(): void {
     const owner = this.context.key() ?? "";
     if (owner === this.workspaceOwner) return;
+    const doc = this.workspaceDocument;
+    if (this.workspaceOwner && doc.tabs().length) {
+      this.sessions.set(this.workspaceOwner, {
+        tabs: doc.tabs().slice(), pinned: new Set(doc.pinned()), history: doc.history().slice(),
+        position: doc.position(), path: this.workspaceFile()?.path,
+      });
+    }
     this.clearWorkspace();
     this.workspaceOwner = owner;
+    const saved = this.sessions.get(owner);
+    if (!saved) return;
+    this.sessions.delete(owner);
+    batch(() => {
+      doc.tabs.set(saved.tabs);
+      doc.pinned.set(saved.pinned);
+      doc.history.set(saved.history);
+      doc.position.set(saved.position);
+    });
+    if (saved.path) void this.openWorkspaceFile(saved.path, saved.position);
   }
 
   /** Cached direct children of one workspace directory, filled lazily by the file tree. */
@@ -133,6 +154,7 @@ export class WorkspaceRuntime {
       this.gitDiff.set(null);
       this.gitLog.set([]);
       this.gitBranches.set([]);
+      this.gitWorktrees.set([]);
       this.gitCommitDiff.set(null);
       this.workspaceDiagnostics.set([]);
       this.workspaceError.set(null);
@@ -581,7 +603,7 @@ export class WorkspaceRuntime {
     }
     try {
       const target = this.context.target(agent.id);
-      const raw = await client.rpc<unknown>("git.switch", { ...target, branch });
+      const raw = await client.rpc<{workspaceGeneration?: number}>("git.switch", { ...target, branch });
       if (!this.current(client, owner)) return false;
       const status = toGitStatus(raw);
       if (!status) throw new Error("git response invalid");
@@ -591,6 +613,7 @@ export class WorkspaceRuntime {
         this.gitCommitDiff.set(null);
         this.workspaceError.set(null);
       });
+      if (typeof raw.workspaceGeneration === "number") this.context.onScope?.(raw.workspaceGeneration, branch);
       this.clearWorkspace();
       this.syncWorkspaceOwner();
       await this.refreshWorkspace();

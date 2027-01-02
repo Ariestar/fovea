@@ -13,6 +13,7 @@ export function OverviewTab(props: { store: FoveaStore }) {
     const id = store.evidenceRunId();
     return id ? store.persistedRunsFor().find((run) => run.id === id) ?? null : null;
   };
+  const lastTool = () => evidenceRun()?.tools.filter((tool) => tool.details?.trim()).at(-1);
   const openGit = () => {
     store.rightTab.set("git");
     void store.workbench.loadGitDiff(null);
@@ -33,9 +34,15 @@ export function OverviewTab(props: { store: FoveaStore }) {
             {store.workbench.workspaceError() ?? ""}
           </Text>
         </If>
-        <If when={evidenceRun()}>
+        <If when={evidenceRun() && (lastTool() || store.runDiffReady()[evidenceRun()!.id])}>
           <View testID="overview-run-evidence" class="gap-1.5">
             <Text class="text-(--size-label) font-medium text-ink">{t("overview.runEvidence")}</Text>
+            <If when={lastTool()}>{(tool) => (
+              <View class="gap-1">
+                <Text class="text-(--size-label) text-ink" style={{numberOfLines: 2}}>{tool().title}</Text>
+                <Text class="font-mono text-(--size-label) text-muted-foreground" style={{numberOfLines: 8}}>{tool().details}</Text>
+              </View>
+            )}</If>
             <RunDiffView store={store} runId={() => evidenceRun()!.id} testIDPrefix="overview-run-diff" height={180} />
           </View>
         </If>

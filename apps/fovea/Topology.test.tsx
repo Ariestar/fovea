@@ -43,3 +43,19 @@ test("Transcript topology separates nested branches and reserves a merge lane", 
   await app.press("id:fork-toggle-docs");
   expect(reply()).toBe(initial);
 });
+
+test("Live branch execution keeps its current tool attached to the branch", async () => {
+  const app = await open("./src/testing/topology-entry.tsx", { width: 520, height: 700, reducedMotion: true });
+  await app.waitFor("id:fork-toggle-audit");
+  await app.press("id:fork-toggle-audit");
+  await app.waitFor("id:fork-row-audit");
+  await app.press("id:fork-toggle-schema");
+  await app.waitFor("id:fork-row-schema");
+  await app.press("id:fork-toggle-tests");
+  await app.waitFor("id:fork-row-tests");
+  await app.waitFor("id:execution-build");
+  await app.waitFor("id:tool-integration");
+  expect(app.texts("id:tool-integration").join("")).toContain("Integration suite");
+  await app.press("id:fork-toggle-tests");
+  await app.waitFor("id:execution-build", { state: "gone" });
+});

@@ -116,7 +116,6 @@ fn run_history_pages_and_get_run_are_scoped_to_the_conversation() {
                 &format!("user-{index}"),
                 "agent-1",
                 None,
-                "ask",
             )
             .unwrap();
         store

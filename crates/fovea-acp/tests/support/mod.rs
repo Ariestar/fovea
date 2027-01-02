@@ -5,7 +5,7 @@ use std::process::Command as StdCommand;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fovea_acp::{Command, Event, PermissionMode};
+use fovea_acp::{Command, Event};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -163,17 +163,13 @@ impl Harness {
     }
 
     pub async fn prompt(&self, id: &str, text: &str) {
-        self.prompt_with_mode(id, text, PermissionMode::Ask).await;
-    }
-
-    pub async fn prompt_with_mode(&self, id: &str, text: &str, permission_mode: PermissionMode) {
         self.send(Command::Prompt {
             id: id.to_owned(),
             text: text.to_owned(),
-            permission_mode,
             model: None,
             configs: Vec::new(),
             mode: None,
+            read_only_roots: Vec::new(),
         })
         .await;
     }
@@ -182,10 +178,10 @@ impl Harness {
         self.send(Command::Prompt {
             id: id.to_owned(),
             text: text.to_owned(),
-            permission_mode: PermissionMode::Ask,
             model: model.map(str::to_owned),
             configs: Vec::new(),
             mode: None,
+            read_only_roots: Vec::new(),
         })
         .await;
     }
@@ -200,7 +196,6 @@ impl Harness {
         self.send(Command::Prompt {
             id: id.to_owned(),
             text: text.to_owned(),
-            permission_mode: PermissionMode::Ask,
             model: model.map(str::to_owned),
             configs: configs
                 .iter()
@@ -210,6 +205,7 @@ impl Harness {
                 })
                 .collect(),
             mode: None,
+            read_only_roots: Vec::new(),
         })
         .await;
     }
@@ -225,7 +221,6 @@ impl Harness {
         self.send(Command::Prompt {
             id: id.to_owned(),
             text: text.to_owned(),
-            permission_mode: PermissionMode::Ask,
             model: model.map(str::to_owned),
             configs: configs
                 .iter()
@@ -235,6 +230,7 @@ impl Harness {
                 })
                 .collect(),
             mode: mode.map(str::to_owned),
+            read_only_roots: Vec::new(),
         })
         .await;
     }

@@ -10,32 +10,31 @@ fn rpc(store: &mut Store, method: &str, params: Value) -> anyhow::Result<Value> 
 fn rpc_exports_and_imports_a_home_bundle_without_restarting() {
     let source = tempfile::tempdir().unwrap();
     let mut store = Store::open(source.path()).unwrap();
-    let home = rpc(&mut store, "homes.list", json!({})).unwrap()[0]["id"]
+    let home = rpc(&mut store, "session.workspace", json!({})).unwrap()["id"]
         .as_str()
         .unwrap()
         .to_owned();
     rpc(
         &mut store,
         "conversations.create",
-        json!({"homeId": home, "title": "Backup me"}),
+        json!({"workspaceId": home, "title": "Backup me"}),
     )
     .unwrap();
 
-    let exported = rpc(&mut store, "homes.export", json!({"homeId": home})).unwrap();
+    let exported = rpc(&mut store, "backup.export", json!({"workspaceId": home})).unwrap();
     let path = exported["path"].as_str().unwrap();
     assert!(std::path::Path::new(path).is_file());
     assert_eq!(exported["lines"], 1);
 
     let target = tempfile::tempdir().unwrap();
     let mut target_store = Store::open(target.path()).unwrap();
-    let imported = rpc(&mut target_store, "homes.import", json!({"path": path})).unwrap();
-    let homes = rpc(&mut target_store, "homes.list", json!({})).unwrap();
-    assert_eq!(homes.as_array().unwrap().len(), 1);
-    assert_eq!(imported["home"]["id"], homes[0]["id"]);
+    let imported = rpc(&mut target_store, "backup.import", json!({"path": path})).unwrap();
+    let homes = rpc(&mut target_store, "session.workspace", json!({})).unwrap();
+    assert_eq!(imported["workspaceId"], homes["id"]);
     let lines = rpc(
         &mut target_store,
         "conversations.list",
-        json!({"homeId": homes[0]["id"]}),
+        json!({"workspaceId": homes["id"]}),
     )
     .unwrap();
     assert!(
@@ -48,40 +47,55 @@ fn rpc_exports_and_imports_a_home_bundle_without_restarting() {
 }
 
 #[test]
-fn rpc_run_diff_snapshots_sync_across_clients() {
+fn rpc_run_evidence_is_immutable_and_not_client_writable() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let home = rpc(&mut store, "homes.list", json!({})).unwrap()[0]["id"].clone();
-    rpc(
+    let id = store.default_home().unwrap().id;
+    let line = store.create_line(&id, "Example").unwrap();
+    store
+        .begin_run(&id, "run", &line.id, "agent", None, "example")
+        .unwrap();
+    store.record_patch(&id, "run", "frozen").unwrap();
+    assert!(store.record_patch(&id, "run", "modified").is_err());
+    let params = json!({"workspaceId":id,"runId":"run"});
+    assert!(rpc(&mut store, "runDiff.put", params.clone()).is_err());
+    assert_eq!(
+        rpc(&mut store, "runDiff.get", params).unwrap()["patch"],
+        "frozen"
+    );
+    let page = rpc(
         &mut store,
-        "runDiff.put",
-        json!({"runId":"p-1","rev":"abc123","params":{"homeId":home,"conversationId":"c1","agentId":"a1"}}),
+        "runs.list",
+        json!({"workspaceId":id,"conversationId":line.id}),
     )
     .unwrap();
-    let got = rpc(&mut store, "runDiff.get", json!({"runId":"p-1"})).unwrap();
-    assert_eq!(got["rev"], "abc123");
-    assert_eq!(got["params"]["conversationId"], "c1");
+    assert_eq!(page["items"][0]["hasPatch"], true);
 }
 
 #[test]
 fn rpc_attention_receipts_deduplicate_and_list_per_home() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let home = rpc(&mut store, "homes.list", json!({})).unwrap()[0]["id"].clone();
+    let home = rpc(&mut store, "session.workspace", json!({})).unwrap()["id"].clone();
     let put = rpc(
         &mut store,
         "attention.receipt.put",
-        json!({"homeId":home,"instructionId":"i-1","action":"cancel","version":2}),
+        json!({"workspaceId":home,"instructionId":"i-1","action":"cancel","version":2}),
     )
     .unwrap();
     assert_eq!(put.as_array().unwrap().len(), 1);
     rpc(
         &mut store,
         "attention.receipt.put",
-        json!({"homeId":home,"instructionId":"i-1","action":"cancel","version":2}),
+        json!({"workspaceId":home,"instructionId":"i-1","action":"cancel","version":2}),
     )
     .unwrap();
-    let list = rpc(&mut store, "attention.receipt.list", json!({"homeId":home})).unwrap();
+    let list = rpc(
+        &mut store,
+        "attention.receipt.list",
+        json!({"workspaceId":home}),
+    )
+    .unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["action"], "cancel");
 }
@@ -90,24 +104,24 @@ fn rpc_attention_receipts_deduplicate_and_list_per_home() {
 fn rpc_attention_leases_and_deadlines_validate_across_clients() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let home = rpc(&mut store, "homes.list", json!({})).unwrap()[0]["id"].clone();
+    let home = rpc(&mut store, "session.workspace", json!({})).unwrap()["id"].clone();
     rpc(
         &mut store,
         "attention.deadline.put",
-        json!({"homeId":home,"instructionId":"i-1","deadlineAt": 123456}),
+        json!({"workspaceId":home,"instructionId":"i-1","deadlineAt": 123456}),
     )
     .unwrap();
     let deadlines = rpc(
         &mut store,
         "attention.deadline.list",
-        json!({"homeId":home}),
+        json!({"workspaceId":home}),
     )
     .unwrap();
     assert_eq!(deadlines[0]["deadlineAt"], 123456);
     let lease = rpc(
         &mut store,
         "attention.lease.acquire",
-        json!({"homeId":home,"instructionId":"i-1","clientId":"client-a","ttlMs":60000}),
+        json!({"workspaceId":home,"instructionId":"i-1","clientId":"client-a","ttlMs":60000}),
     )
     .unwrap();
     assert_eq!(lease["clientId"], "client-a");
@@ -115,7 +129,7 @@ fn rpc_attention_leases_and_deadlines_validate_across_clients() {
         rpc(
             &mut store,
             "attention.lease.acquire",
-            json!({"homeId":home,"instructionId":"i-1","clientId":"client-b","ttlMs":60000})
+            json!({"workspaceId":home,"instructionId":"i-1","clientId":"client-b","ttlMs":60000})
         )
         .is_err()
     );
@@ -123,16 +137,21 @@ fn rpc_attention_leases_and_deadlines_validate_across_clients() {
         rpc(
             &mut store,
             "attention.lease.release",
-            json!({"homeId":home,"instructionId":"i-1","clientId":"client-b"})
+            json!({"workspaceId":home,"instructionId":"i-1","clientId":"client-b"})
         )
         .is_err()
     );
     rpc(
         &mut store,
         "attention.lease.release",
-        json!({"homeId":home,"instructionId":"i-1","clientId":"client-a"}),
+        json!({"workspaceId":home,"instructionId":"i-1","clientId":"client-a"}),
     )
     .unwrap();
-    let leases = rpc(&mut store, "attention.lease.list", json!({"homeId":home})).unwrap();
+    let leases = rpc(
+        &mut store,
+        "attention.lease.list",
+        json!({"workspaceId":home}),
+    )
+    .unwrap();
     assert!(leases.as_array().unwrap().is_empty());
 }

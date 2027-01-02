@@ -34,7 +34,7 @@ export interface PermissionDecision {
 export function parseActiveRun(
   record: unknown,
   input: {
-    homeId: string;
+    workspaceId: string;
     agentName(agentId: string): string;
     now: number;
   },
@@ -55,7 +55,7 @@ export function parseActiveRun(
     seq,
     run: {
       id,
-      homeId: input.homeId,
+      workspaceId: input.workspaceId,
       conversationId,
       agentId,
       agentName: input.agentName(agentId),
@@ -83,15 +83,15 @@ export class RunRuntime {
     return this.runs()[runId] ?? null;
   }
 
-  forConversation(homeId: string, conversationId: string): Run[] {
+  forConversation(workspaceId: string, conversationId: string): Run[] {
     return this.all().filter(
-      (run) => run.homeId === homeId && run.conversationId === conversationId,
+      (run) => run.workspaceId === workspaceId && run.conversationId === conversationId,
     );
   }
 
-  hasConversation(homeId: string, conversationId: string): boolean {
+  hasConversation(workspaceId: string, conversationId: string): boolean {
     return this.all().some(
-      (run) => run.homeId === homeId && run.conversationId === conversationId,
+      (run) => run.workspaceId === workspaceId && run.conversationId === conversationId,
     );
   }
 

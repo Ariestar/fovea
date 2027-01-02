@@ -27,7 +27,10 @@ function dockId(prefix: string): string {
 export function defaultDockTree(): DockLeaf {
   return { kind: "leaf", id: "dock-main", panels: [...dockPanels], active: "overview" };
 }
-function isPanel(value: unknown): value is DockPanel {
+export function emptyDockTree(): DockLeaf {
+  return { kind: "leaf", id: "dock-main", panels: [], active: null };
+}
+export function isDockPanel(value: unknown): value is DockPanel {
   return typeof value === "string" && (dockPanels as readonly string[]).includes(value);
 }
 
@@ -38,9 +41,9 @@ export function normalizeDockNode(value: unknown, depth = 0): DockNode | null {
   if (typeof raw.id !== "string" || !raw.id || raw.id.length > 80) return null;
   if (raw.kind === "leaf") {
     if (!Array.isArray(raw.panels) || raw.panels.length > dockPanels.length) return null;
-    const panels = raw.panels.filter(isPanel);
+    const panels = raw.panels.filter(isDockPanel);
     if (panels.length !== raw.panels.length) return null;
-    const active = raw.active === null || raw.active === undefined ? null : isPanel(raw.active) ? raw.active : null;
+    const active = raw.active === null || raw.active === undefined ? null : isDockPanel(raw.active) ? raw.active : null;
     if (raw.active !== null && raw.active !== undefined && !active) return null;
     if (active && !panels.includes(active)) return null;
     return { kind: "leaf", id: raw.id, panels, active: active ?? panels[0] ?? null };
@@ -67,6 +70,8 @@ export function normalizeDockNode(value: unknown, depth = 0): DockNode | null {
 export function normalizeDockTree(value: unknown): DockNode {
   const normalized = normalizeDockNode(value);
   if (!normalized) return defaultDockTree();
+  const pruned = pruneEmptyDock(normalized);
+  if (!pruned) return defaultDockTree();
   const seen = new Set<DockPanel>();
   const collect = (node: DockNode): boolean => {
     if (node.kind === "leaf") {
@@ -78,7 +83,7 @@ export function normalizeDockTree(value: unknown): DockNode {
     }
     return node.children.every(collect);
   };
-  return collect(normalized) ? normalized : defaultDockTree();
+  return collect(pruned) ? pruned : defaultDockTree();
 }
 
 export interface DockLayoutDocument {
@@ -102,7 +107,9 @@ export function normalizeDockLayouts(value: unknown): DockLayoutDocument[] {
       if (typeof raw.id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(raw.id) || ids.has(raw.id)) continue;
       const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 40) : "";
       if (!name) continue;
-      const tree = normalizeDockNode(raw.tree);
+      const normalizedTree = normalizeDockNode(raw.tree);
+      if (!normalizedTree) continue;
+      const tree = pruneEmptyDock(normalizedTree);
       if (!tree) continue;
       const seen = new Set<DockPanel>();
       const valid = (node: DockNode): boolean => node.kind === "leaf"
@@ -161,9 +168,9 @@ export function reorderPanel(tree: DockNode, leafId: string, panel: DockPanel, i
   });
 }
 
-function pruneEmpty(node: DockNode): DockNode | null {
+export function pruneEmptyDock(node: DockNode): DockNode | null {
   if (node.kind === "leaf") return node.panels.length > 0 ? node : null;
-  const children = node.children.map(pruneEmpty).filter((child): child is DockNode => child !== null);
+  const children = node.children.map(pruneEmptyDock).filter((child): child is DockNode => child !== null);
   if (children.length === 0) return null;
   if (children.length === 1) return children[0];
   const sizes = node.sizes.length === children.length ? node.sizes : [];
@@ -203,7 +210,7 @@ export function movePanel(
     }
     return leaf;
   });
-  return pruneEmpty(moved) ?? { kind: "leaf", id: toLeafId, panels: [panel], active: panel };
+  return pruneEmptyDock(moved) ?? { kind: "leaf", id: toLeafId, panels: [panel], active: panel };
 }
 
 /** Splits a leaf, moving its active panel into a new sibling leaf in the requested direction. */
@@ -286,7 +293,7 @@ export function movePanelToSplit(
     }
     return { ...node, children: node.children.map(insert) };
   };
-  return pruneEmpty(insert(without)) ?? fresh;
+  return pruneEmptyDock(insert(without)) ?? fresh;
 }
 
 export function closePanel(tree: DockNode, panel: DockPanel): DockNode {
@@ -295,7 +302,22 @@ export function closePanel(tree: DockNode, panel: DockPanel): DockNode {
     const panels = leaf.panels.filter((item) => item !== panel);
     return { ...leaf, panels, active: leaf.active === panel ? (panels[0] ?? null) : leaf.active };
   });
-  return pruneEmpty(removed) ?? { kind: "leaf", id: "dock-main", panels: [], active: null };
+  return pruneEmptyDock(removed) ?? emptyDockTree();
+}
+
+export function removeLeaf(tree: DockNode, leafId: string): DockNode | null {
+  if (tree.kind === "leaf") return tree.id === leafId ? null : tree;
+  const children = tree.children
+    .map((child) => removeLeaf(child, leafId))
+    .filter((child): child is DockNode => child !== null);
+  if (children.length === 0) return null;
+  if (children.length === 1) return children[0];
+  const sizes = tree.sizes.length === children.length ? tree.sizes : [];
+  return { ...tree, children, sizes };
+}
+
+export function closeLeaf(tree: DockNode, leafId: string): DockNode {
+  return removeLeaf(tree, leafId) ?? emptyDockTree();
 }
 
 export function addPanel(tree: DockNode, leafId: string, panel: DockPanel): DockNode {
@@ -306,6 +328,66 @@ export function addPanel(tree: DockNode, leafId: string, panel: DockPanel): Dock
   return mapLeaves(tree, (leaf) =>
     leaf.id === target.id ? { ...leaf, panels: [...leaf.panels, panel], active: panel } : leaf,
   );
+}
+
+export function insertPanel(tree: DockNode, leafId: string, panel: DockPanel, index?: number): DockNode {
+  const existing = findPanelLeaf(tree, panel);
+  if (existing) return activatePanel(tree, existing.id, panel);
+  const target = findLeaf(tree, leafId) ?? leaves(tree)[0];
+  if (!target) return { kind: "leaf", id: leafId, panels: [panel], active: panel };
+  return mapLeaves(tree, (leaf) => {
+    if (leaf.id !== target.id) return leaf;
+    const panels = [...leaf.panels];
+    const at = Math.max(0, Math.min(index ?? panels.length, panels.length));
+    panels.splice(at, 0, panel);
+    return { ...leaf, panels, active: panel };
+  });
+}
+
+/** Drags a panel relative to another tab, keeping the source index adjustment local to reorder. */
+export function movePanelRelative(
+  tree: DockNode,
+  panel: DockPanel,
+  fromLeafId: string,
+  toLeafId: string,
+  targetPanel: DockPanel,
+  after: boolean,
+): DockNode {
+  const source = findLeaf(tree, fromLeafId);
+  const target = findLeaf(tree, toLeafId);
+  if (!source || !target || !source.panels.includes(panel) || panel === targetPanel) return tree;
+  const targetIndex = target.panels.indexOf(targetPanel);
+  if (targetIndex < 0) return tree;
+  if (fromLeafId === toLeafId) {
+    const sourceIndex = source.panels.indexOf(panel);
+    let index = targetIndex + (after ? 1 : 0);
+    if (sourceIndex < index) index -= 1;
+    return reorderPanel(tree, toLeafId, panel, index);
+  }
+  return movePanel(tree, panel, fromLeafId, toLeafId, targetIndex + (after ? 1 : 0));
+}
+
+export interface ClosedDockPanel {
+  panel: DockPanel;
+  leafId: string;
+  index: number;
+  before: DockNode;
+  after: DockNode;
+}
+
+export function restoreClosedPanel(tree: DockNode, entry: ClosedDockPanel): DockNode {
+  const existing = findPanelLeaf(tree, entry.panel);
+  if (existing) return existing.active === entry.panel ? tree : activatePanel(tree, existing.id, entry.panel);
+  if (tree === entry.after) {
+    const restoredLeaf = findPanelLeaf(entry.before, entry.panel);
+    return restoredLeaf && restoredLeaf.active !== entry.panel
+      ? activatePanel(entry.before, restoredLeaf.id, entry.panel)
+      : entry.before;
+  }
+  const leaf = findLeaf(tree, entry.leafId);
+  if (leaf) return insertPanel(tree, leaf.id, entry.panel, entry.index);
+  const target = leaves(tree)[0];
+  return target ? insertPanel(tree, target.id, entry.panel) : { kind: "leaf", id: entry.leafId, panels: [entry.panel], active: entry.panel };
 }
 
 export function setSplitSizes(tree: DockNode, splitId: string, sizes: number[]): DockNode {

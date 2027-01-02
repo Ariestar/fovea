@@ -11,6 +11,9 @@ export function BranchSearch(props: {
   onChange: (value: string) => void;
   /** Reports IME composition so the list can wait for committed search text. */
   onCompositionChange?: (composing: boolean) => void;
+  /** Sits inside a shared search surface without drawing a second border. */
+  embedded?: boolean;
+  placeholder?: string;
 }) {
   const clear = createPresence(() => props.query().length > 0, {
     enter: "pop",
@@ -20,7 +23,11 @@ export function BranchSearch(props: {
   });
   return (
     <View
-      class="flex-row items-center gap-2 h-[32px] px-2 rounded-(--radius-control) border border-rule-soft bg-card focus-within:border-ring"
+      class={`flex-row items-center gap-2 rounded-(--radius-control) focus-within:border-ring ${
+        props.embedded
+          ? "h-[30px] px-1"
+          : "h-[32px] px-2 border border-rule-soft bg-card"
+      }`}
       style={transitionStyle("background-color", "fast")}
     >
       <Glyph mark="⌕" />
@@ -31,7 +38,7 @@ export function BranchSearch(props: {
         value={props.query()}
         onChange={(event) => props.onChange(event.value)}
         onCompositionChange={(event) => props.onCompositionChange?.(event.composing)}
-        placeholder={t("branch.searchPlaceholder")}
+        placeholder={props.placeholder ?? t("branch.searchPlaceholder")}
         returnKeyType="search"
         autoCapitalize="none"
         autoCorrect={false}

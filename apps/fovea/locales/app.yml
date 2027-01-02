@@ -479,8 +479,8 @@ worktree.title:
   en: Worktree
   zh-CN: Worktree
 worktree.branches:
-  en: Branches
-  zh-CN: 分支
+  en: Conversations
+  zh-CN: 对话
 worktree.running:
   en: Running
   zh-CN: 运行中
@@ -810,15 +810,6 @@ workbench.model:
 workbench.defaultProject:
   en: Default project
   zh-CN: 默认项目
-workbench.permission:
-  en: Permission mode
-  zh-CN: 权限模式
-workbench.permissionAsk:
-  en: Ask
-  zh-CN: 询问权限
-workbench.permissionFull:
-  en: Full access
-  zh-CN: 完全访问
 workbench.saveAgent:
   en: Save Agent
   zh-CN: 保存修改
@@ -947,12 +938,6 @@ attention.runningLabel:
   en: Running
   zh-CN: 运行中
 
-composer.ask:
-  en: Ask
-  zh-CN: 询问权限
-composer.fullAccess:
-  en: Full access
-  zh-CN: 完全访问
 composer.permissionUndeclared:
   en: Permission undeclared
   zh-CN: 权限未声明
@@ -962,12 +947,6 @@ composer.offline:
 composer.offlineHint:
   en: Offline — sending parks the thought locally
   zh-CN: 离线时，想法会暂存在本机
-composer.askHint:
-  en: Agent asks before running tools
-  zh-CN: 权限模式 Ask：Agent 执行前会询问权限
-composer.fullAccessHint:
-  en: Agent may run tools directly
-  zh-CN: 警告：权限模式为完全访问，Agent 可能直接执行工具操作
 composer.undeclaredHint:
   en: Agent declared no permission mode
   zh-CN: Agent 未声明权限模式，不会静默自动授权
@@ -1155,6 +1134,9 @@ workspace.searchPlaceholder:
 workspace.clearSearch:
   en: Clear file search
   zh-CN: 清除文件搜索
+workspace.searchLimit:
+  en: "Showing the first %{count} file matches"
+  zh-CN: "仅显示前 %{count} 个文件匹配"
 workspace.noFileMatches:
   en: No matching files
   zh-CN: 无匹配文件
@@ -1485,12 +1467,6 @@ a11y.confirmReset:
 a11y.mergeSummary:
   en: Merge summary
   zh-CN: 合入摘要
-a11y.askPermission:
-  en: Switch to Ask permission mode
-  zh-CN: 切换为 Ask 询问权限
-a11y.fullAccessPermission:
-  en: Switch to full access
-  zh-CN: 切换为完全访问
 a11y.chooseModel:
   en: Choose model
   zh-CN: 选择模型
@@ -2173,12 +2149,21 @@ preview.open:
 preview.reload:
   en: Reload preview
   zh-CN: 刷新预览
+preview.stop:
+  en: Stop loading preview
+  zh-CN: 停止加载预览
+preview.back:
+  en: Back in preview history
+  zh-CN: 预览后退
+preview.forward:
+  en: Forward in preview history
+  zh-CN: 预览前进
 preview.empty:
   en: Enter a local development URL to preview it here
   zh-CN: 输入本地开发地址即可在这里预览
 preview.invalidUrl:
-  en: Enter a valid http or https URL
-  zh-CN: 请输入有效的 http 或 https 地址
+  en: Enter a localhost http or https URL
+  zh-CN: 请输入 localhost 的 http 或 https 地址
 workspace.stageHunk:
   en: Stage hunk
   zh-CN: Stage hunk
@@ -2395,6 +2380,9 @@ dock.resize:
 dock.empty:
   en: This pane is empty
   zh-CN: 此窗格为空
+dock.closeEmpty:
+  en: Close empty pane
+  zh-CN: 关闭空窗格
 dock.reset:
   en: Reset workspace layout
   zh-CN: 重置工作区布局
@@ -2488,3 +2476,148 @@ composer.writable:
 store.referencesNeedProject:
   en: Choose a primary project before adding reference projects.
   zh-CN: 请先选择主项目，再添加引用项目。
+conversation.awaitingPermission:
+  en: Approval needed
+  zh-CN: 等待授权
+conversation.currentStep:
+  en: "Current · %{step}"
+  zh-CN: "当前 · %{step}"
+conversation.jumpToLatest:
+  en: Jump to latest
+  zh-CN: 跳到最新
+a11y.jumpToLatest:
+  en: Jump to latest message
+  zh-CN: 跳到最新消息
+project.cloneSubmit:
+  en: Clone
+  zh-CN: 克隆
+project.working:
+  en: Working…
+  zh-CN: 处理中…
+composer.primaryProject:
+  en: Primary project
+  zh-CN: 主项目
+composer.selectProjectForContext:
+  en: Choose a primary project before adding referenced projects.
+  zh-CN: 先选择主项目，再添加引用项目。
+composer.noOtherProjects:
+  en: No other projects to reference.
+  zh-CN: 没有其他可引用的项目。
+composer.referenceAccessFor:
+  en: "Toggle %{name} access · %{access}"
+  zh-CN: "切换 %{name} 权限 · %{access}"
+composer.referenceAccessHint:
+  en: Read-only is the default; writable lets the Agent modify this project.
+  zh-CN: 默认只读；可修改会允许 Agent 写入此项目。
+composer.linkedWorktrees:
+  en: Existing linked worktrees
+  zh-CN: 已有 linked worktree
+composer.removeReference:
+  en: "Remove reference %{path}"
+  zh-CN: "移除引用 %{path}"
+composer.referenceFile:
+  en: "Reference file %{path}"
+  zh-CN: "引用文件 %{path}"
+composer.noMatchingFiles:
+  en: No matching workspace files.
+  zh-CN: 没有匹配的工作区文件。
+composer.loadingFiles:
+  en: Loading workspace files…
+  zh-CN: 正在读取工作区文件…
+composer.pasteFilesUnsupported:
+  en: Pasted file bytes cannot be attached yet. Copy workspace files from the file manager or use @ to reference them.
+  zh-CN: 暂不支持粘贴文件内容；可从文件管理器复制工作区文件，或使用 @ 引用。
+composer.pasteOutsideWorkspace:
+  en: Only files inside the current project can be referenced.
+  zh-CN: 只能引用当前项目内的文件。
+attention.title:
+  en: Attention
+  zh-CN: 注意力
+attention.runCount:
+  en: "%{count} Run"
+  zh-CN: "%{count} 个 Run"
+attention.snoozed:
+  en: "Snoozed · %{count}"
+  zh-CN: "稍后处理 · %{count}"
+attention.restore:
+  en: Restore
+  zh-CN: 恢复
+attention.restoreDeferred:
+  en: "Restore %{count} snoozed items"
+  zh-CN: "恢复 %{count} 项稍后处理"
+attention.permissionScope:
+  en: Scope
+  zh-CN: 操作范围
+sidebar.searchPlaceholder:
+  en: Search projects, thoughts, messages
+  zh-CN: 搜索
+sidebar.views:
+  en: Sidebar views
+  zh-CN: 侧栏视图
+sidebar.projects:
+  en: Projects
+  zh-CN: 项目
+sidebar.recent:
+  en: Recent
+  zh-CN: 最近
+sidebar.thoughtTree:
+  en: Thought tree
+  zh-CN: 思路树
+sidebar.noProject:
+  en: No project
+  zh-CN: 无项目
+
+picker.search:
+  en: Search models
+  zh-CN: 搜索模型
+picker.refresh:
+  en: Refresh models
+  zh-CN: 刷新模型
+picker.starred:
+  en: Starred
+  zh-CN: 星标
+picker.noStarred:
+  en: No starred models yet
+  zh-CN: 还没有星标模型
+picker.star:
+  en: Star %{name}
+  zh-CN: 收藏 %{name}
+picker.unstar:
+  en: Unstar %{name}
+  zh-CN: 取消收藏 %{name}
+picker.loading:
+  en: Loading models…
+  zh-CN: 正在获取模型…
+picker.noMatch:
+  en: No matching models
+  zh-CN: 没有匹配的模型
+picker.none:
+  en: This agent did not offer a model list.
+  zh-CN: 此 Agent 未提供可选模型
+picker.unavailable:
+  en: This model is no longer available. Refresh the list.
+  zh-CN: 此模型已不可用，请刷新列表
+picker.settings:
+  en: Agent settings
+  zh-CN: Agent 设置
+picker.defaultModel:
+  en: Default model
+  zh-CN: 默认模型
+picker.modelId:
+  en: Model ID
+  zh-CN: 模型 ID
+picker.defaultAgent:
+  en: Default agent
+  zh-CN: 默认 Agent
+picker.options:
+  en: Options
+  zh-CN: 选项
+picker.modelSettings:
+  en: Model settings
+  zh-CN: 模型设置
+picker.mode:
+  en: Mode
+  zh-CN: 模式
+composer.accessModes:
+  en: Agent mode
+  zh-CN: Agent 模式

@@ -5,8 +5,7 @@ ACP (Agent Client Protocol) stdio client bridge used by `fovead`.
 One call to `run` owns **one agent process** and **one ACP session**. Prompts are
 serial; each accepted prompt ends with exactly one `Event::Done` or
 `Event::Error` while the event channel is open. Structured ACP updates become
-typed events, and permission requests can be routed to the caller in the
-default safe mode.
+typed events, and permission requests are always routed to the caller.
 
 The crate is a library only. It defines no CLI, no binary target, and no
 `[workspace]`; the root workspace owns membership and integration.
@@ -22,11 +21,6 @@ pub async fn run(
     events: tokio::sync::mpsc::Sender<Event>,
 ) -> anyhow::Result<()>;
 
-pub enum PermissionMode {
-    Ask,        // default: forward permission requests, wait for a decision
-    FullAccess, // explicitly auto-select allow_once, else allow_always
-}
-
 pub struct PlanEntry {
     pub content: String,
     pub priority: String,
@@ -40,7 +34,7 @@ pub struct PermissionOption {
 }
 
 pub enum Command {
-    Prompt { id: String, text: String, permission_mode: PermissionMode },
+    Prompt { id: String, text: String },
     Cancel { id: String },
     PermissionDecision { request_id: String, option_id: Option<String> },
 }
@@ -66,9 +60,6 @@ pub enum Event {
     Error { id: String, message: String },
 }
 ```
-
-`PermissionMode` also exposes `as_str()` (`"ask"` / `"full_access"`) and
-`parse(&str)`.
 
 `executable` is launched directly with `std::process::Command` semantics: no
 shell, no argument re-parsing. A bare command name is resolved through `PATH`;
@@ -142,21 +133,16 @@ reports `Error("no active prompt with this id")` or does nothing respectively.
 
 ## Permissions and isolation
 
-ACP `session/request_permission` handling depends on the prompt's
-`PermissionMode`:
-
-- **`Ask` (default, safe):** emit `Event::PermissionRequest` with the title and
-  offered options, then wait. The agent receives no answer until the caller
-  sends `Command::PermissionDecision` with the matching `request_id`.
-  `option_id: None` answers with ACP's `{"outcome":"cancelled"}`. `Cancel` and
-  prompt timeouts cancel pending permission requests too. While waiting, the
-  bridge still processes commands, so `Cancel`, other `PermissionDecision`s,
-  and busy-rejection of extra prompts keep working. Ask mode never
-  auto-approves.
-- **`FullAccess` (explicit):** do not emit `PermissionRequest`; immediately
-  select the first `allow_once` option, or the first `allow_always` option if no
-  `allow_once` is offered. If neither exists, answer `cancelled`. Other
-  permission kinds are never selected automatically.
+ACP `session/request_permission` is always surfaced: the bridge emits
+`Event::PermissionRequest` with the title and offered options, then waits. The
+agent receives no answer until the caller sends `Command::PermissionDecision`
+with the matching `request_id`. `option_id: None` answers with ACP's
+`{"outcome":"cancelled"}`. `Cancel` and prompt timeouts cancel pending
+permission requests too. While waiting, the bridge still processes commands, so
+`Cancel`, other `PermissionDecision`s, and busy-rejection of extra prompts keep
+working. The bridge never auto-approves. Native agent modes (for example
+`bypassPermissions` or Codex's `full-access` mode via its own adapter) decide
+whether the agent asks at all.
 
 Permission requests received during setup or with no active prompt, or after
 the prompt was cancelled, are answered `cancelled`. Other agent requests (for
@@ -215,7 +201,7 @@ and may echo prompt contents. Failures are surfaced through the returned
 
 ## Limitations
 
-- **Not a sandbox.** Ask/FullAccess is an ACP client policy. The agent process
+- **Not a sandbox.** Surface-and-wait is an ACP client policy. The agent process
   still runs with the same OS user, inherited environment, and filesystem
   access as `fovead`.
 - The event channel applies backpressure. The bridge waits to deliver every

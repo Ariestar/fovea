@@ -55,14 +55,18 @@ test("connects on a phone, picks an Agent scope, streams a reply, and cancels qu
   await app.waitUntil(() => joined(app).includes("Attention shell"));
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
   expect(app.texts("id:agent-chip").join("")).toContain("Claude Code");
-  expect(app.texts("id:permission-label").join("")).toContain("询问权限");
+  expect(app.texts("id:permission-label").join("")).toContain("权限未声明");
   expect(joined(app)).not.toContain("仅记录");
   await app.press("id:agent-chip");
   await app.waitUntil(() => joined(app).includes("选择 Agent"));
   expect(joined(app)).not.toContain("仅记录");
   await app.press("text:Reviewer");
+  await app.waitFor("id:model-option-review-1");
+  expect(app.texts("id:agent-chip").join("")).toContain("Claude Code");
+  await app.press("id:model-option-review-1");
+  await app.waitFor("id:model-picker", {state:"gone"});
   await app.waitUntil(() => app.texts("id:agent-chip").join("").includes("Reviewer"));
-  expect(app.texts("id:permission-label").join("")).toContain("完全访问");
+  expect(app.texts("id:permission-label").join("")).toContain("权限未声明");
   await app.type("id:composer", "你好，先给结论");
   await app.submit("id:composer");
   await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
@@ -156,6 +160,10 @@ test("creates a blank branch from the topbar and starts it without a repository"
   expect(app.texts("id:agent-chip").join("")).toContain("Claude Code");
   await app.press("id:agent-chip");
   await app.press("text:Reviewer");
+  await app.waitFor("id:model-option-review-1");
+  expect(app.texts("id:agent-chip").join("")).toContain("Claude Code");
+  await app.press("id:model-option-review-1");
+  await app.waitFor("id:model-picker", {state:"gone"});
   await app.waitUntil(() => app.texts("id:agent-chip").join("").includes("Reviewer"));
   await app.type("id:composer", "第一句话");
   await app.submit("id:composer");
@@ -193,7 +201,7 @@ test("permission requests, plan and collapsed tool details use the new ACP event
   expect(joined(app)).toContain("确认执行权限");
   expect(joined(app)).not.toContain("执行计划");
   expect(joined(app)).not.toContain("12 passed");
-  await app.press("text:允许一次");
+  await app.press("id:permission-requests >> text:允许一次");
   await app.waitUntil(() => joined(app).includes("处理中… 允许一次"));
   await app.waitFor("id:tool-call_test");
   expect(joined(app)).toContain("运行测试");
@@ -235,7 +243,7 @@ test("follow-up messages queue while a reply is active and send after it finishe
   await app.waitFor("id:queued-prompts");
   expect(joined(app)).toContain("接着处理下一步");
   expect(app.value("id:composer")).toBe("");
-  await app.press("text:允许一次");
+  await app.press("id:permission-requests >> text:允许一次");
   await app.waitFor("id:tool-call_test");
   await app.waitUntil(() => !app.shows("id:queued-prompts"));
   await app.waitUntil(() => joined(app).includes("收到。先做最小的一步"));
@@ -262,7 +270,7 @@ test("denying and cancelling permission requests answer the agent quietly", asyn
   await app.type("id:composer", "权限拒绝");
   await app.submit("id:composer");
   await app.waitUntil(() => joined(app).includes("允许运行本地验证命令？"));
-  await app.press("text:拒绝");
+  await app.press("id:permission-requests >> text:拒绝");
   await app.waitUntil(() => joined(app).includes("已拒绝权限请求。"));
   expect(app.shows("id:permission-requests")).toBe(false);
   await app.type("id:composer", "权限取消");
@@ -490,6 +498,70 @@ test("launches connected through the local daemon without the connection form", 
   await app.waitUntil(() => joined(app).includes("Attention shell"));
   expect(app.shows("id:connection")).toBe(false);
   expect(app.shows("id:connect-url")).toBe(false);
+});
+
+test("real Run outcomes group by conversation, reveal their source, and mark the version read", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitFor("id:attention-item-result:runs:line_attention");
+  const attention = app.texts("id:attention-queue").join(" ");
+  expect(attention).toContain("Claude Code");
+  expect(attention).toContain("先说结果：三条分支已经合并");
+
+  await app.press("id:branch-open-line_dark");
+  await app.waitFor("id:message-msg_a2", { state: "gone" });
+  await app.press("id:attention-item-result:runs:line_attention");
+  await app.waitFor("id:message-msg_a2");
+  await app.waitFor("id:attention-item-result:runs:line_attention", { state: "gone" });
+  expect(joined(app)).toContain("先说结果：三条分支已经合并，证据留在右侧。");
+});
+
+test("deferred attention restores, and sidebar permission approval shows the real scope first", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitUntil(() => joined(app).includes("归档注意力原型决策"));
+  await app.press("id:attention-later-result:instr_archive");
+  await app.waitUntil(() => !joined(app).includes("归档注意力原型决策"));
+  await app.waitFor("id:attention-deferred");
+  await app.press("id:attention-deferred");
+  await app.waitFor("id:attention-item-instr_archive");
+
+  await app.type("id:composer", "权限拒绝");
+  await app.submit("id:composer");
+  await app.waitUntil(() =>
+    app.texts("id:attention-queue").join(" ").includes("操作范围"),
+  );
+  const scope = app.texts("id:attention-queue").join(" ");
+  expect(scope).toContain("cargo test --workspace");
+  expect(scope).toContain("src/main.ts:1");
+  await app.press("id:attention-queue >> text:拒绝");
+  await app.waitUntil(() => joined(app).includes("已拒绝权限请求。"));
+  await app.waitUntil(() => !app.shows("id:permission-requests"));
+});
+
+test("Sidebar switches project, recent, and thought-tree views around one search entry", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitFor("id:branch-tree");
+  await app.waitFor("id:branch-search");
+
+  await app.press("id:sidebar-view-projects");
+  await app.waitFor("id:branch-projects");
+  expect(app.shows("id:branch-open-line_attention")).toBe(true);
+  await app.type("id:branch-search", "深色");
+  await app.waitUntil(() =>
+    app.shows("id:branch-open-line_dark") && !app.shows("id:branch-open-line_attention"),
+  );
+  await app.press("id:branch-search-clear");
+  await app.waitFor("id:branch-open-line_attention");
+
+  await app.press("id:sidebar-view-recent");
+  await app.waitFor("id:branch-recent");
+  expect(app.shows("id:branch-open-line_attention")).toBe(true);
+
+  await app.press("id:sidebar-view-tree");
+  await app.waitFor("id:branch-tree");
+  await app.waitFor("id:branch-toggle-line_attention");
 });
 
 test("manual connection hides the topbar indicator once online", async () => {

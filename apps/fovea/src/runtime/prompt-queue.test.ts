@@ -9,11 +9,10 @@ import {
 
 function target(overrides: Partial<QueuedPromptTarget> = {}): QueuedPromptTarget {
   return {
-    homeId: "home-1",
+    workspaceId: "home-1",
     conversationId: "conv-1",
     agentId: "agent-a",
     agentName: "Agent A",
-    permissionMode: "ask",
     model: "model-1",
     config: [{ id: "thought_level", value: "high" }],
     mode: "plan",
@@ -30,11 +29,10 @@ test("prompt requests carry the frozen target and workspace generation", () => {
   expect(request).toEqual({
     type: "prompt",
     id: "run-1",
-    homeId: "home-1",
+    workspaceId: "home-1",
     conversationId: "conv-1",
     agentId: "agent-a",
     text: "hello",
-    permissionMode: "ask",
     model: "model-1",
     config: [{ id: "thought_level", value: "high" }],
     mode: "plan",
@@ -43,7 +41,6 @@ test("prompt requests carry the frozen target and workspace generation", () => {
   const bare = buildPromptRequest(
     "run-2",
     target({
-      permissionMode: null,
       model: null,
       config: [],
       mode: null,
@@ -51,7 +48,6 @@ test("prompt requests carry the frozen target and workspace generation", () => {
     }),
     "plain",
   );
-  expect(bare.permissionMode).toBe(undefined);
   expect(bare.model).toBe(undefined);
   expect(bare.config).toBe(undefined);
   expect(bare.mode).toBe(undefined);
@@ -62,9 +58,6 @@ test("target drift reports the first changed execution setting", () => {
   const frozen = target();
   expect(diffPromptTarget(frozen, target())).toBe(null);
   expect(diffPromptTarget(frozen, target({ agentId: "agent-b" }))).toBe("agentId");
-  expect(diffPromptTarget(frozen, target({ permissionMode: "full_access" }))).toBe(
-    "permissionMode",
-  );
   expect(diffPromptTarget(frozen, target({ model: "model-2" }))).toBe("model");
   expect(diffPromptTarget(frozen, target({ mode: "default" }))).toBe("mode");
   expect(

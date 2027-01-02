@@ -14,6 +14,8 @@ import arrowDownIcon from "./icons/arrow-down.svg";
 import asteriskIcon from "./icons/asterisk.svg";
 import branchIcon from "./icons/branch.svg";
 import chevronIcon from "./icons/chevron.svg";
+import starIcon from "./icons/star.svg";
+import starredIcon from "./icons/starred.svg";
 import checkIcon from "./icons/check.svg";
 import clockIcon from "./icons/clock.svg";
 import closeIcon from "./icons/close.svg";
@@ -45,6 +47,8 @@ import worktreeIcon from "./icons/worktree.svg";
 
 /** The prototype's marks, drawn as monochrome vector icons that follow the text color. */
 const marks = {
+  star: starIcon,
+  starred: starredIcon,
   "▣": browserIcon,
   split: splitIcon,
   expand: expandIcon,

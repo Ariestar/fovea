@@ -9,7 +9,12 @@ import { MessageBody } from "../MessageBody";
 import type { PersistedRun, PlanEntry, Run, ToolCall } from "../../model";
 import type { FoveaStore } from "../../store";
 import { t } from "nsh/i18n";
-import { activityExpanded, activityKey } from "./rows";
+import {
+  activityExpanded,
+  activityKey,
+  runHasFailure,
+  runHasPendingPermission,
+} from "./rows";
 
 type StatusTone = "idle" | "run" | "error" | "ok";
 
@@ -34,15 +39,29 @@ export function PlanCard(props: { plan: () => PlanEntry[] }) {
   return (
     <View
       testID="plan"
-      class="flex-col gap-1 py-1.5"
+      class="flex-col gap-1.5 py-1.5"
     >
       <Each of={props.plan()} key="index">
         {(entry) => {
           const status = () => planStatus(entry().status);
+          const tone = () =>
+            status().tone === "error"
+              ? "text-danger"
+              : status().tone === "run"
+                ? "text-ink font-medium"
+                : "text-muted-foreground";
           return (
             <View class="flex-row items-start gap-1.5" tooltip={entry().priority ? hint(entry().priority!) : undefined}>
-              <If when={status().mark} else={<View class="w-4 shrink-0" />}>{(mark) => <Glyph mark={mark()} class={status().className} />}</If>
-              <Text class="flex-1 text-(--size-label) leading-[1.5] text-ink">
+              <If when={status().mark} else={<View class="w-4 shrink-0" />}>
+                {(mark) => (
+                  <Glyph
+                    mark={mark()}
+                    class={status().className}
+                    style={transitionStyle("color", "normal")}
+                  />
+                )}
+              </If>
+              <Text class={`flex-1 text-(--size-label) leading-[1.5] ${tone()}`}>
                 {entry().content}
               </Text>
             </View>
@@ -85,6 +104,14 @@ export function ToolRow(props: {
   const hasDetails = () => details().trim().length > 0;
   const open = () => props.expanded() && hasDetails();
   const status = () => toolStatus(props.tool().status);
+  const titleTone = () =>
+    status().tone === "error"
+      ? "text-danger"
+      : status().tone === "run"
+        ? "text-ink font-medium"
+        : status().tone === "ok"
+          ? "text-muted-foreground"
+          : "text-ink";
   const icon = () => {
     const kind = props.tool().kind;
     return kind ? toolIcons.get(kind) : undefined;
@@ -92,7 +119,7 @@ export function ToolRow(props: {
   const label = () => (
     <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
       <If when={icon()}>{(mark) => <Glyph testID={`tool-icon-${props.tool().callId}`} mark={mark()} />}</If>
-      <Text class="shrink min-w-0 text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
+      <Text class={`shrink min-w-0 text-(--size-label) ${titleTone()}`} style={{ numberOfLines: 1 }}>
         {props.tool().title}
       </Text>
       <If when={props.tool().kind && !icon()}>
@@ -172,40 +199,71 @@ export function RunSummary(props: {
 }) {
   const run = props.run;
   const live = () => props.live?.() === true;
-  const expanded = () => activityExpanded(props.expandedTools(), run().id, live(), run().tools.length);
+  const expanded = () => activityExpanded(props.expandedTools(), run().id, live(), run());
   const summary = computed(() => {
-    const tools = run().tools;
-    const plan = run().plan ?? [];
+    const current = run();
+    const tools = current.tools;
+    const plan = current.plan ?? [];
     const failed = tools.find((tool) => toolStatus(tool.status).tone === "error");
     const failedStep = plan.find((step) => planStatus(step.status).mark === "✕");
     const active = tools.find((tool) => toolStatus(tool.status).tone === "run");
-    const parts = [];
+    const activeStep = plan.find((step) => planStatus(step.status).tone === "run");
+    const permission = runHasPendingPermission(current) && "permissions" in current
+      ? current.permissions[0]
+      : undefined;
+    const parts: string[] = [];
+    if (current.status === "cancelling") parts.push(t("conversation.cancelling"));
+    if (permission) parts.push(t("conversation.awaitingPermission"), permission.title);
+    if (failed) parts.push(t("status.failed"), failed.title);
+    else if (failedStep) parts.push(t("status.failed"), failedStep.content);
+    else if (current.status === "failed" || current.status === "interrupted") {
+      parts.push(t("status.failed"));
+    }
     if (plan.length) parts.push(t("overview.plan", {
       done: plan.filter((step) => planStatus(step.status).mark === "✓").length, total: plan.length,
     }));
     if (tools.length) parts.push(t("run.calls", { count: tools.length }));
-    if (run().status === "cancelling") parts.unshift(t("conversation.cancelling"));
-    if (failed) parts.push(t("status.failed"), failed.title);
-    else if (failedStep) parts.push(t("status.failed"), failedStep.content);
-    else if (live() && !expanded() && active) parts.push(active.title);
-    return { text: parts.join(" · "), error: !!failed || !!failedStep };
+    if (!parts.length && live()) {
+      parts.push(
+        current.status === "cancelling"
+          ? t("conversation.cancelling")
+          : t("conversation.agentWriting"),
+      );
+    } else if (
+      live() &&
+      current.status !== "cancelling" &&
+      !expanded() &&
+      !permission &&
+      !failed &&
+      !failedStep
+    ) {
+      const step = active?.title ?? activeStep?.content;
+      parts.push(step ? t("conversation.currentStep", { step }) : t("conversation.agentWriting"));
+    }
+    return {
+      text: parts.join(" · "),
+      error: !!failed || !!failedStep || current.status === "failed" || current.status === "interrupted",
+      attention: !!permission,
+    };
   });
   const hasSteps = () => !!(run().tools.length || run().plan?.length);
   const agentColor = () => {
     const current = run();
-    if ("permissions" in current && current.permissions.length) return "text-warn";
-    if (current.status === "failed" || current.status === "interrupted") return "text-danger";
+    if (runHasPendingPermission(current)) return "text-warn";
+    if (runHasFailure(current)) return "text-danger";
     if (live()) return "text-verified";
     return "text-muted-foreground";
   };
   const actionable = () => props.store.runDiffReady()[run().id] || (live() && props.store.runsFor().length > 1);
   return (
-    <If when={hasSteps() || live() || props.store.runDiffReady()[run().id]}>
+    <If when={hasSteps() || live() || props.store.runDiffReady()[run().id] || runHasFailure(run())}>
       <View class="flex-row items-center gap-1 min-h-7">
         <If when={hasSteps()} else={
-          <If when={live()}>
-            <Text class="flex-1 text-(--size-caption) text-muted-foreground">
-              {run().status === "cancelling" ? t("conversation.cancelling") : t("conversation.agentWriting")}
+          <If when={live() || summary().text.length > 0}>
+            <Text class={`flex-1 text-(--size-label) leading-[1.45] ${
+              summary().error ? "text-danger" : summary().attention ? "text-warn" : "text-muted-foreground"
+            }`}>
+              {summary().text}
             </Text>
           </If>
         }>
@@ -217,12 +275,14 @@ export function RunSummary(props: {
             <View testID={`run-agent-control-${run().id}`} class="relative w-4 h-4 shrink-0">
               <Glyph testID={`run-agent-icon-${run().id}`} mark="agent"
                 class={`absolute inset-0 group-hover:opacity-0 group-focus-visible:opacity-0 ${agentColor()}`}
-                style={transitionStyle("opacity", "fast")} />
+                style={transitionStyle("color, opacity", "fast")} />
               <Glyph testID={`run-agent-fold-${run().id}`} mark="›"
                 class="absolute inset-0 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
                 style={{ transform: expanded() ? "rotate(90deg)" : "rotate(0deg)", ...transitionStyle("opacity, transform", "fast") }} />
             </View>
-            <Text class={`shrink min-w-0 text-(--size-caption) tabular-nums ${summary().error ? "text-danger" : "text-muted-foreground"}`}
+            <Text class={`shrink min-w-0 text-(--size-label) leading-[1.45] tabular-nums ${
+              summary().error ? "text-danger" : summary().attention ? "text-warn" : "text-muted-foreground"
+            }`}
               style={{ numberOfLines: 2 }}>{summary().text}</Text>
           </Press>
         </If>
@@ -279,7 +339,7 @@ export function RunBlock(props: {
   const thoughtOpen = signal(false);
   const motion = enterMotion("rise", "normal");
   return (
-    <View class="flex-col py-2" style={motion.style}>
+    <View class="flex-col pt-1 pb-6" style={motion.style}>
       <If when={!props.answerOnly?.()}>
         <RunSummary store={props.store} run={run} live={() => true} agentName={() => run().agentName}
           expandedTools={props.expandedTools} onToggleTool={props.onToggleTool} />
@@ -308,7 +368,7 @@ export function RunBlock(props: {
                 <View class="pb-2">
                   <Scroll class="max-h-[180px]" contentClass="pr-1">
                     <View selectable>
-                      <Text class="text-(--size-caption) leading-[1.6] text-muted-foreground">
+                      <Text class="text-(--size-label) leading-[1.6] text-muted-foreground">
                         {run().thoughts}
                       </Text>
                     </View>
@@ -332,14 +392,30 @@ export function PersistedRunMeta(props: {
   store: FoveaStore;
   expandedTools: () => Record<string, boolean>;
   onToggleTool: (id: string, value?: boolean) => void;
+  showError?: () => boolean;
 }) {
   const run = () => props.run();
+  const hasMeta = () =>
+    props.store.runDiffReady()[run().id] ||
+    (run().plan?.length ?? 0) > 0 ||
+    run().tools.length > 0 ||
+    !!run().error ||
+    run().status === "failed" ||
+    run().status === "interrupted";
   return (
-    <If when={props.store.runDiffReady()[run().id] || (run().plan?.length ?? 0) > 0 || run().tools.length > 0}>
-      <View testID={`persisted-run-meta-${run().id}`} class="mb-1 flex-col gap-1">
+    <If when={hasMeta()}>
+      <View testID={`persisted-run-meta-${run().id}`} class="mb-2 flex-col gap-1.5">
         <RunDiffView store={props.store} runId={() => run().id} testIDPrefix="persisted-run-diff-view" height={160} />
         <RunSummary store={props.store} run={run} agentName={() => props.store.agents().find((agent) => agent.id === run().agentId)?.name}
           expandedTools={props.expandedTools} onToggleTool={props.onToggleTool} />
+        <If when={props.showError?.() !== false && !!run().error}>
+          <Text
+            testID={`persisted-run-error-${run().id}`}
+            class="text-(--size-label) leading-[1.5] text-danger"
+          >
+            {run().error ?? ""}
+          </Text>
+        </If>
       </View>
     </If>
   );
@@ -364,13 +440,14 @@ export function PersistedRunRow(props: {
   const run = () => props.run();
   const status = () => persistedStatus(run().status);
   return (
-    <View testID={`persisted-run-${run().id}`} class="flex-col py-2">
+    <View testID={`persisted-run-${run().id}`} class="flex-col pt-1 pb-4">
       <View class="flex-row items-center gap-2 mb-2">
         <Text class="text-(--size-caption) text-muted-foreground">{status().label}</Text>
         <View class="flex-1" />
       </View>
       <If when={props.showMeta?.() !== false}>
-        <PersistedRunMeta run={run} store={props.store} expandedTools={props.expandedTools} onToggleTool={props.onToggleTool} />
+        <PersistedRunMeta run={run} store={props.store} expandedTools={props.expandedTools}
+          onToggleTool={props.onToggleTool} showError={() => false} />
       </If>
       <If when={run().text.length > 0}>
         <MessageBody text={() => run().text} />

@@ -77,7 +77,7 @@ impl RpcClient {
         let (mut stream, _) = connect_async(url).await.expect("connect websocket");
         stream
             .send(WsMessage::text(
-                json!({"type": "auth", "token": TOKEN, "protocolVersion": 1, "capabilities": []})
+                json!({"type": "auth", "token": TOKEN, "protocolVersion": 2, "capabilities": []})
                     .to_string(),
             ))
             .await
@@ -90,7 +90,7 @@ impl RpcClient {
         let ready = client.recv().await;
         assert_eq!(
             ready,
-            json!({"type": "ready", "protocolVersion": 1, "capabilities": []})
+            json!({"type": "ready", "protocolVersion": 2, "capabilities": []})
         );
         client
     }
@@ -138,7 +138,7 @@ impl RpcClient {
 
 async fn fetch_message_text(
     client: &mut RpcClient,
-    home_id: &str,
+    workspace_id: &str,
     conversation_id: &str,
     message_id: &str,
 ) -> String {
@@ -149,7 +149,7 @@ async fn fetch_message_text(
             .rpc(
                 "messages.content",
                 json!({
-                    "homeId": home_id,
+                    "workspaceId": workspace_id,
                     "conversationId": conversation_id,
                     "messageId": message_id,
                     "offset": offset,
@@ -171,7 +171,7 @@ async fn fetch_message_text(
 
 async fn fetch_run_json(
     client: &mut RpcClient,
-    home_id: &str,
+    workspace_id: &str,
     conversation_id: &str,
     run_id: &str,
 ) -> Value {
@@ -182,7 +182,7 @@ async fn fetch_run_json(
             .rpc(
                 "runs.content",
                 json!({
-                    "homeId": home_id,
+                    "workspaceId": workspace_id,
                     "conversationId": conversation_id,
                     "runId": run_id,
                     "offset": offset,
@@ -206,7 +206,7 @@ async fn fetch_run_json(
 async fn long_message_history_pages_under_frame_limit_without_disconnecting() {
     let temp = tempfile::tempdir().unwrap();
     let data_dir = temp.path().join("data");
-    let (home_id, conversation_id) = {
+    let (workspace_id, conversation_id) = {
         let store = Store::open(&data_dir).unwrap();
         let home = store.default_home().unwrap();
         let line = store.create_line(&home.id, "Long history").unwrap();
@@ -230,7 +230,7 @@ async fn long_message_history_pages_under_frame_limit_without_disconnecting() {
     let mut before: Option<String> = None;
     loop {
         let mut params = json!({
-            "homeId": home_id,
+            "workspaceId": workspace_id,
             "conversationId": conversation_id,
         });
         if let Some(cursor) = &before {
@@ -268,8 +268,8 @@ async fn long_message_history_pages_under_frame_limit_without_disconnecting() {
         "received frame of {} bytes",
         client.max_frame_bytes
     );
-    let homes = client.rpc("homes.list", json!({})).await;
-    assert_eq!(homes[0]["id"], home_id);
+    let homes = client.rpc("session.workspace", json!({})).await;
+    assert_eq!(homes["id"], workspace_id);
     daemon.stop().await;
 }
 
@@ -278,7 +278,7 @@ async fn oversized_single_message_is_referenced_and_reassembled_in_chunks() {
     let temp = tempfile::tempdir().unwrap();
     let data_dir = temp.path().join("data");
     let original = "汉".repeat(400_000);
-    let (home_id, conversation_id, message_id) = {
+    let (workspace_id, conversation_id, message_id) = {
         let store = Store::open(&data_dir).unwrap();
         let home = store.default_home().unwrap();
         let line = store.create_line(&home.id, "Huge message").unwrap();
@@ -293,7 +293,7 @@ async fn oversized_single_message_is_referenced_and_reassembled_in_chunks() {
     let page = client
         .rpc(
             "messages.list",
-            json!({"homeId": home_id, "conversationId": conversation_id}),
+            json!({"workspaceId": workspace_id, "conversationId": conversation_id}),
         )
         .await;
     let item = &page["items"][0];
@@ -312,7 +312,7 @@ async fn oversized_single_message_is_referenced_and_reassembled_in_chunks() {
     );
 
     let reassembled =
-        fetch_message_text(&mut client, &home_id, &conversation_id, &message_id).await;
+        fetch_message_text(&mut client, &workspace_id, &conversation_id, &message_id).await;
     assert_eq!(reassembled, original);
     assert!(client.max_frame_bytes < 1024 * 1024);
     daemon.stop().await;
@@ -324,7 +324,7 @@ async fn run_history_pages_and_oversized_runs_round_trip() {
     let data_dir = temp.path().join("data");
     let big_text = "语".repeat(120_000);
     let big_details = "d".repeat(240_000);
-    let (home_id, conversation_id) = {
+    let (workspace_id, conversation_id) = {
         let store = Store::open(&data_dir).unwrap();
         let home = store.default_home().unwrap();
         let line = store.create_line(&home.id, "Runs").unwrap();
@@ -360,7 +360,6 @@ async fn run_history_pages_and_oversized_runs_round_trip() {
                     &format!("user-{index}"),
                     "agent-1",
                     Some("model-1"),
-                    "ask",
                 )
                 .unwrap();
             store
@@ -385,7 +384,7 @@ async fn run_history_pages_and_oversized_runs_round_trip() {
         .rpc(
             "runs.list",
             json!({
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "conversationId": conversation_id,
                 "limit": 2,
             }),
@@ -402,7 +401,7 @@ async fn run_history_pages_and_oversized_runs_round_trip() {
         .rpc(
             "runs.list",
             json!({
-                "homeId": home_id,
+                "workspaceId": workspace_id,
                 "conversationId": conversation_id,
                 "limit": 2,
                 "before": cursor,
@@ -427,7 +426,7 @@ async fn run_history_pages_and_oversized_runs_round_trip() {
     assert_eq!(big["contentRef"]["kind"], "run");
     assert_eq!(big["text"], "");
     assert_eq!(big["tools"], json!([]));
-    let full = fetch_run_json(&mut client, &home_id, &conversation_id, "run-2").await;
+    let full = fetch_run_json(&mut client, &workspace_id, &conversation_id, "run-2").await;
     assert_eq!(full["id"], "run-2");
     assert_eq!(full["status"], "completed");
     assert_eq!(full["text"].as_str().unwrap().chars().count(), 120_000);
@@ -443,7 +442,7 @@ async fn conversations_list_batches_scopes_and_reports_workspace_generation() {
     let data_dir = temp.path().join("data");
     let project_dir = temp.path().join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
-    let (home_id, bound_id, generation) = {
+    let (workspace_id, bound_id, generation) = {
         let store = Store::open(&data_dir).unwrap();
         let home = store.default_home().unwrap();
         let project = store
@@ -473,7 +472,7 @@ async fn conversations_list_batches_scopes_and_reports_workspace_generation() {
     let daemon = Daemon::start(temp, data_dir).await;
     let mut client = RpcClient::connect(&daemon.url).await;
     let listed = client
-        .rpc("conversations.list", json!({"homeId": home_id}))
+        .rpc("conversations.list", json!({"workspaceId": workspace_id}))
         .await;
     let lines = listed.as_array().expect("conversation array");
     assert_eq!(lines.len(), 301);

@@ -310,7 +310,7 @@ export function SettingsPage(props: {
     const words = query().trim().toLowerCase().split(/\s+/);
     const keywords = {
       appearance: "theme dark light language 主题 深色 浅色 语言",
-      conversation: [t("settings.conversation.machineActivity"), t("settings.conversation.composerContext")].join(" "),
+      conversation: [t("settings.conversation.composerContext")].join(" "),
       notifications: "alerts 通知",
       shortcuts: "keyboard 键盘",
       workspace: "projects agent acp codex claude opencode mcp skills 模型 项目",

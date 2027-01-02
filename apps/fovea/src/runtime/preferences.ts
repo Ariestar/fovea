@@ -15,10 +15,9 @@ export class PreferencesRuntime {
   readonly styles = signal(selectedStyles());
   readonly theme = signal<ThemeMode>("system");
   readonly chatWidth = signal<ChatWidth>(readingWidth.initial);
-  readonly showMachineActivity = signal(false);
   readonly attentionDeferred = signal<Record<string, number>>({});
   readonly attentionRead = signal<string[]>([]);
-  readonly rightFollow = signal(true);
+  readonly pinnedPanes = signal<string[]>([]);
   readonly showComposerContext = signal(true);
   readonly notificationsEnabled = signal(false);
   readonly readingPositionCount = signal(0);
@@ -45,10 +44,9 @@ export class PreferencesRuntime {
     this.theme.set(prefs.theme);
     this.styles.set(prefs.styles);
     this.chatWidth.set(prefs.chatWidth);
-    this.showMachineActivity.set(prefs.showMachineActivity);
     this.attentionDeferred.set({ ...prefs.attentionDeferred });
     this.attentionRead.set(prefs.attentionRead.slice());
-    this.rightFollow.set(prefs.rightFollow);
+    this.pinnedPanes.set(prefs.pinnedPanes);
     this.showComposerContext.set(prefs.showComposerContext);
     this.notificationsEnabled.set(prefs.notificationsEnabled);
     this.readingPositionCount.set(Object.keys(prefs.readingPositions).length);
@@ -89,20 +87,26 @@ export class PreferencesRuntime {
     this.prefs.chatWidth = width;
     this.touch();
   }
-  setRightFollow(value: boolean): void {
-    this.rightFollow.set(value);
-    this.prefs.rightFollow = value;
+  setPaneFollow(leaf: string, follow: boolean): void {
+    const key = `${this.activeLayoutId()}:${leaf}`;
+    const pinned = new Set(this.pinnedPanes());
+    if (follow) pinned.delete(key);
+    else pinned.add(key);
+    this.prefs.pinnedPanes = [...pinned];
+    this.pinnedPanes.set(this.prefs.pinnedPanes);
     this.touch();
   }
   deferAttention(id: string, until: number): void {
-    const next = { ...this.prefs.attentionDeferred, [id]: until };
+    const next = Object.fromEntries(Object.entries(this.prefs.attentionDeferred).filter(([, deadline]) => deadline > Date.now()));
+    if (until > Date.now()) next[id] = until;
+    else delete next[id];
     this.attentionDeferred.set(next);
     this.prefs.attentionDeferred = { ...next };
     this.touch();
   }
-  markAttentionRead(id: string): void {
-    if (this.prefs.attentionRead.includes(id)) return;
-    const next = [...this.prefs.attentionRead, id];
+  markResultsRead(ids: string[]): void {
+    const next = [...new Set([...this.prefs.attentionRead, ...ids])];
+    if (next.length === this.prefs.attentionRead.length) return;
     this.attentionRead.set(next);
     this.prefs.attentionRead = next.slice();
     this.touch();
@@ -110,11 +114,6 @@ export class PreferencesRuntime {
   clearAttentionRead(): void {
     this.attentionRead.set([]);
     this.prefs.attentionRead = [];
-    this.touch();
-  }
-  setShowMachineActivity(value: boolean): void {
-    this.showMachineActivity.set(value);
-    this.prefs.showMachineActivity = value;
     this.touch();
   }
   setShowComposerContext(value: boolean): void {

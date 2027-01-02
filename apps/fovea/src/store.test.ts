@@ -102,8 +102,8 @@ class StoreTransport implements TransportLike {
   private fail(id: string, message: string): void {
     queueMicrotask(() => this.emit({ type: "error", id, message }));
   }
-  private attentionSnapshot(homeId: string): unknown {
-    const all = this.instructions.filter((item) => item.homeId === homeId);
+  private attentionSnapshot(workspaceId: string): unknown {
+    const all = this.instructions.filter((item) => item.workspaceId === workspaceId);
     const rank = (reason: unknown) =>
       reason === "dependencyFailed" ? 0 : reason === "permissionRequired" ? 1 : 2;
     const needsHuman = all
@@ -118,7 +118,7 @@ class StoreTransport implements TransportLike {
         item.status === "completed" || item.status === "failed" || item.status === "cancelled",
     );
     return {
-      homeId,
+      workspaceId,
       needsHuman,
       machine,
       settled,
@@ -134,7 +134,7 @@ class StoreTransport implements TransportLike {
     const status = dependencies.length > 0 ? "waitingMachine" : capability ? "needsHuman" : "ready";
     return {
       id: `instr-${this.instructions.length + 1}`,
-      homeId: "h1",
+      workspaceId: "h1",
       title: String(params.title ?? ""),
       description: typeof params.description === "string" ? params.description : null,
       requiredCapability: capability,
@@ -174,13 +174,10 @@ class StoreTransport implements TransportLike {
   }
   private handleRpc(request: RpcRequest): void {
     const params = request.params;
-    const homeId = String(params.homeId ?? "");
+    const workspaceId = String(params.workspaceId ?? "");
     switch (request.method) {
-      case "homes.list":
-        this.reply(request.id, [
-          { id: "h1", name: "Studio", isDefault: true },
-          { id: "h2", name: "No Agents", isDefault: false },
-        ]);
+      case "session.workspace":
+        this.reply(request.id, { id: "h1" });
         return;
       case "projects.list":
         this.reply(request.id, []);
@@ -199,7 +196,6 @@ class StoreTransport implements TransportLike {
           worktreeBranch: null,
           agentId: typeof params.agentId === "string" ? params.agentId : null,
           model: typeof params.model === "string" ? params.model : null,
-          permissionMode: typeof params.permissionMode === "string" ? params.permissionMode : null,
           workspaceGeneration: 0,
         });
         return;
@@ -211,34 +207,31 @@ class StoreTransport implements TransportLike {
           worktreeBranch: null,
           agentId: null,
           model: null,
-          permissionMode: null,
         });
         return;
       case "agents.list":
         this.reply(
           request.id,
-          homeId === "h1"
+          workspaceId === "h1"
             ? [
                 {
                   id: "a1",
                   name: "First Agent",
-                  homeId: "h1",
+                  workspaceId: "h1",
                   model: "model-one",
-                  permissionMode: "ask",
                 },
                 {
                   id: "a2",
                   name: "Second Agent",
-                  homeId: "h1",
+                  workspaceId: "h1",
                   model: "model-two",
-                  permissionMode: "full_access",
                 },
               ]
             : [],
         );
         return;
       case "conversations.list":
-        this.reply(request.id, homeId === "h1" ? this.lines.map((line) => ({ ...line })) : []);
+        this.reply(request.id, workspaceId === "h1" ? this.lines.map((line) => ({ ...line })) : []);
         return;
       case "messages.list": {
         const conversationId = String(params.conversationId ?? "");
@@ -258,7 +251,7 @@ class StoreTransport implements TransportLike {
           this.fail(request.id, this.attentionFailure);
           return;
         }
-        this.reply(request.id, this.attentionSnapshot(homeId));
+        this.reply(request.id, this.attentionSnapshot(workspaceId));
         return;
       case "instructions.create": {
         this.instructionRequests.push({ ...params });
@@ -381,11 +374,10 @@ async function connected(prefs: UiPrefs = initialPrefs()): Promise<{
 
 test("defaults to the first available Agent and remembers choices per conversation", async () => {
   const { store, transport } = await connected();
-  expect(store.homeId()).toBe("h1");
+  expect(store.workspaceId()).toBe("h1");
   expect(store.conversationId()).toBe("c1");
   expect(store.selectedAgentId()).toBe("a1");
   expect(store.agent()?.model).toBe("model-one");
-  expect(store.agent()?.permissionMode).toBe("ask");
 
   expect(store.selectAgent("a2")).toBe(true);
   expect(store.selectedAgentId()).toBe("a2");
@@ -412,7 +404,6 @@ test("defaults to the first available Agent and remembers choices per conversati
 test("reading anchors and display preferences survive preference round trips", () => {
   const prefs = initialPrefs();
   expect(prefs.chatWidth).toBe(800);
-  expect(prefs.showMachineActivity).toBe(false);
   expect(prefs.showComposerContext).toBe(true);
   expect(prefs.notificationsEnabled).toBe(false);
   prefs.readingPositions = {
@@ -420,7 +411,6 @@ test("reading anchors and display preferences survive preference round trips", (
     "h1:c2": { index: 3, offset: -8 },
   };
   prefs.chatWidth = 971;
-  prefs.showMachineActivity = true;
   prefs.showComposerContext = false;
   prefs.notificationsEnabled = true;
   prefs.agentConfigByConversation = { "h1:c1": { thought_level: "high" } };
@@ -431,7 +421,6 @@ test("reading anchors and display preferences survive preference round trips", (
   const restored = parsePrefs(serializePrefs(prefs));
   expect(restored.readingPositions).toEqual(prefs.readingPositions);
   expect(restored.chatWidth).toBe(971);
-  expect(restored.showMachineActivity).toBe(true);
   expect(restored.showComposerContext).toBe(false);
   expect(restored.notificationsEnabled).toBe(true);
   expect(restored.agentConfigByConversation).toEqual({ "h1:c1": { thought_level: "high" } });
@@ -443,7 +432,8 @@ test("reading anchors and display preferences survive preference round trips", (
 
 test("online Send without an Agent keeps the draft and never records or fakes a run", async () => {
   const { store, transport } = await connected();
-  await store.selectHome("h2");
+  store.agents.set([]);
+  store.agentSelection.set(null);
   expect(store.agents().length).toBe(0);
   expect(store.selectedAgentId()).toBe(null);
   expect(store.agent()).toBe(null);
@@ -501,7 +491,6 @@ test("beginBranch(messageId) keeps the parent draft and creates the child on fir
   const activeKey = store.key() ?? "";
   expect(store.snapshotPrefs().agentByConversation[activeKey]).toBe("a2");
   expect(transport.prompts.length).toBe(1);
-  expect(transport.prompts[0].permissionMode).toBe("full_access");
   expect(transport.prompts[0].conversationId).toBe(child?.id ?? "");
   expect(transport.createParams?.messageIds).toEqual(["m1"]);
   expect(transport.createParams?.parentId).toBe("c1");
@@ -654,7 +643,7 @@ function wireInstruction(
 ): Record<string, unknown> {
   return {
     id,
-    homeId: "h1",
+    workspaceId: "h1",
     title: `指令 ${id}`,
     description: null,
     requiredCapability: null,
@@ -741,7 +730,7 @@ test("directives are created and cancelled through RPC with attention refresh", 
   expect(view?.acceptanceCriteria.length).toBe(2);
   expect(transport.instructionRequests.length).toBe(1);
   expect(transport.instructionRequests[0]).toMatchObject({
-    homeId: "h1",
+    workspaceId: "h1",
     title: "PR 合并后更新文档",
     requiredCapability: "doc.update",
     maxAttempts: 3,
@@ -772,7 +761,7 @@ test("directives are created and cancelled through RPC with attention refresh", 
   const cancelled = await store.cancelInstruction("instr-1");
   expect(cancelled.error).toBe(null);
   expect(cancelled.instruction?.status).toBe("cancelled");
-  expect(transport.cancelRequests[0]).toMatchObject({ homeId: "h1", instructionId: "instr-1" });
+  expect(transport.cancelRequests[0]).toMatchObject({ workspaceId: "h1", instructionId: "instr-1" });
   expect(store.attention()?.machine.length).toBe(0);
   expect(store.attention()?.settled[0].id).toBe("instr-1");
   expect(store.attention()?.settled[0].availableActions).toEqual([]);
@@ -821,7 +810,7 @@ test("merges go through conversations.merge, surface failures, and reload from c
   expect(merged.error).toBe(null);
   expect(merged.merge?.id).toBe("merge-1");
   expect(transport.mergeRequests[0]).toMatchObject({
-    homeId: "h1",
+    workspaceId: "h1",
     sourceId: "c3",
     targetId: "c1",
     summary: "子分支的结论",
@@ -878,7 +867,7 @@ test("terminal sessions stream output from the connected transport", async () =>
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
-  const home = store.homeId();
+  const home = store.workspaceId();
   const agent = store.agent();
   expect(home).not.toBeNull();
   expect(agent).not.toBeNull();
@@ -954,7 +943,7 @@ test("terminals stay scoped to the conversation they were started in", async () 
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
-  const home = store.homeId()!;
+  const home = store.workspaceId()!;
   const agent = store.agent()!;
   const first = store.conversationId()!;
   const id = await store.startTerminal(home, agent.id);
@@ -971,7 +960,7 @@ test("terminals stay scoped to the conversation they were started in", async () 
   store.disconnect();
 });
 
-test("draft project, worktree, model, and permission overrides bind on send", async () => {
+test("draft project, worktree, and model bind on send", async () => {
   const transport = new FakeTransport();
   const store = new FoveaStore({
     connect: () => transport,
@@ -979,14 +968,13 @@ test("draft project, worktree, model, and permission overrides bind on send", as
     persist: () => {},
   });
   expect(await store.connect("ws://127.0.0.1:47831/ws", "x".repeat(32))).toBe(true);
-  const home = store.homeId()!;
+  const home = store.workspaceId()!;
   const agent = store.agent()!;
   store.beginBranch();
   expect(store.conversationId()).toBeNull();
   expect(await store.setProject("project_docs", true)).toBe(true);
   expect(store.draftIsolateWorktree()).toBe(true);
   expect(await store.setModel("custom-model")).toBe(true);
-  expect(await store.setPermissionMode("full_access")).toBe(true);
   expect(await store.send("hello from draft")).toBe("prompted");
   const conversation = store.conversation();
   expect(conversation).not.toBeNull();
@@ -994,11 +982,8 @@ test("draft project, worktree, model, and permission overrides bind on send", as
   expect(conversation?.worktreePath).toContain("/workspace/worktrees/");
   expect(conversation?.agentId).toBe(agent.id);
   expect(conversation?.model).toBe("custom-model");
-  expect(conversation?.permissionMode).toBe("full_access");
-  expect(store.effectivePermissionMode()).toBe("full_access");
   expect(store.effectiveModel()).toBe("custom-model");
   const run = store.currentRun();
-  expect(run?.permissionMode).toBe("full_access");
   expect(store.conversations().find((item) => item.id === conversation?.id)?.projectId).toBe(
     "project_docs",
   );
@@ -1011,7 +996,7 @@ test("active runs and persisted run history are loaded for the open conversation
   transport.setActiveRuns("home_studio", "line_attention", [
     {
       id: "run-active-1",
-      homeId: "home_studio",
+      workspaceId: "home_studio",
       conversationId: "line_attention",
       agentId: "agent_claude",
       seq: 4,
@@ -1232,4 +1217,23 @@ test("workspace explorer height is validated when prefs are restored", () => {
   const valid = initialPrefs();
   valid.workspaceTreeHeight = 300;
   expect(parsePrefs(serializePrefs(valid)).workspaceTreeHeight).toBe(300);
+});
+
+test("Favorite models and the preferred agent survive restart without crossing workspaces", async () => {
+  const connect = async (prefs: UiPrefs) => {
+    const store = new FoveaStore({connect: () => new FakeTransport(), prefs, persist: () => {}});
+    expect(await store.connect("ws://127.0.0.1:47831/ws", "t".repeat(64))).toBe(true);
+    return store;
+  };
+  const first = await connect(initialPrefs());
+  first.modelCatalog.toggle("agent_claude", {value:"model-2",name:"Model 2"});
+  first.setDefaultAgent("agent_review");
+  const saved = parsePrefs(serializePrefs(first.snapshotPrefs()));
+  first.disconnect();
+  const restored = await connect(saved);
+  expect(restored.modelCatalog.favorites().map((item) => item.value)).toEqual(["model-2"]);
+  expect(restored.resolveStoredAgent(restored.workspaceId(),null)).toBe("agent_review");
+  restored.workspaceId.set("other-workspace");
+  expect(restored.modelCatalog.favorites()).toEqual([]);
+  restored.disconnect();
 });

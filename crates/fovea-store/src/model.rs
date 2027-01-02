@@ -150,7 +150,6 @@ pub struct AgentProfile {
     pub args: Vec<String>,
     pub project_id: Option<String>,
     pub model: Option<String>,
-    pub permission_mode: String,
     pub created_at: String,
 }
 
@@ -194,7 +193,6 @@ pub struct ConversationScope {
     pub workspace_generation: u32,
     pub agent_id: Option<String>,
     pub model: Option<String>,
-    pub permission_mode: Option<String>,
 }
 
 /// One durable daemon-owned queued prompt. `request_json` freezes the target.
@@ -264,7 +262,6 @@ pub struct RunRecord {
     pub assistant_message_id: Option<String>,
     pub agent_id: String,
     pub model: Option<String>,
-    pub permission_mode: String,
     pub status: RunStatus,
     pub error: Option<String>,
     pub text: String,
@@ -282,13 +279,6 @@ pub(crate) fn new_project_id() -> String {
 
 pub(crate) fn new_agent_id() -> String {
     format!("{ID_AGENT_PREFIX}{}", Uuid::new_v4())
-}
-
-pub(crate) fn validate_permission_mode(value: &str) -> Result<(), String> {
-    match value {
-        "ask" | "full_access" => Ok(()),
-        _ => Err("permission_mode must be \"ask\" or \"full_access\"".to_string()),
-    }
 }
 
 pub(crate) fn validate_project_path(path: &str) -> Result<(), String> {

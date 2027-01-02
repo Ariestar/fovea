@@ -11,7 +11,7 @@ import type { CapabilityScope } from "./capabilities";
 
 function scope(overrides: Partial<CapabilityScope> = {}): CapabilityScope {
   return {
-    homeId: "home-1",
+    workspaceId: "home-1",
     conversationId: "conv-1",
     agentId: "agent-a",
     projectId: "project-1",

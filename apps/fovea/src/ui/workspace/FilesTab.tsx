@@ -276,7 +276,10 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
     }, 60) as unknown as ReturnType<typeof setTimeout>;
     return () => clearTimeout(timer);
   });
-  const beginEdit = () => store.workbench.beginWorkspaceEdit();
+  const beginEdit = () => {
+    preview.set(false);
+    store.workbench.beginWorkspaceEdit();
+  };
   const cancelEdit = () => store.workbench.cancelWorkspaceEdit();
   const save = async () => {
     if (saving()) return;
@@ -349,11 +352,26 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
   const motion = enterMotion("rise", "fast");
   const treeRowClass =
     "min-h-[28px] px-1.5 rounded-(--radius-control) group selected:bg-sidebar-accent aria-expanded:text-ink focus:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring";
+  const toggleNew = () => {
+    if (showNew()) {
+      showNew.set(false);
+      newName.set("");
+      return;
+    }
+    showNew.set(true);
+  };
   const treeRef: { current: TreeRef | null } = { current: null };
   effect(() => {
     const path = file()?.path;
     if (!path) treeCollapsed.set(false);
-    else if (!treeCollapsed()) treeRef.current?.revealItem(path);
+    else if (!treeCollapsed()) {
+      store.workbench.workspaceTreeVersion();
+      if (!findEntry(path)) return;
+      const frame = requestAnimationFrame(() => {
+        if (path === file()?.path && !treeCollapsed() && findEntry(path)) treeRef.current?.revealItem(path);
+      });
+      return () => cancelAnimationFrame(frame);
+    }
   });
   return (
     <ResizablePanelGroup
@@ -385,7 +403,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
               label={t("workspace.newFile")}
               expanded={showNew()}
               disclosure
-              onPress={() => showNew.set(!showNew())}
+              onPress={toggleNew}
             />
             <IconButton
               small
@@ -427,6 +445,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                 accessibilityLabel={t("workspace.newFile")}
                 value={newName()}
                 onChange={(event) => newName.set(event.value)}
+                onSubmit={() => void createFile()}
                 placeholder={t("workspace.newFilePlaceholder")}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -473,7 +492,9 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
               value={searchQuery()}
               onChange={(event) => {
                 searchQuery.set(event.value);
-                if (event.value.trim()) void store.workbench.loadWorkspaceIndex();
+                if (event.value.trim() && !store.workbench.workspaceIndex()) {
+                  void store.workbench.loadWorkspaceIndex();
+                }
                 store.workbench.clearWorkspaceSearch();
               }}
               onSubmit={(event) => void store.workbench.searchWorkspaceContent(event.value)}
@@ -592,7 +613,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                 </Each>
                 <If when={searchTruncated()}>
                   <Text class="px-2 py-1.5 text-(--size-caption) text-subtle">
-                    50
+                    {t("workspace.searchLimit", { count: 50 })}
                   </Text>
                 </If>
                 <If when={store.workbench.workspaceIndex()?.nextOffset != null}>
@@ -838,7 +859,7 @@ export function FilesTab(props: { store: FoveaStore; active?: () => boolean }) {
                     <IconButton small mark="⌕" testID="workspace-find-toggle" label={t("workspace.find")} selected={findOpen()} onPress={() => findOpen.set(!findOpen())} />
                   </If>
                   <View class="flex-1" />
-                  <If when={canPreview() && !renaming() && !deleteArmed()}>
+                  <If when={canPreview() && !editing() && !renaming() && !deleteArmed()}>
                     <Press
                       testID="workspace-preview-toggle"
                       label={preview() ? t("workspace.showSource") : t("workspace.showPreview")}

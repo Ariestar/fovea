@@ -1,4 +1,3 @@
-import type { PermissionMode } from "./transport";
 import { parsePermissionOptions, parsePlanEntries } from "./records";
 import {
   asCount,
@@ -11,21 +10,13 @@ import {
 import { t } from "nsh/i18n";
 /** Pure data shapes and derivations; no signals, sockets or rendering here. */
 
-export interface HomeInfo {
-  id: string;
-  name: string;
-  isDefault: boolean;
-}
-
 export interface AgentInfo {
   adapter?: string;
   id: string;
   name: string;
-  homeId?: string;
+  workspaceId?: string;
   /** Model reported by `agents.list`; absent when the backend does not say. */
   model?: string;
-  /** Permission policy reported by `agents.list`; absent when undeclared. */
-  permissionMode?: PermissionMode;
   /** Configured working directory of the agent, shown/read through workspace RPCs. */
   workspace?: { name: string; path: string };
   projectId?: string;
@@ -119,7 +110,6 @@ export interface Conversation {
   referenceProjects?: ProjectReference[];
   agentId?: string;
   model?: string;
-  permissionMode?: PermissionMode;
 }
 
 export type PersistedRunStatus =
@@ -137,7 +127,6 @@ export interface PersistedRun {
   assistantMessageId: string | null;
   agentId: string;
   model: string | null;
-  permissionMode: PermissionMode;
   status: PersistedRunStatus;
   error: string | null;
   text: string;
@@ -168,11 +157,10 @@ export type RunStatus = "streaming" | "cancelling";
 
 export interface Run {
   id: string;
-  homeId: string;
+  workspaceId: string;
   conversationId: string;
   agentId: string;
   agentName: string;
-  permissionMode?: PermissionMode;
   userText: string;
   text: string;
   status: RunStatus;
@@ -255,11 +243,6 @@ export function toConversation(value: unknown): Conversation | null {
   ) {
     return null;
   }
-  let permissionMode: PermissionMode | undefined;
-  if (raw.permissionMode !== undefined && raw.permissionMode !== null) {
-    permissionMode = toPermissionMode(raw.permissionMode);
-    if (!permissionMode) return null;
-  }
   let workspaceGeneration: number | undefined;
   if (raw.workspaceGeneration !== undefined) {
     if (typeof raw.workspaceGeneration !== "number" || !Number.isSafeInteger(raw.workspaceGeneration) || raw.workspaceGeneration < 0) {
@@ -280,32 +263,17 @@ export function toConversation(value: unknown): Conversation | null {
     ...(referenceProjects.length ? { referenceProjects } : {}),
     ...(agentId ? { agentId } : {}),
     ...(model ? { model } : {}),
-    ...(permissionMode ? { permissionMode } : {}),
   };
 }
 
-export function toHome(value: unknown): HomeInfo | null {
-  if (!value || typeof value !== "object") return null;
-  const raw = value as Record<string, unknown>;
-  const id = asString(raw.id);
-  const name = asString(raw.name);
-  if (!id || !name) return null;
-  return { id, name, isDefault: raw.isDefault === true };
-}
-
-export function toPermissionMode(value: unknown): PermissionMode | undefined {
-  if (value === "ask" || value === "full_access") return value;
-  return undefined;
-}
 export function toAgent(value: unknown): AgentInfo | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
   const id = asString(raw.id);
   const name = asString(raw.name);
   if (!id || !name) return null;
-  const homeId = asString(raw.homeId);
+  const workspaceId = asString(raw.workspaceId);
   const model = asString(raw.model);
-  const permissionMode = toPermissionMode(raw.permissionMode);
   const workspaceRaw = asRecord(raw.workspace);
   const workspaceName = workspaceRaw ? asString(workspaceRaw.name) : null;
   const workspacePath = workspaceRaw ? asString(workspaceRaw.path) : null;
@@ -316,9 +284,8 @@ export function toAgent(value: unknown): AgentInfo | null {
   return {
     id,
     name,
-    ...(homeId ? { homeId } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
     ...(model ? { model } : {}),
-    ...(permissionMode ? { permissionMode } : {}),
     ...(workspaceName && workspacePath ? { workspace: { name: workspaceName, path: workspacePath } } : {}),
     ...(projectId ? { projectId } : {}),
     ...(typeof raw.adapter === "string" ? { adapter: raw.adapter } : {}),
@@ -344,18 +311,11 @@ export interface ScopeFields {
   referenceProjects: ProjectReference[];
   agentId: string | null;
   model: string | null;
-  permissionMode: PermissionMode | null;
 }
 
 export function toScopeFields(value: unknown): ScopeFields {
   const raw = asRecord(value);
   if (!raw) throw new Error("invalid scope fields");
-  let mode: PermissionMode | null = null;
-  if (raw.permissionMode !== null && raw.permissionMode !== undefined) {
-    const parsed = toPermissionMode(raw.permissionMode);
-    if (!parsed) throw new Error("invalid scope permissionMode");
-    mode = parsed;
-  }
   const references = parseProjectReferences(raw.referenceProjects);
   if (references === null) throw new Error("invalid scope referenceProjects");
   return {
@@ -366,7 +326,6 @@ export function toScopeFields(value: unknown): ScopeFields {
     referenceProjects: references,
     agentId: asString(raw.agentId),
     model: asString(raw.model),
-    permissionMode: mode,
   };
 }
 
@@ -487,7 +446,6 @@ export function toPersistedRun(value: unknown): PersistedRun | null {
   ) {
     return null;
   }
-  const permissionMode = toPermissionMode(raw.permissionMode);
   const assistantMessageId =
     raw.assistantMessageId === null ? null : asString(raw.assistantMessageId);
   const model = raw.model === null ? null : asString(raw.model);
@@ -496,7 +454,6 @@ export function toPersistedRun(value: unknown): PersistedRun | null {
   const createdAt = asString(raw.createdAt);
   const updatedAt = asString(raw.updatedAt);
   if (
-    !permissionMode ||
     assistantMessageId === undefined ||
     model === undefined ||
     error === undefined ||
@@ -518,7 +475,6 @@ export function toPersistedRun(value: unknown): PersistedRun | null {
     assistantMessageId,
     agentId,
     model,
-    permissionMode,
     status,
     error,
     text,
@@ -539,8 +495,8 @@ export function toMessage(value: unknown): ChatMessage | null {
   return { id, role, text };
 }
 
-export function conversationKey(homeId: string, conversationId: string): string {
-  return `${homeId}:${conversationId}`;
+export function conversationKey(workspaceId: string, conversationId: string): string {
+  return `${workspaceId}:${conversationId}`;
 }
 
 /** Depth-first order, keeping the store's creation order among siblings. */
@@ -773,7 +729,7 @@ export interface AcceptanceCriterion {
 /** The scheduler's read model, mapped from the camelCase `attention.list` wire shape. */
 export interface InstructionView {
   id: string;
-  homeId: string;
+  workspaceId: string;
   title: string;
   description: string | null;
   requiredCapability: string | null;
@@ -804,8 +760,11 @@ export interface AttentionCounts {
   settled: number;
 }
 
+export type RunDigest = Pick<PersistedRun, "id" | "conversationId" | "userMessageId" | "assistantMessageId" | "agentId" | "text" | "updatedAt">;
+
 export interface AttentionSnapshot {
-  homeId: string;
+  results?: RunDigest[];
+  workspaceId: string;
   needsHuman: InstructionView[];
   machine: InstructionView[];
   settled: InstructionView[];
@@ -889,8 +848,8 @@ export function toInstruction(value: unknown): InstructionView | null {
   const raw = asRecord(value);
   if (!raw) return null;
   const id = asString(raw.id);
-  const homeId = asString(raw.homeId);
-  if (!id || !homeId || typeof raw.title !== "string") return null;
+  const workspaceId = asString(raw.workspaceId);
+  if (!id || !workspaceId || typeof raw.title !== "string") return null;
   if (typeof raw.status !== "string" || !INSTRUCTION_STATUSES.includes(raw.status)) return null;
   const reason =
     raw.reason === null
@@ -971,7 +930,7 @@ export function toInstruction(value: unknown): InstructionView | null {
   }
   return {
     id,
-    homeId,
+    workspaceId,
     title: raw.title,
     description,
     requiredCapability,
@@ -1001,8 +960,8 @@ export function toInstruction(value: unknown): InstructionView | null {
 export function toAttention(value: unknown): AttentionSnapshot | null {
   const raw = asRecord(value);
   if (!raw) return null;
-  const homeId = asString(raw.homeId);
-  if (!homeId) return null;
+  const workspaceId = asString(raw.workspaceId);
+  if (!workspaceId) return null;
   if (!Array.isArray(raw.needsHuman) || !Array.isArray(raw.machine) || !Array.isArray(raw.settled)) {
     return null;
   }
@@ -1025,8 +984,21 @@ export function toAttention(value: unknown): AttentionSnapshot | null {
   const machineCount = asCount(countsRaw.machine);
   const settledCount = asCount(countsRaw.settled);
   if (needsHumanCount === null || machineCount === null || settledCount === null) return null;
+  const results: RunDigest[] = [];
+  if (raw.results !== undefined) {
+    if (!Array.isArray(raw.results)) return null;
+    for (const entry of raw.results) {
+      const row = asRecord(entry);
+      if (!row || typeof row.id !== "string" || !row.id || typeof row.conversationId !== "string" ||
+        typeof row.userMessageId !== "string" || typeof row.assistantMessageId !== "string" ||
+        typeof row.agentId !== "string" || typeof row.text !== "string" || typeof row.updatedAt !== "string") return null;
+      results.push({ id: row.id, conversationId: row.conversationId, userMessageId: row.userMessageId,
+        assistantMessageId: row.assistantMessageId, agentId: row.agentId, text: row.text, updatedAt: row.updatedAt });
+    }
+  }
   return {
-    homeId,
+    ...(results.length ? { results } : {}),
+    workspaceId,
     needsHuman,
     machine,
     settled,

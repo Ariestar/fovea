@@ -12,7 +12,6 @@ import {
   type AgentEvent,
   type ErrorCode,
   type ModelChoice,
-  type PermissionMode,
   type PermissionOption,
   type PlanEntry,
   type Request,
@@ -87,7 +86,7 @@ import { isRecord, isSafeCount, isValidSeq } from "./validation";
  *   unencrypted and therefore loopback-only; remote connections must use
  *   `wss`.
  * - One transport owns one socket and no module-level state, so separate
- *   transports are isolated. Requests carry `homeId`, `conversationId`, and
+ *   transports are isolated. Requests carry `workspaceId`, `conversationId`, and
  *   `agentId` for server-side session routing.
  * - There is no reconnect and no automatic resend. After a disconnect every
  *   in-flight request receives one `error` event, queues are discarded, and
@@ -125,7 +124,7 @@ import { isRecord, isSafeCount, isValidSeq } from "./validation";
  * transport.send({
  *   type: "prompt",
  *   id: requestId,
- *   homeId,
+ *   workspaceId,
  *   conversationId,
  *   agentId,
  *   text,
@@ -1021,7 +1020,7 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
         );
       }
       for (const field of [
-        "homeId",
+        "workspaceId",
         "conversationId",
         "agentId",
         "text",
@@ -1029,18 +1028,6 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
         if (typeof input[field] !== "string") {
           return invalid(`prompt.${field} must be a string`);
         }
-      }
-      let permissionMode: PermissionMode | undefined;
-      if (input.permissionMode !== undefined && input.permissionMode !== null) {
-        if (
-          input.permissionMode !== "ask" &&
-          input.permissionMode !== "full_access"
-        ) {
-          return invalid(
-            'prompt.permissionMode must be "ask" or "full_access"',
-          );
-        }
-        permissionMode = input.permissionMode;
       }
       let model: string | undefined;
       if (input.model !== undefined && input.model !== null) {
@@ -1103,11 +1090,10 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
       outbound = {
         type: "prompt",
         id: rawId,
-        homeId: input.homeId as string,
+        workspaceId: input.workspaceId as string,
         conversationId: input.conversationId as string,
         agentId: input.agentId as string,
         text: input.text as string,
-        ...(permissionMode !== undefined ? { permissionMode } : {}),
         ...(model !== undefined ? { model } : {}),
         ...(config !== undefined ? { config } : {}),
         ...(mode !== undefined ? { mode } : {}),
@@ -1666,7 +1652,7 @@ function parseAgentCommands(
   return commands;
 }
 
-function parseAgentModes(
+export function parseAgentModes(
   value: unknown,
 ): { id: string; name: string; description: string }[] | string {
   if (!Array.isArray(value)) return "config.modes must be an array";
@@ -1694,7 +1680,7 @@ function parseAgentModes(
   return modes;
 }
 
-function parseAgentConfigOptions(
+export function parseAgentConfigOptions(
   value: unknown,
 ): { id: string; name: string; current: string | null; values: ModelChoice[] }[] | string {
   if (!Array.isArray(value)) return "config.configs must be an array";

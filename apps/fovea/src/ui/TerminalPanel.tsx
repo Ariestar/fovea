@@ -71,7 +71,7 @@ export function TerminalTab(props: { store: FoveaStore }) {
   const motion = enterMotion("rise", "fast");
   const split = signal(false);
   const sessions = () => {
-    const home = store.homeId();
+    const home = store.workspaceId();
     const agent = store.agent();
     const scope = store.terminalScopeKey();
     return home && agent && scope ? store.terminalsFor(home, agent.id, scope) : [];
@@ -113,7 +113,7 @@ export function TerminalTab(props: { store: FoveaStore }) {
     if (editing() && editing() !== id) editing.set(null);
   });
   const openTerminal = () => {
-    const home = store.homeId();
+    const home = store.workspaceId();
     const agent = store.agent();
     if (home && agent) void store.startTerminal(home, agent.id);
   };
@@ -144,6 +144,9 @@ export function TerminalTab(props: { store: FoveaStore }) {
                     canDrop={(value) => sessions().some((item) => item.id === value && item.id !== session().id)}
                     onDrop={({ value }) => {
                       if (typeof value === "string") store.terminalRuntime.moveTerminal(value, session().id);
+                    }}
+                    onAuxClick={(event) => {
+                      if (event.button === "middle") requestClose(session());
                     }}
                     captureKeys={["f2", "alt+left", "alt+right"]}
                     onKeyDown={({ key, modifiers }) => {
@@ -236,7 +239,14 @@ export function TerminalTab(props: { store: FoveaStore }) {
       <If
         when={active()}
         else={
-          <If when={store.agent()}>
+          <If
+            when={store.agent()}
+            else={
+              <View class="flex-1 items-center justify-center px-5">
+                <Text class="text-center text-(--size-caption) text-subtle">{t("composer.noAgent")}</Text>
+              </View>
+            }
+          >
             <View class="flex-1 flex-col items-center justify-center px-5">
               <View class="w-full max-w-[268px] flex-col items-center gap-3 px-5 py-5">
                 <View class="w-[38px] h-[38px] items-center justify-center rounded-(--radius-inner) bg-surface-2">

@@ -1,13 +1,11 @@
 import {
   toAgent,
-  toHome,
   toProject,
   toConversation,
 } from "../model";
 import type {
   AgentInfo,
   Conversation,
-  HomeInfo,
   PermissionPrompt,
   ProjectInfo,
   Run,
@@ -15,17 +13,11 @@ import type {
 import type { DetectedAgent, AgentProbe, AgentIntegrations } from "./types";
 import { asNonEmptyString, asRecord } from "../validation";
 
-export function parseHomes(raw: unknown): HomeInfo[] {
-  return Array.isArray(raw)
-    ? raw.map(toHome).filter((home): home is HomeInfo => home !== null)
-    : [];
-}
-
-export function parseAgents(raw: unknown, homeId: string): AgentInfo[] {
+export function parseAgents(raw: unknown, workspaceId: string): AgentInfo[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .map(toAgent)
-    .filter((agent): agent is AgentInfo => agent !== null && agent.homeId === homeId);
+    .filter((agent): agent is AgentInfo => agent !== null && agent.workspaceId === workspaceId);
 }
 
 export function parseProjects(raw: unknown): ProjectInfo[] {
@@ -48,12 +40,12 @@ export function dropAnsweredPermissions(prompts: PermissionPrompt[]): Permission
     : prompts;
 }
 export function draftSlotKey(
-  homeId: string,
+  workspaceId: string,
   parentId: string,
   contextIds: readonly string[],
 ): string {
-  if (contextIds.length === 0) return `${homeId}:~draft:${parentId}`;
-  return `${homeId}:~draft:${parentId}:${contextIds.map((id) => encodeURIComponent(id)).join(",")}`;
+  if (contextIds.length === 0) return `${workspaceId}:~draft:${parentId}`;
+  return `${workspaceId}:~draft:${parentId}:${contextIds.map((id) => encodeURIComponent(id)).join(",")}`;
 }
 export function parseDetectedAgents(raw: unknown): DetectedAgent[] {
   if (!Array.isArray(raw)) return [];

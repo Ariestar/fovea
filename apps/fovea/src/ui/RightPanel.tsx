@@ -24,12 +24,6 @@ export function RightPanel(props: RightPanelProps) {
   const layoutName = signal("");
   const visible = () => props.open !== false;
   const split = () => dockTreeHasSplit(store.dockLayout());
-  effect(() => {
-    if (!visible() || !store.rightFollow()) return;
-    const messageId = store.lastFocusedMessageId();
-    if (!messageId) return;
-    store.followMessageEvidence(messageId);
-  });
   const usesWorkspace = () =>
     leaves(store.dockLayout()).some((leaf) => leaf.active === "overview" || leaf.active === "files" || leaf.active === "git");
   effect(() => {
@@ -62,14 +56,6 @@ export function RightPanel(props: RightPanelProps) {
     >
       <View class="h-11 shrink-0 flex-row items-center gap-1 border-b border-rule-soft px-3">
         <Text class="text-(--size-body) font-semibold text-ink">{t("workspace.title")}</Text>
-        <Press testID="right-follow-toggle" label={t(store.rightFollow() ? "workspace.following" : "workspace.pinned")}
-          onPress={() => store.setRightFollow(!store.rightFollow())}
-          class="h-7 px-1.5 gap-1 rounded-(--radius-control)">
-          <Glyph mark={store.rightFollow() ? "focus" : "bookmark"} class="text-subtle" />
-          <Text testID="right-follow-label" class="text-(--size-caption) text-subtle">
-            {t(store.rightFollow() ? "workspace.following" : "workspace.pinned")}
-          </Text>
-        </Press>
         <View class="flex-1 min-w-0" />
         <Popover
           open={layoutOpen()}

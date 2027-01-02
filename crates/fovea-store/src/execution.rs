@@ -9,7 +9,7 @@ use crate::error::StoreError;
 use crate::model::{
     AgentProfile, ConversationScope, Message, MessageRole, Project, ProjectReference, RunRecord,
     RunStatus, new_agent_id, new_project_id, now_rfc3339, validate_agent_executable,
-    validate_permission_mode, validate_project_path,
+    validate_project_path,
 };
 use crate::store::{Store, insert_message};
 
@@ -90,13 +90,12 @@ fn read_agent(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentProfile> {
         args,
         project_id: row.get(4)?,
         model: row.get(5)?,
-        permission_mode: row.get(6)?,
-        created_at: row.get(7)?,
+        created_at: row.get(6)?,
     })
 }
 
 fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
-    let status: String = row.get(7)?;
+    let status: String = row.get(6)?;
     Ok(RunRecord {
         id: row.get(0)?,
         line_id: row.get(1)?,
@@ -104,18 +103,17 @@ fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         assistant_message_id: row.get(3)?,
         agent_id: row.get(4)?,
         model: row.get(5)?,
-        permission_mode: row.get(6)?,
         status: RunStatus::parse_db(&status).unwrap_or(RunStatus::Failed),
-        error: row.get(8)?,
-        text: row.get(9)?,
-        tools: row.get(10)?,
-        plan: row.get(11)?,
-        created_at: row.get(12)?,
-        updated_at: row.get(13)?,
+        error: row.get(7)?,
+        text: row.get(8)?,
+        tools: row.get(9)?,
+        plan: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
     })
 }
 
-const RUN_COLUMNS: &str = "id, line_id, user_message_id, assistant_message_id, agent_id, model, permission_mode, status, error, text, tools, plan, created_at, updated_at";
+const RUN_COLUMNS: &str = "id, line_id, user_message_id, assistant_message_id, agent_id, model, status, error, text, tools, plan, created_at, updated_at";
 
 /// One chronological window of a conversation's persisted runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,30 +128,30 @@ pub struct RunHistoryPage {
 impl Store {
     // ------------------------------------------------------------------ projects
 
-    pub fn list_projects(&self, home_id: &str) -> Result<Vec<Project>, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+    pub fn list_projects(&self, workspace_id: &str) -> Result<Vec<Project>, StoreError> {
+        let conn = self.open_home_conn(workspace_id)?;
         let mut stmt = conn
             .prepare("SELECT id, name, path, created_at FROM projects ORDER BY created_at, id")?;
         let rows = stmt.query_map([], read_project)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
-    pub fn get_project(&self, home_id: &str, project_id: &str) -> Result<Project, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+    pub fn get_project(&self, workspace_id: &str, project_id: &str) -> Result<Project, StoreError> {
+        let conn = self.open_home_conn(workspace_id)?;
         project_by_id(&conn, project_id)?
             .ok_or_else(|| StoreError::ProjectNotFound(project_id.into()))
     }
 
     pub fn create_project(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         name: &str,
         path: &str,
     ) -> Result<Project, StoreError> {
         non_empty("project name", name, 200)?;
         non_empty("project path", path, 4096)?;
         validate_project_path(path).map_err(StoreError::InvalidInput)?;
-        let mut conn = self.open_home_conn(home_id)?;
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_unique_project_path(&tx, path, None)?;
         let project = Project {
@@ -170,8 +168,8 @@ impl Store {
         Ok(project)
     }
 
-    pub fn delete_project(&self, home_id: &str, project_id: &str) -> Result<(), StoreError> {
-        let mut conn = self.open_home_conn(home_id)?;
+    pub fn delete_project(&self, workspace_id: &str, project_id: &str) -> Result<(), StoreError> {
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         project_by_id(&tx, project_id)?
             .ok_or_else(|| StoreError::ProjectNotFound(project_id.into()))?;
@@ -197,41 +195,44 @@ impl Store {
 
     // ------------------------------------------------------------------ agents
 
-    pub fn list_agents(&self, home_id: &str) -> Result<Vec<AgentProfile>, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+    pub fn list_agents(&self, workspace_id: &str) -> Result<Vec<AgentProfile>, StoreError> {
+        let conn = self.open_home_conn(workspace_id)?;
         let mut stmt = conn.prepare(
-            "SELECT id, name, executable, args, project_id, model, permission_mode, created_at
+            "SELECT id, name, executable, args, project_id, model, created_at
              FROM agents ORDER BY created_at, id",
         )?;
         let rows = stmt.query_map([], read_agent)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
-    pub fn get_agent(&self, home_id: &str, agent_id: &str) -> Result<AgentProfile, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+    pub fn get_agent(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+    ) -> Result<AgentProfile, StoreError> {
+        let conn = self.open_home_conn(workspace_id)?;
         agent_by_id(&conn, agent_id)?.ok_or_else(|| StoreError::AgentNotFound(agent_id.into()))
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn create_agent(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         id: Option<&str>,
         name: &str,
         executable: &str,
         args: &[String],
         project_id: Option<&str>,
         model: Option<&str>,
-        permission_mode: &str,
     ) -> Result<AgentProfile, StoreError> {
         let mut agent = validate_agent_input(
             name,
             executable,
             project_id.map(str::to_string),
             model.map(str::to_string),
-            permission_mode,
         )?;
         agent.args = args.to_vec();
+        let generated_id = id.is_none();
         let id = match id {
             Some(id) => {
                 non_empty("agent id", id, 128)?;
@@ -247,12 +248,30 @@ impl Store {
                 "agent id may only contain letters, digits, '-' and '_'".to_string(),
             ));
         }
-        let mut conn = self.open_home_conn(home_id)?;
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if agent_by_id(&tx, &id)?.is_some() {
             return Err(StoreError::InvalidInput(format!(
                 "agent id already exists: {id}"
             )));
+        }
+        let args_json = serde_json::to_string(&agent.args)
+            .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
+        // One executable profile per workspace: concurrent discovery or repeated
+        // provisioning must converge on the same agent instead of duplicating it.
+        if generated_id
+            && let Some(existing_id) = tx
+                .query_row(
+                    "SELECT id FROM agents
+                     WHERE lower(executable) = lower(?1) AND args = ?2
+                     ORDER BY created_at, id LIMIT 1",
+                    params![agent.executable, args_json],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            && let Some(existing) = agent_by_id(&tx, &existing_id)?
+        {
+            return Ok(existing);
         }
         if let Some(project_id) = &agent.project_id {
             ensure_project_exists(&tx, project_id)?;
@@ -265,13 +284,10 @@ impl Store {
             args: agent.args,
             project_id: agent.project_id,
             model: agent.model,
-            permission_mode: agent.permission_mode,
         };
-        let args_json = serde_json::to_string(&profile.args)
-            .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
         tx.execute(
-            "INSERT INTO agents (id, name, executable, args, project_id, model, permission_mode, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO agents (id, name, executable, args, project_id, model, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 profile.id,
                 profile.name,
@@ -279,7 +295,6 @@ impl Store {
                 args_json,
                 profile.project_id,
                 profile.model,
-                profile.permission_mode,
                 profile.created_at
             ],
         )?;
@@ -290,24 +305,22 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     pub fn update_agent(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         agent_id: &str,
         name: &str,
         executable: &str,
         args: &[String],
         project_id: Option<&str>,
         model: Option<&str>,
-        permission_mode: &str,
     ) -> Result<AgentProfile, StoreError> {
         let mut agent = validate_agent_input(
             name,
             executable,
             project_id.map(str::to_string),
             model.map(str::to_string),
-            permission_mode,
         )?;
         agent.args = args.to_vec();
-        let mut conn = self.open_home_conn(home_id)?;
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let existing = agent_by_id(&tx, agent_id)?
             .ok_or_else(|| StoreError::AgentNotFound(agent_id.to_string()))?;
@@ -316,16 +329,29 @@ impl Store {
         }
         let args_json = serde_json::to_string(&agent.args)
             .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
+        let duplicate: Option<String> = tx
+            .query_row(
+                "SELECT id FROM agents
+                 WHERE lower(executable) = lower(?1) AND args = ?2 AND id != ?3
+                 LIMIT 1",
+                params![agent.executable, args_json, agent_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if duplicate.is_some() {
+            return Err(StoreError::InvalidInput(
+                "an agent with this executable and arguments already exists".to_string(),
+            ));
+        }
         tx.execute(
             "UPDATE agents SET name = ?1, executable = ?2, args = ?3, project_id = ?4,
-             model = ?5, permission_mode = ?6 WHERE id = ?7",
+             model = ?5 WHERE id = ?6",
             params![
                 agent.name,
                 agent.executable,
                 args_json,
                 agent.project_id,
                 agent.model,
-                agent.permission_mode,
                 agent_id
             ],
         )?;
@@ -337,8 +363,8 @@ impl Store {
         })
     }
 
-    pub fn delete_agent(&self, home_id: &str, agent_id: &str) -> Result<(), StoreError> {
-        let mut conn = self.open_home_conn(home_id)?;
+    pub fn delete_agent(&self, workspace_id: &str, agent_id: &str) -> Result<(), StoreError> {
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         agent_by_id(&tx, agent_id)?
             .ok_or_else(|| StoreError::AgentNotFound(agent_id.to_string()))?;
@@ -355,33 +381,30 @@ impl Store {
 
     pub fn get_scope(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         line_id: &str,
     ) -> Result<Option<ConversationScope>, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+        let conn = self.open_home_conn(workspace_id)?;
         scope_by_line(&conn, line_id)
     }
 
     /// Lists every conversation scope of one Home in one batched query.
-    pub fn list_scopes(&self, home_id: &str) -> Result<Vec<ConversationScope>, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+    pub fn list_scopes(&self, workspace_id: &str) -> Result<Vec<ConversationScope>, StoreError> {
+        let conn = self.open_home_conn(workspace_id)?;
         read_all_scopes(&conn)
     }
 
     /// Inserts or replaces a conversation's execution binding; requires the line to exist.
     pub fn set_scope(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         scope: &ConversationScope,
     ) -> Result<ConversationScope, StoreError> {
         if let Some(project_id) = &scope.project_id {
-            self.get_project(home_id, project_id)?;
+            self.get_project(workspace_id, project_id)?;
         }
         if let Some(agent_id) = &scope.agent_id {
-            self.get_agent(home_id, agent_id)?;
-        }
-        if let Some(mode) = &scope.permission_mode {
-            validate_permission_mode(mode).map_err(StoreError::InvalidInput)?;
+            self.get_agent(workspace_id, agent_id)?;
         }
         validate_optional_model(&scope.model)?;
         let mut reference_ids = HashSet::new();
@@ -397,11 +420,11 @@ impl Store {
                     "reference projects must be unique".into(),
                 ));
             }
-            self.get_project(home_id, &reference.project_id)?;
+            self.get_project(workspace_id, &reference.project_id)?;
         }
         let references_json = serde_json::to_string(&scope.reference_projects)
             .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
-        let mut conn = self.open_home_conn(home_id)?;
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let exists: Option<i64> = tx
             .query_row(
@@ -432,19 +455,18 @@ impl Store {
         }
         tx.execute(
             "INSERT INTO conversation_scopes
-             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation, reference_projects)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             (line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(line_id) DO UPDATE SET
                project_id = excluded.project_id,
                worktree_path = excluded.worktree_path,
                worktree_branch = excluded.worktree_branch,
                agent_id = excluded.agent_id,
                model = excluded.model,
-               permission_mode = excluded.permission_mode,
                workspace_generation = excluded.workspace_generation,
                reference_projects = excluded.reference_projects",
             params![saved.line_id, saved.project_id, saved.worktree_path, saved.worktree_branch,
-                    saved.agent_id, saved.model, saved.permission_mode, saved.workspace_generation, references_json],
+                    saved.agent_id, saved.model, saved.workspace_generation, references_json],
         )?;
         tx.commit()?;
         Ok(saved)
@@ -454,12 +476,12 @@ impl Store {
 
     pub fn agent_session(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         conversation_id: &str,
         agent_id: &str,
         cwd: &str,
     ) -> Result<Option<String>, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+        let conn = self.open_home_conn(workspace_id)?;
         conn.query_row(
             "SELECT session_id FROM agent_sessions
              WHERE conversation_id = ?1 AND agent_id = ?2 AND cwd = ?3",
@@ -472,14 +494,14 @@ impl Store {
 
     pub fn save_agent_session(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         conversation_id: &str,
         agent_id: &str,
         cwd: &str,
         session_id: &str,
     ) -> Result<(), StoreError> {
         non_empty("session id", session_id, 512)?;
-        let mut conn = self.open_home_conn(home_id)?;
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO agent_sessions (conversation_id, agent_id, cwd, session_id, updated_at)
@@ -497,11 +519,11 @@ impl Store {
     /// next prompt starts a fresh agent session. Fovea messages and runs stay.
     pub fn clear_agent_session(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         conversation_id: &str,
         agent_id: &str,
     ) -> Result<usize, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+        let conn = self.open_home_conn(workspace_id)?;
         Ok(conn.execute(
             "DELETE FROM agent_sessions WHERE conversation_id = ?1 AND agent_id = ?2",
             params![conversation_id, agent_id],
@@ -513,29 +535,19 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     pub fn create_run(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         id: &str,
         line_id: &str,
         user_message_id: &str,
         agent_id: &str,
         model: Option<&str>,
-        permission_mode: &str,
     ) -> Result<RunRecord, StoreError> {
         non_empty("run id", id, 128)?;
-        validate_permission_mode(permission_mode).map_err(StoreError::InvalidInput)?;
         validate_optional_model(&model.map(str::to_string))?;
-        let mut conn = self.open_home_conn(home_id)?;
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_line_exists(&tx, line_id)?;
-        let run = insert_run(
-            &tx,
-            id,
-            line_id,
-            user_message_id,
-            agent_id,
-            model,
-            permission_mode,
-        )?;
+        let run = insert_run(&tx, id, line_id, user_message_id, agent_id, model)?;
         tx.commit()?;
         Ok(run)
     }
@@ -545,18 +557,16 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     pub fn begin_run(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         id: &str,
         line_id: &str,
         agent_id: &str,
         model: Option<&str>,
-        permission_mode: &str,
         user_content: &str,
     ) -> Result<(Message, RunRecord), StoreError> {
         non_empty("run id", id, 128)?;
-        validate_permission_mode(permission_mode).map_err(StoreError::InvalidInput)?;
         validate_optional_model(&model.map(str::to_string))?;
-        let mut conn = self.open_home_conn(home_id)?;
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let duplicate: Option<i64> = tx
             .query_row("SELECT 1 FROM runs WHERE id = ?1", params![id], |row| {
@@ -568,16 +578,8 @@ impl Store {
                 "run id already exists: {id}"
             )));
         }
-        let message = insert_message(&tx, home_id, line_id, MessageRole::User, user_content)?;
-        let run = insert_run(
-            &tx,
-            id,
-            line_id,
-            &message.id,
-            agent_id,
-            model,
-            permission_mode,
-        )?;
+        let message = insert_message(&tx, workspace_id, line_id, MessageRole::User, user_content)?;
+        let run = insert_run(&tx, id, line_id, &message.id, agent_id, model)?;
         tx.commit()?;
         Ok((message, run))
     }
@@ -586,7 +588,7 @@ impl Store {
     /// the run's chunk buffer instead of rewriting the full run row.
     pub fn append_run_output(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         id: &str,
         text_chunk: &str,
         tools: Option<&str>,
@@ -602,7 +604,7 @@ impl Store {
         if !has_text && tools.is_none() && plan.is_none() {
             return Ok(());
         }
-        let mut conn = self.open_home_conn(home_id)?;
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_run_exists(&tx, id)?;
         let mut seq: i64 = tx.query_row(
@@ -633,10 +635,10 @@ impl Store {
     }
 
     /// Periodically folds buffered chunks into the run snapshot row.
-    pub fn checkpoint_run(&self, home_id: &str, id: &str) -> Result<(), StoreError> {
-        let mut conn = self.open_home_conn(home_id)?;
+    pub fn checkpoint_run(&self, workspace_id: &str, id: &str) -> Result<(), StoreError> {
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        fold_run_chunks(&tx, home_id, id)?;
+        fold_run_chunks(&tx, workspace_id, id)?;
         tx.commit()?;
         Ok(())
     }
@@ -646,7 +648,7 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     pub fn finish_run(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         id: &str,
         status: RunStatus,
         error: Option<&str>,
@@ -662,7 +664,7 @@ impl Store {
         }
         validate_tools_json(tools)?;
         validate_plan_json(&plan.map(str::to_string))?;
-        let mut conn = self.open_home_conn(home_id)?;
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let line_id: Option<String> = tx
             .query_row(
@@ -677,7 +679,7 @@ impl Store {
         let assistant = match assistant_content {
             Some(content) => Some(insert_message(
                 &tx,
-                home_id,
+                workspace_id,
                 &line_id,
                 MessageRole::Assistant,
                 content,
@@ -706,8 +708,8 @@ impl Store {
 
     /// Compensates a run whose agent never started: removes the still-running
     /// run, its buffered chunks, and its user message in one transaction.
-    pub fn discard_run(&self, home_id: &str, id: &str) -> Result<bool, StoreError> {
-        let mut conn = self.open_home_conn(home_id)?;
+    pub fn discard_run(&self, workspace_id: &str, id: &str) -> Result<bool, StoreError> {
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row: Option<(String, String, Option<String>, String)> = tx
             .query_row(
@@ -736,7 +738,7 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     pub fn update_run(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         id: &str,
         status: RunStatus,
         error: Option<&str>,
@@ -747,7 +749,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         validate_tools_json(tools)?;
         validate_plan_json(&plan.map(str::to_string))?;
-        let conn = self.open_home_conn(home_id)?;
+        let conn = self.open_home_conn(workspace_id)?;
         let updated = conn.execute(
             "UPDATE runs SET status = ?1, error = ?2, text = ?3, tools = ?4, plan = ?5,
              assistant_message_id = COALESCE(?6, assistant_message_id), updated_at = ?7
@@ -769,8 +771,53 @@ impl Store {
         Ok(())
     }
 
-    pub fn list_runs(&self, home_id: &str, line_id: &str) -> Result<Vec<RunRecord>, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+    /// Store a bounded, immutable patch. Only the daemon writes evidence.
+    pub fn record_patch(&self, workspace: &str, run: &str, patch: &str) -> Result<(), StoreError> {
+        self.open_home_conn(workspace)?.execute(
+            "INSERT INTO run_evidence(run_id,patch) VALUES(?1,?2)",
+            params![run, patch],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_patch(&self, workspace: &str, run: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .open_home_conn(workspace)?
+            .query_row(
+                "SELECT patch FROM run_evidence WHERE run_id=?1",
+                [run],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Bounded cross-project inbox, without replaying tool logs or fetching N histories.
+    pub fn recent_results(&self, workspace: &str) -> Result<Vec<Value>, StoreError> {
+        let conn = self.open_home_conn(workspace)?;
+        let mut query=conn.prepare("SELECT id,line_id,user_message_id,assistant_message_id,agent_id,substr(text,1,240),updated_at FROM runs WHERE status='completed' AND assistant_message_id IS NOT NULL ORDER BY updated_at DESC,rowid DESC LIMIT 128")?;
+        Ok(query.query_map([], |row| Ok(serde_json::json!({
+            "id": row.get::<_,String>(0)?, "conversationId": row.get::<_,String>(1)?,
+            "userMessageId": row.get::<_,String>(2)?, "assistantMessageId": row.get::<_,String>(3)?,
+            "agentId": row.get::<_,String>(4)?, "text": row.get::<_,String>(5)?, "updatedAt": row.get::<_,String>(6)?
+        })))?.collect::<Result<Vec<_>,_>>()?)
+    }
+
+    pub fn evidence_ids(&self, workspace: &str, line: &str) -> Result<HashSet<String>, StoreError> {
+        let conn = self.open_home_conn(workspace)?;
+        let mut query = conn.prepare(
+            "SELECT run_id FROM run_evidence JOIN runs ON runs.id=run_id WHERE line_id=?1",
+        )?;
+        Ok(query
+            .query_map([line], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    pub fn list_runs(
+        &self,
+        workspace_id: &str,
+        line_id: &str,
+    ) -> Result<Vec<RunRecord>, StoreError> {
+        let conn = self.open_home_conn(workspace_id)?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {RUN_COLUMNS} FROM runs WHERE line_id = ?1 ORDER BY created_at, rowid"
         ))?;
@@ -787,13 +834,13 @@ impl Store {
     /// and include buffered in-flight chunks.
     pub fn run_history_page(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         line_id: &str,
         before: Option<usize>,
         limit: usize,
     ) -> Result<RunHistoryPage, StoreError> {
         let limit = limit.max(1);
-        let conn = self.open_home_conn(home_id)?;
+        let conn = self.open_home_conn(workspace_id)?;
         ensure_line_exists(&conn, line_id)?;
         let total: i64 = conn.query_row(
             "SELECT COUNT(*) FROM runs WHERE line_id = ?1",
@@ -801,17 +848,17 @@ impl Store {
             |row| row.get(0),
         )?;
         let total = usize::try_from(total).map_err(|_| StoreError::CorruptHome {
-            home_id: home_id.to_string(),
+            workspace_id: workspace_id.to_string(),
             reason: format!("run count overflow on line {line_id}"),
         })?;
         let end = before.unwrap_or(total).min(total);
         let start = end.saturating_sub(limit);
         let window = i64::try_from(end - start).map_err(|_| StoreError::CorruptHome {
-            home_id: home_id.to_string(),
+            workspace_id: workspace_id.to_string(),
             reason: format!("run window overflow on line {line_id}"),
         })?;
         let offset = i64::try_from(start).map_err(|_| StoreError::CorruptHome {
-            home_id: home_id.to_string(),
+            workspace_id: workspace_id.to_string(),
             reason: format!("run window overflow on line {line_id}"),
         })?;
         let mut stmt = conn.prepare(&format!(
@@ -830,11 +877,11 @@ impl Store {
     /// Returns one persisted run belonging to `line_id`, with buffered chunks applied.
     pub fn get_run(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         line_id: &str,
         run_id: &str,
     ) -> Result<RunRecord, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+        let conn = self.open_home_conn(workspace_id)?;
         ensure_line_exists(&conn, line_id)?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {RUN_COLUMNS} FROM runs WHERE line_id = ?1 AND id = ?2"
@@ -852,7 +899,7 @@ impl Store {
     /// any buffered stream chunks into their snapshot first.
     pub(crate) fn interrupt_running_runs(conn: &rusqlite::Connection) -> Result<usize, StoreError> {
         let tx = conn.unchecked_transaction()?;
-        let home_id: String =
+        let workspace_id: String =
             tx.query_row("SELECT id FROM home_meta LIMIT 1", [], |row| row.get(0))?;
         let running: Vec<String> = {
             let mut stmt = tx.prepare("SELECT id FROM runs WHERE status = 'running'")?;
@@ -860,7 +907,7 @@ impl Store {
             rows.collect::<Result<Vec<_>, _>>()?
         };
         for id in &running {
-            fold_run_chunks(&tx, &home_id, id)?;
+            fold_run_chunks(&tx, &workspace_id, id)?;
         }
         let now = now_rfc3339();
         let updated = tx.execute(
@@ -921,7 +968,7 @@ fn agent_by_id(
     agent_id: &str,
 ) -> Result<Option<AgentProfile>, StoreError> {
     conn.query_row(
-        "SELECT id, name, executable, args, project_id, model, permission_mode, created_at
+        "SELECT id, name, executable, args, project_id, model, created_at
          FROM agents WHERE id = ?1",
         params![agent_id],
         read_agent,
@@ -935,12 +982,10 @@ fn validate_agent_input(
     executable: &str,
     project_id: Option<String>,
     model: Option<String>,
-    permission_mode: &str,
 ) -> Result<AgentProfile, StoreError> {
     non_empty("agent name", name, 200)?;
     non_empty("agent executable", executable, 4096)?;
     validate_agent_executable(executable).map_err(StoreError::InvalidInput)?;
-    validate_permission_mode(permission_mode).map_err(StoreError::InvalidInput)?;
     validate_optional_model(&model)?;
     Ok(AgentProfile {
         id: String::new(),
@@ -949,7 +994,6 @@ fn validate_agent_input(
         args: Vec::new(),
         project_id,
         model,
-        permission_mode: permission_mode.to_string(),
         created_at: String::new(),
     })
 }
@@ -960,14 +1004,14 @@ fn parse_reference_projects(
 ) -> Result<Vec<ProjectReference>, StoreError> {
     let references: Vec<ProjectReference> =
         serde_json::from_str(text).map_err(|error| StoreError::CorruptHome {
-            home_id: line_id.to_string(),
+            workspace_id: line_id.to_string(),
             reason: format!("conversation scope has invalid reference_projects JSON: {error}"),
         })?;
     for reference in &references {
         reference
             .validate()
             .map_err(|reason| StoreError::CorruptHome {
-                home_id: line_id.to_string(),
+                workspace_id: line_id.to_string(),
                 reason,
             })?;
     }
@@ -980,7 +1024,7 @@ fn scope_by_line(
 ) -> Result<Option<ConversationScope>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation, reference_projects
+            "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects
              FROM conversation_scopes WHERE line_id = ?1",
             params![line_id],
             |row| {
@@ -991,9 +1035,8 @@ fn scope_by_line(
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<String>>(6)?,
-                    row.get::<_, u32>(7)?,
-                    row.get::<_, String>(8)?,
+                    row.get::<_, u32>(6)?,
+                    row.get::<_, String>(7)?,
                 ))
             },
         )
@@ -1006,7 +1049,6 @@ fn scope_by_line(
             worktree_branch,
             agent_id,
             model,
-            permission_mode,
             workspace_generation,
             refs,
         )| {
@@ -1018,7 +1060,6 @@ fn scope_by_line(
                 reference_projects: parse_reference_projects(&refs, &line_id)?,
                 agent_id,
                 model,
-                permission_mode,
                 workspace_generation,
             })
         },
@@ -1037,7 +1078,7 @@ pub(crate) fn read_all_agents(
     conn: &rusqlite::Connection,
 ) -> Result<Vec<AgentProfile>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, executable, args, project_id, model, permission_mode, created_at
+        "SELECT id, name, executable, args, project_id, model, created_at
          FROM agents ORDER BY created_at, id",
     )?;
     let rows = stmt.query_map([], read_agent)?;
@@ -1048,7 +1089,7 @@ pub(crate) fn read_all_scopes(
     conn: &rusqlite::Connection,
 ) -> Result<Vec<ConversationScope>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, permission_mode, workspace_generation, reference_projects
+        "SELECT line_id, project_id, worktree_path, worktree_branch, agent_id, model, workspace_generation, reference_projects
          FROM conversation_scopes ORDER BY line_id",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -1061,10 +1102,9 @@ pub(crate) fn read_all_scopes(
                 reference_projects: Vec::new(),
                 agent_id: row.get(4)?,
                 model: row.get(5)?,
-                permission_mode: row.get(6)?,
-                workspace_generation: row.get(7)?,
+                workspace_generation: row.get(6)?,
             },
-            row.get::<_, String>(8)?,
+            row.get::<_, String>(7)?,
         ))
     })?;
     let mut scopes = Vec::new();
@@ -1120,7 +1160,6 @@ fn insert_run(
     user_message_id: &str,
     agent_id: &str,
     model: Option<&str>,
-    permission_mode: &str,
 ) -> Result<RunRecord, StoreError> {
     let now = now_rfc3339();
     let run = RunRecord {
@@ -1130,7 +1169,6 @@ fn insert_run(
         assistant_message_id: None,
         agent_id: agent_id.to_string(),
         model: model.map(str::to_string),
-        permission_mode: permission_mode.to_string(),
         status: RunStatus::Running,
         error: None,
         text: String::new(),
@@ -1141,7 +1179,7 @@ fn insert_run(
     };
     tx.execute(
         &format!(
-            "INSERT INTO runs ({RUN_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
+            "INSERT INTO runs ({RUN_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
         ),
         params![
             run.id,
@@ -1150,7 +1188,6 @@ fn insert_run(
             run.assistant_message_id,
             run.agent_id,
             run.model,
-            run.permission_mode,
             run.status.as_str(),
             run.error,
             run.text,
@@ -1165,7 +1202,11 @@ fn insert_run(
 
 /// Folds buffered stream chunks into the run snapshot row and drops them.
 /// Returns whether any chunk was applied.
-fn fold_run_chunks(conn: &Connection, home_id: &str, run_id: &str) -> Result<bool, StoreError> {
+fn fold_run_chunks(
+    conn: &Connection,
+    workspace_id: &str,
+    run_id: &str,
+) -> Result<bool, StoreError> {
     ensure_run_exists(conn, run_id)?;
     let chunks: Vec<(String, String)> = {
         let mut stmt =
@@ -1195,7 +1236,7 @@ fn fold_run_chunks(conn: &Connection, home_id: &str, run_id: &str) -> Result<boo
             "plan" => {
                 let parsed: Value =
                     serde_json::from_str(&payload).map_err(|error| StoreError::CorruptHome {
-                        home_id: home_id.to_string(),
+                        workspace_id: workspace_id.to_string(),
                         reason: format!("run {run_id} has invalid plan chunk: {error}"),
                     })?;
                 plan = match parsed {
@@ -1203,7 +1244,7 @@ fn fold_run_chunks(conn: &Connection, home_id: &str, run_id: &str) -> Result<boo
                     Value::Array(_) => Some(payload),
                     _ => {
                         return Err(StoreError::CorruptHome {
-                            home_id: home_id.to_string(),
+                            workspace_id: workspace_id.to_string(),
                             reason: format!("run {run_id} has a non-array plan chunk"),
                         });
                     }
@@ -1211,7 +1252,7 @@ fn fold_run_chunks(conn: &Connection, home_id: &str, run_id: &str) -> Result<boo
             }
             _ => {
                 return Err(StoreError::CorruptHome {
-                    home_id: home_id.to_string(),
+                    workspace_id: workspace_id.to_string(),
                     reason: format!("run {run_id} has unknown chunk kind {kind:?}"),
                 });
             }

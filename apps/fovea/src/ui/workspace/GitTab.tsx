@@ -34,11 +34,6 @@ export function GitTab(props: { store: FoveaStore }) {
       (changeSource() === "all" || (changeSource() === "staged" ? file.staged : file.unstaged)),
     );
   });
-  effect(() => {
-    store.terminalScopeKey();
-    changeQuery.set("");
-    changeSource.set("all");
-  });
   const stagedCount = () => (status()?.files ?? []).filter((change) => change.staged).length;
   const lineRange = signal<DiffLineRange | null>(null);
   const commitCompare = signal(false);
@@ -54,6 +49,14 @@ export function GitTab(props: { store: FoveaStore }) {
       `${commit.short} ${commit.subject} ${commit.author}`.toLowerCase().includes(needle),
     );
   };
+  effect(() => {
+    store.terminalScopeKey();
+    changeQuery.set("");
+    changeSource.set("all");
+    historyQuery.set("");
+    lineRange.set(null);
+    commitCompare.set(false);
+  });
   effect(() => {
     diff()?.path;
     lineRange.set(null);
@@ -74,6 +77,13 @@ export function GitTab(props: { store: FoveaStore }) {
 
   const wide = signal(false);
   const split = () => wide() && !!diff() && !!status()?.files.length;
+  const refresh = async () => {
+    const current = diff();
+    const path = current?.path ?? null;
+    const scope = store.terminalScopeKey();
+    await store.workbench.refreshWorkspace();
+    if (current && scope === store.terminalScopeKey()) await store.workbench.loadGitDiff(path);
+  };
   const patchHeight = computed(() => {
     const patch = diff()?.patch ?? "";
     let lines = 1;
@@ -95,7 +105,7 @@ export function GitTab(props: { store: FoveaStore }) {
             testID="git-refresh"
             mark="refresh"
             label={t("workspace.refreshGit")}
-            onPress={() => void store.workbench.refreshWorkspace()}
+            onPress={() => void refresh()}
           />
         </View>
         <If when={store.workbench.workspaceError()}>
@@ -125,9 +135,20 @@ export function GitTab(props: { store: FoveaStore }) {
                     <Text class="flex-1 min-w-[72px] text-(--size-label) font-semibold text-ink">{t("workspace.changes")} · {status()?.files.length}</Text>
                   </View>
                   <View class="flex-col gap-px">
-                    <Input testID="git-change-search" accessibilityLabel={t("review.searchFiles")}
-                      placeholder={t("review.searchFiles")} value={changeQuery()}
-                      onChange={(event) => changeQuery.set(event.value)} size="sm" class="w-full mb-1.5" />
+                    <View class="flex-row items-center gap-1 mb-1.5">
+                      <Input testID="git-change-search" accessibilityLabel={t("review.searchFiles")}
+                        placeholder={t("review.searchFiles")} value={changeQuery()}
+                        onChange={(event) => changeQuery.set(event.value)} size="sm" class="flex-1 min-w-0" />
+                      <If when={changeQuery()}>
+                        <IconButton
+                          small
+                          testID="git-change-search-clear"
+                          mark="×"
+                          label={t("common.clear")}
+                          onPress={() => changeQuery.set("")}
+                        />
+                      </If>
+                    </View>
                     <Tabs
                       value={changeSource()}
                       onChange={({ value }) => changeSource.set(value as "all" | "staged" | "unstaged")}
@@ -229,6 +250,7 @@ export function GitTab(props: { store: FoveaStore }) {
                       label={t("workspace.copyDiff")}
                       variant="ghost"
                       size="xs"
+                      disabled={!(diff()?.patch.trim())}
                       onPress={() => {
                         void Clipboard.writeText(diff()?.patch ?? "").then(
                           () => store.showNotice(t("workspace.diffCopied")),
@@ -241,6 +263,7 @@ export function GitTab(props: { store: FoveaStore }) {
                     <Press
                       testID="git-diff-all"
                       label={t("workspace.allChanges")}
+                      selected={!diff()?.path}
                       variant="ghost"
                       size="xs"
                       onPress={() => void store.workbench.loadGitDiff(null)}
@@ -375,17 +398,28 @@ export function GitTab(props: { store: FoveaStore }) {
                   {t("workspace.commitCount", { count: historyCommits().length })}
                 </Text>
               </View>
-              <Input
-                testID="git-history-search"
-                accessibilityLabel={t("workspace.searchCommits")}
-                value={historyQuery()}
-                onChange={(event) => historyQuery.set(event.value)}
-                placeholder={t("workspace.searchCommits")}
-                autoCapitalize="none"
-                autoCorrect={false}
-                size="sm"
-                class="w-full"
-              />
+              <View class="flex-row items-center gap-1">
+                <Input
+                  testID="git-history-search"
+                  accessibilityLabel={t("workspace.searchCommits")}
+                  value={historyQuery()}
+                  onChange={(event) => historyQuery.set(event.value)}
+                  placeholder={t("workspace.searchCommits")}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  size="sm"
+                  class="flex-1 min-w-0"
+                />
+                <If when={historyQuery()}>
+                  <IconButton
+                    small
+                    testID="git-history-search-clear"
+                    mark="×"
+                    label={t("common.clear")}
+                    onPress={() => historyQuery.set("")}
+                  />
+                </If>
+              </View>
               <If when={store.workbench.gitLog().length === 0}>
                 <Text class="text-(--size-caption) text-subtle">{t("workspace.noCommits")}</Text>
               </If>

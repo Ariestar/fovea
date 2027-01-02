@@ -4,7 +4,6 @@
 use std::sync::PoisonError;
 
 use anyhow::{Context, Result, bail, ensure};
-use fovea_acp::PermissionMode;
 use fovea_store::{QueuedPromptRequest, Store};
 use fovead::wire::{PromptConfig, Request};
 use serde::Deserialize;
@@ -25,7 +24,7 @@ pub(crate) struct QueuedPrompts {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PauseParams {
-    home_id: String,
+    workspace_id: String,
     id: String,
     reason: String,
 }
@@ -35,16 +34,15 @@ fn with_store<T>(db: &Db, action: impl FnOnce(&Store) -> Result<T>) -> Result<T>
     action(&state.store)
 }
 
-fn list_value(home_id: &str, record: &fovea_store::QueuedPromptRecord) -> Result<Value> {
+fn list_value(workspace_id: &str, record: &fovea_store::QueuedPromptRecord) -> Result<Value> {
     let request: QueuedPromptRequest =
         serde_json::from_str(&record.request_json).context("invalid stored queued prompt")?;
     Ok(json!({
         "id": request.id,
-        "homeId": home_id,
+        "workspaceId": workspace_id,
         "conversationId": request.conversation_id,
         "agentId": request.agent_id,
         "text": request.text,
-        "permissionMode": request.permission_mode,
         "model": request.model,
         "config": request.config,
         "mode": request.mode,
@@ -67,12 +65,12 @@ pub(crate) async fn rpc(
             let request: QueuedPromptRequest =
                 serde_json::from_value(params).context("invalid queue.enqueue params")?;
             validate_request_fields(&request)?;
-            let home = request.home_id.clone();
+            let home = request.workspace_id.clone();
             let id = request.id.clone();
             with_store(db, move |store| {
-                store.get_home(&request.home_id)?;
-                store.get_agent(&request.home_id, &request.agent_id)?;
-                store.enqueue_queued_prompt(&request.home_id, &request)?;
+                store.get_home(&request.workspace_id)?;
+                store.get_agent(&request.workspace_id, &request.agent_id)?;
+                store.enqueue_queued_prompt(&request.workspace_id, &request)?;
                 Ok(json!({ "id": id }))
             })
             .with_context(|| format!("enqueueing prompt for home '{home}'"))
@@ -81,16 +79,16 @@ pub(crate) async fn rpc(
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct ListParams {
-                home_id: String,
+                workspace_id: String,
                 #[serde(default)]
                 conversation_id: Option<String>,
             }
             let params: ListParams =
                 serde_json::from_value(params).context("invalid queue.list params")?;
             with_store(db, move |store| {
-                store.get_home(&params.home_id)?;
+                store.get_home(&params.workspace_id)?;
                 let mut items = Vec::new();
-                for record in store.list_queued_prompts(&params.home_id)? {
+                for record in store.list_queued_prompts(&params.workspace_id)? {
                     if params
                         .conversation_id
                         .as_deref()
@@ -98,7 +96,7 @@ pub(crate) async fn rpc(
                     {
                         continue;
                     }
-                    items.push(list_value(&params.home_id, &record)?);
+                    items.push(list_value(&params.workspace_id, &record)?);
                 }
                 Ok(json!({ "items": items }))
             })
@@ -107,25 +105,25 @@ pub(crate) async fn rpc(
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct RemoveParams {
-                home_id: String,
+                workspace_id: String,
                 id: String,
             }
             let params: RemoveParams =
                 serde_json::from_value(params).context("invalid queue.remove params")?;
             let record = with_store(db, |store| {
-                Ok(store.queued_prompt(&params.home_id, &params.id)?)
+                Ok(store.queued_prompt(&params.workspace_id, &params.id)?)
             })?
             .context("queued prompt not found")?;
             if record.status == "running"
                 && sessions
-                    .active_runs(&params.home_id, Some(&record.line_id))
+                    .active_runs(&params.workspace_id, Some(&record.line_id))
                     .iter()
                     .any(|run| run.id == params.id)
             {
                 sessions.cancel(&params.id).await?;
             }
             with_store(db, move |store| {
-                store.delete_queued_prompt(&params.home_id, &params.id)?;
+                store.delete_queued_prompt(&params.workspace_id, &params.id)?;
                 Ok(json!({ "removed": true }))
             })
         }
@@ -134,15 +132,15 @@ pub(crate) async fn rpc(
                 serde_json::from_value(params).context("invalid queue.resume params")?;
             validate_request_fields(&request)?;
             with_store(db, move |store| {
-                let saved = store.refreeze_queued_prompt(&request.home_id, &request)?;
-                list_value(&request.home_id, &saved)
+                let saved = store.refreeze_queued_prompt(&request.workspace_id, &request)?;
+                list_value(&request.workspace_id, &saved)
             })
         }
         "queue.pause" => {
             let params: PauseParams =
                 serde_json::from_value(params).context("invalid queue.pause params")?;
             with_store(db, move |store| {
-                store.pause_queued_prompt(&params.home_id, &params.id, &params.reason)?;
+                store.pause_queued_prompt(&params.workspace_id, &params.id, &params.reason)?;
                 Ok(json!({ "paused": true }))
             })
         }
@@ -161,7 +159,7 @@ fn validate_request_fields(request: &QueuedPromptRequest) -> Result<()> {
         "invalid queued prompt id"
     );
     ensure!(
-        !request.home_id.is_empty() && !request.conversation_id.is_empty(),
+        !request.workspace_id.is_empty() && !request.conversation_id.is_empty(),
         "missing queue target"
     );
     ensure!(!request.agent_id.is_empty(), "missing queue agent");
@@ -171,9 +169,6 @@ fn validate_request_fields(request: &QueuedPromptRequest) -> Result<()> {
         "queued prompt exceeds the prompt budget"
     );
     ensure!(request.config.len() <= 16, "too many config values");
-    if let Some(mode) = &request.permission_mode {
-        PermissionMode::parse(mode).context("invalid queued permissionMode")?;
-    }
     if let Some(mode) = &request.mode {
         ensure!(!mode.is_empty() && mode.len() <= 128, "invalid queued mode");
     }
@@ -287,7 +282,7 @@ impl QueuedPrompts {
             return Ok(None);
         }
         let request: QueuedPromptRequest = serde_json::from_str(&record.request_json)?;
-        if request.home_id != home || request.id != record.id {
+        if request.workspace_id != home || request.id != record.id {
             store.set_queued_prompt_status(
                 home,
                 &record.id,
@@ -319,14 +314,8 @@ impl QueuedPrompts {
                 .as_ref()
                 .and_then(|scope| scope.model.clone())
                 .or(agent.model);
-            let permission = scope
-                .as_ref()
-                .and_then(|scope| scope.permission_mode.clone())
-                .unwrap_or(agent.permission_mode);
             if request.model != model {
                 Some("model")
-            } else if request.permission_mode.as_deref() != Some(permission.as_str()) {
-                Some("permissionMode")
             } else {
                 None
             }
@@ -348,19 +337,12 @@ impl QueuedPrompts {
 
     async fn run_claimed(&self, home: String, request: QueuedPromptRequest) -> Result<()> {
         let run_id = request.id.clone();
-        let permission_mode = match request.permission_mode.as_deref() {
-            Some(mode) => {
-                Some(PermissionMode::parse(mode).context("invalid queued permission mode")?)
-            }
-            None => None,
-        };
         let prompt = Request::Prompt {
             id: request.id.clone(),
-            home_id: home.clone(),
+            workspace_id: home.clone(),
             conversation_id: request.conversation_id.clone(),
             agent_id: request.agent_id.clone(),
             text: request.text.clone(),
-            permission_mode,
             model: request.model.clone(),
             config: request
                 .config

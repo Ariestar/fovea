@@ -1315,7 +1315,7 @@ fn attention_groups_human_machine_and_settled_and_derives_live() {
     );
 
     let att = ok(&mut s, "h", "attention.list", json!(null));
-    assert_eq!(att["homeId"], "h");
+    assert_eq!(att["workspaceId"], "h");
     assert_eq!(
         att["counts"],
         json!({"needsHuman": 2, "machine": 3, "settled": 3})
@@ -2150,9 +2150,9 @@ fn rpc_validates_methods_params_and_artifact_invariants() {
     let mut s = db.open();
 
     let message = s.rpc("", "instructions.list", json!({})).unwrap_err();
-    assert!(format!("{message:#}").contains("homeId must not be empty"));
+    assert!(format!("{message:#}").contains("workspaceId must not be empty"));
     let message = s.rpc("   ", "attention.list", json!({})).unwrap_err();
-    assert!(format!("{message:#}").contains("homeId must not be empty"));
+    assert!(format!("{message:#}").contains("workspaceId must not be empty"));
 
     for method in [
         "",

@@ -53,7 +53,6 @@ fn scope_json(scope: &ConversationScope) -> Value {
         "referenceProjects": scope.reference_projects,
         "agentId": scope.agent_id,
         "model": scope.model,
-        "permissionMode": scope.permission_mode,
     })
 }
 
@@ -79,7 +78,7 @@ async fn resolve_workspace_target(
     params: &mut Value,
     mutation: bool,
 ) -> Result<(String, String, PathBuf)> {
-    let home = required_string(params, "homeId")?.to_owned();
+    let home = required_string(params, "workspaceId")?.to_owned();
     let agent = required_string(params, "agentId")?.to_owned();
     let conversation = optional_string(params, "conversationId")?;
     let project = optional_string(params, "projectId")?;
@@ -117,9 +116,10 @@ async fn resolve_workspace_target(
                 ScopeChanged("workspace binding changed")
             );
             if generation.is_some() {
-                let project = match scope.project_id {
-                    Some(id) => Some(id),
-                    None => store.get_agent(&home, &agent)?.project_id,
+                let project = if scope.line_id.is_empty() {
+                    store.get_agent(&home, &agent)?.project_id
+                } else {
+                    scope.project_id
                 };
                 ensure!(expected_project == project, ScopeChanged("project changed"));
             }
@@ -151,7 +151,7 @@ fn task_slug(title: &str) -> String {
     let slug: String = title
         .chars()
         .map(|ch| {
-            if ch.is_ascii_alphanumeric() {
+            if ch.is_alphanumeric() {
                 ch.to_ascii_lowercase()
             } else {
                 '-'
@@ -199,6 +199,7 @@ async fn ensure_task_isolation(
     home: &str,
     conversation: &str,
     agent: &str,
+    requested_generation: Option<u64>,
 ) -> Result<Option<ConversationScope>> {
     let active = sessions.active_runs(home, None);
     let (home_owned, conversation_owned, agent_owned) =
@@ -208,34 +209,18 @@ async fn ensure_task_isolation(
         let profile = store.get_agent(&home_owned, &agent_owned)?;
         let line = store.get_line(&home_owned, &conversation_owned)?;
         let scope = store.get_scope(&home_owned, &conversation_owned)?;
-        let root = target::conversation_root(store, &home_owned, &conversation_owned, &profile)?;
-        let root = root.canonicalize().unwrap_or(root);
+        ensure!(scope.as_ref().map_or(0, |s| u64::from(s.workspace_generation)) == requested_generation.unwrap_or(0), ScopeChanged("reload before prompting"));
+        let root = target::conversation_root(store, &home_owned, &conversation_owned, &profile)?.canonicalize()?;
         let mut conflict = false;
         for run in &active {
+            let other_agent = store.get_agent(&home_owned, &run.agent_id)?;
+            let other_root = target::conversation_root(store, &home_owned, &run.conversation_id, &other_agent)?.canonicalize()?;
             if run.conversation_id == conversation_owned {
-                continue;
-            }
-            let other_scope = store.get_scope(&home_owned, &run.conversation_id)?;
-            let other_agent = store.get_agent(&home_owned, &run.agent_id).ok();
-            let other_project = other_scope
-                .as_ref()
-                .and_then(|item| item.project_id.clone())
-                .or_else(|| other_agent.and_then(|other| other.project_id));
-            let Some(other_project) = other_project else {
-                continue;
-            };
-            let Some(project) = store.get_project(&home_owned, &other_project).ok() else {
+                ensure!(root != other_root, "session is busy; wait for the current writer");
+            } else if root == other_root {
                 conflict = true;
-                continue;
-            };
-            let other_root = other_scope
-                .and_then(|item| item.worktree_path)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(project.path));
-            let other_root = other_root.canonicalize().unwrap_or(other_root);
-            if other_root == root {
-                conflict = true;
-                break;
+            } else {
+                ensure!(!root.starts_with(&other_root) && !other_root.starts_with(&root), "nested checkout is already in use");
             }
         }
         if !conflict {
@@ -257,10 +242,10 @@ async fn ensure_task_isolation(
         let identity = task_identity(&line.title, &conversation_owned);
         let branch = format!("fovea/{identity}");
         let path = workspace::worktree_path(store.data_root(), &home_owned, &identity);
-        Ok(Some((project.path, path, branch, generation)))
+        Ok(Some((project.id, project.path, path, branch, generation)))
     })
     .await?;
-    let Some((repo, path, branch, generation)) = plan else {
+    let Some((project_id, repo, path, branch, generation)) = plan else {
         return Ok(None);
     };
     let repo_for_git = PathBuf::from(repo);
@@ -283,6 +268,7 @@ async fn ensure_task_isolation(
             scope.workspace_generation == generation,
             ScopeChanged("conversation scope changed while isolating task")
         );
+        scope.project_id = Some(project_id);
         scope.worktree_path = Some(path.to_string_lossy().into_owned());
         scope.worktree_branch = Some(branch);
         Ok(state.store.set_scope(&home_owned, &scope)?)
@@ -297,7 +283,7 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
     reject_unknown(
         &params,
         &[
-            "homeId",
+            "workspaceId",
             "conversationId",
             "projectId",
             "isolate",
@@ -307,7 +293,7 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
             "workspaceGeneration",
         ],
     )?;
-    let home = required_string(&params, "homeId")?.to_owned();
+    let home = required_string(&params, "workspaceId")?.to_owned();
     let conversation = required_string(&params, "conversationId")?.to_owned();
     let project_id = optional_string(&params, "projectId")?;
     let requested_references: Option<Vec<ProjectReference>> = match params.get("referenceProjects")
@@ -448,25 +434,14 @@ async fn bind_project(db: &Db, sessions: &Sessions, params: Value) -> Result<Val
 async fn bind_agent(db: &Db, params: Value) -> Result<Value> {
     reject_unknown(
         &params,
-        &[
-            "homeId",
-            "conversationId",
-            "agentId",
-            "model",
-            "permissionMode",
-        ],
+        &["workspaceId", "conversationId", "agentId", "model"],
     )?;
-    let home = required_string(&params, "homeId")?.to_owned();
+    let home = required_string(&params, "workspaceId")?.to_owned();
     let conversation = required_string(&params, "conversationId")?.to_owned();
     let has_agent = params.get("agentId").is_some();
     let has_model = params.get("model").is_some();
-    let has_mode = params.get("permissionMode").is_some();
     let agent_param = optional_string(&params, "agentId")?;
     let model_param = optional_string(&params, "model")?;
-    let mode_param = optional_string(&params, "permissionMode")?;
-    if let Some(mode) = &mode_param {
-        target::permission_mode(mode)?;
-    }
     let saved = database(db, move |state| {
         state.store.get_line(&home, &conversation)?;
         if let Some(agent_id) = &agent_param {
@@ -484,9 +459,6 @@ async fn bind_agent(db: &Db, params: Value) -> Result<Value> {
         }
         if has_model {
             scope.model = model_param.filter(|model| !model.trim().is_empty());
-        }
-        if has_mode {
-            scope.permission_mode = mode_param;
         }
         Ok(state.store.set_scope(&home, &scope)?)
     })
@@ -520,7 +492,7 @@ fn merge_tool_snapshot(tools: &mut Vec<Value>, frame: &Value) {
 /// Appends throttled streaming progress to the run's incremental chunk buffer.
 async fn persist_progress(
     db: &Db,
-    home_id: &str,
+    workspace_id: &str,
     id: &str,
     text_chunk: &str,
     tools: Option<&[Value]>,
@@ -528,7 +500,11 @@ async fn persist_progress(
 ) -> Result<()> {
     let tools_json = tools.map(serde_json::to_string).transpose()?;
     let plan_json = plan.map(serde_json::to_string).transpose()?;
-    let (home, id, text_chunk) = (home_id.to_owned(), id.to_owned(), text_chunk.to_owned());
+    let (home, id, text_chunk) = (
+        workspace_id.to_owned(),
+        id.to_owned(),
+        text_chunk.to_owned(),
+    );
     database(db, move |state| {
         state.store.append_run_output(
             &home,
@@ -543,8 +519,8 @@ async fn persist_progress(
 }
 
 /// Folds buffered chunks into the run snapshot as a periodic checkpoint.
-async fn checkpoint_progress(db: &Db, home_id: &str, id: &str) -> Result<()> {
-    let (home, id) = (home_id.to_owned(), id.to_owned());
+async fn checkpoint_progress(db: &Db, workspace_id: &str, id: &str) -> Result<()> {
+    let (home, id) = (workspace_id.to_owned(), id.to_owned());
     database(db, move |state| {
         state.store.checkpoint_run(&home, &id)?;
         Ok(())
@@ -556,7 +532,7 @@ async fn checkpoint_progress(db: &Db, home_id: &str, id: &str) -> Result<()> {
 #[allow(clippy::too_many_arguments)]
 async fn settle_run(
     db: &Db,
-    home_id: &str,
+    workspace_id: &str,
     id: &str,
     status: RunStatus,
     error: Option<&str>,
@@ -568,7 +544,7 @@ async fn settle_run(
     let tools_json = serde_json::to_string(tools)?;
     let plan_json = plan.map(serde_json::to_string).transpose()?;
     let (home, id, error, text, assistant) = (
-        home_id.to_owned(),
+        workspace_id.to_owned(),
         id.to_owned(),
         error.map(str::to_owned),
         text.to_owned(),
@@ -608,9 +584,64 @@ fn summarize_version(stdout: &str, stderr: &str) -> String {
     summary
 }
 
+/// Read the installed agent's selector without creating a Fovea conversation or sending a turn.
+async fn model_catalog(db: &Db, params: Value) -> Result<Value> {
+    reject_unknown(
+        &params,
+        &[
+            "workspaceId",
+            "agentId",
+            "conversationId",
+            "projectId",
+            "worktreePath",
+        ],
+    )?;
+    let workspace = required_string(&params, "workspaceId")?.to_owned();
+    let agent = required_string(&params, "agentId")?.to_owned();
+    let line = optional_string(&params, "conversationId")?;
+    let project = optional_string(&params, "projectId")?;
+    let tree = optional_string(&params, "worktreePath")?;
+    ensure!(
+        line.is_none() || (project.is_none() && tree.is_none()),
+        "ambiguous model catalog target"
+    );
+    ensure!(
+        tree.is_none() || project.is_some(),
+        "missing worktree project"
+    );
+    let (profile, root) = database(db, move |state| {
+        let store = &state.store;
+        let profile = store.get_agent(&workspace, &agent)?;
+        let root = if let Some(id) = line {
+            store.get_line(&workspace, &id)?;
+            target::conversation_root(store, &workspace, &id, &profile)?
+        } else if let Some(id) = project {
+            PathBuf::from(store.get_project(&workspace, &id)?.path)
+        } else {
+            let path = store.data_root().join("scratch").join("catalog");
+            std::fs::create_dir_all(&path)?;
+            path
+        };
+        Ok((profile, root))
+    })
+    .await?;
+    let root = if let Some(path) = tree {
+        spawn_blocking(move || workspace::draft_worktree_root(&root, &path)).await??
+    } else {
+        root
+    };
+    let event = tokio::time::timeout(
+        Duration::from_secs(20),
+        fovea_acp::inspect_models(profile.executable.into(), profile.args, root),
+    )
+    .await
+    .context("Model discovery timed out")??;
+    Ok(events::encode(event, 0))
+}
+
 async fn agent_integrations(db: &Db, params: Value) -> Result<Value> {
-    reject_unknown(&params, &["homeId", "agentId"])?;
-    let home = required_string(&params, "homeId")?.to_owned();
+    reject_unknown(&params, &["workspaceId", "agentId"])?;
+    let home = required_string(&params, "workspaceId")?.to_owned();
     let agent_id = required_string(&params, "agentId")?.to_owned();
     let profile = database(db, move |state| {
         Ok(state.store.get_agent(&home, &agent_id)?)
@@ -634,8 +665,8 @@ async fn agent_integrations(db: &Db, params: Value) -> Result<Value> {
 }
 
 async fn probe_agent(db: &Db, params: Value) -> Result<Value> {
-    reject_unknown(&params, &["homeId", "agentId"])?;
-    let home = required_string(&params, "homeId")?.to_owned();
+    reject_unknown(&params, &["workspaceId", "agentId"])?;
+    let home = required_string(&params, "workspaceId")?.to_owned();
     let agent_id = required_string(&params, "agentId")?.to_owned();
     let profile = database(db, move |state| {
         Ok(state.store.get_agent(&home, &agent_id)?)
@@ -712,7 +743,7 @@ pub(crate) async fn dispatch(
                     );
                     Some(
                         sessions
-                            .binding_guard(required_string(&params, "homeId")?, &id)
+                            .binding_guard(required_string(&params, "workspaceId")?, &id)
                             .await,
                     )
                 } else {
@@ -754,8 +785,8 @@ pub(crate) async fn dispatch(
                 terminal_attach = Some((home, agent, terminal_id, generation, 0));
                 value
             } else if method == "terminal.attach" {
-                reject_unknown(&params, &["homeId", "agentId", "id"])?;
-                let home = required_string(&params, "homeId")?.to_owned();
+                reject_unknown(&params, &["workspaceId", "agentId", "id"])?;
+                let home = required_string(&params, "workspaceId")?.to_owned();
                 let agent = required_string(&params, "agentId")?.to_owned();
                 let terminal_id = required_string(&params, "id")?.to_owned();
                 let registry = terminals.clone();
@@ -769,18 +800,20 @@ pub(crate) async fn dispatch(
                 terminal_attach = Some((home, agent, terminal_id, generation, end));
                 value
             } else if method.starts_with("terminal.") {
-                let home = required_string(&params, "homeId")?.to_owned();
+                let home = required_string(&params, "workspaceId")?.to_owned();
                 let agent = required_string(&params, "agentId")?.to_owned();
                 let method_name = method.clone();
                 let registry = terminals.clone();
                 spawn_blocking(move || registry.call(&home, &agent, &method_name, params)).await??
+            } else if method == "agents.models" {
+                model_catalog(db, params).await?
             } else if method == "agents.probe" {
                 probe_agent(db, params).await?
             } else if method == "agents.integrations" {
                 agent_integrations(db, params).await?
             } else if method == "conversations.resetSession" {
-                reject_unknown(&params, &["homeId", "conversationId", "agentId"])?;
-                let home = required_string(&params, "homeId")?.to_owned();
+                reject_unknown(&params, &["workspaceId", "conversationId", "agentId"])?;
+                let home = required_string(&params, "workspaceId")?.to_owned();
                 let conversation = required_string(&params, "conversationId")?.to_owned();
                 let agent = required_string(&params, "agentId")?.to_owned();
                 ensure!(
@@ -806,7 +839,7 @@ pub(crate) async fn dispatch(
             } else if method == "conversations.bindAgent" {
                 bind_agent(db, params).await?
             } else if method == "runs.active" {
-                let home = required_string(&params, "homeId")?;
+                let home = required_string(&params, "workspaceId")?;
                 let conversation = optional_string(&params, "conversationId")?;
                 let active: Vec<Value> = sessions
                     .active_runs(home, conversation.as_deref())
@@ -814,7 +847,7 @@ pub(crate) async fn dispatch(
                     .map(|run| {
                         json!({
                             "id": run.id,
-                            "homeId": run.home_id,
+                            "workspaceId": run.workspace_id,
                             "conversationId": run.conversation_id,
                             "agentId": run.agent_id,
                             "seq": run.seq,
@@ -847,11 +880,16 @@ pub(crate) async fn dispatch(
                         | "git.diff_ref"
                         | "git.snapshot"
                 );
+                let _checkout = if method == "git.switch" {
+                    Some(sessions.task_guard().await)
+                } else {
+                    None
+                };
                 let _guard =
                     if mutation && let Some(id) = optional_string(&params, "conversationId")? {
                         Some(
                             sessions
-                                .binding_guard(required_string(&params, "homeId")?, &id)
+                                .binding_guard(required_string(&params, "workspaceId")?, &id)
                                 .await,
                         )
                     } else {
@@ -879,7 +917,9 @@ pub(crate) async fn dispatch(
                     bail!("cannot modify branches while an agent run is active");
                 }
                 let scope_conversation = optional_string(&params, "conversationId")?;
-                let scope_rename = if method == "git.branch.rename" {
+                let scope_rename = if method == "git.switch" {
+                    Some((None, optional_string(&params, "branch")?))
+                } else if method == "git.branch.rename" {
                     Some((
                         optional_string(&params, "from")?.map(|value| value.trim().to_owned()),
                         optional_string(&params, "name")?.map(|value| value.trim().to_owned()),
@@ -893,6 +933,7 @@ pub(crate) async fn dispatch(
                 if let (Some(conversation), Some((from, name))) = (scope_conversation, scope_rename)
                     && let Some(name) = name
                 {
+                    sessions.close_conversation(&home, &conversation);
                     let home_for_scope = home.clone();
                     let updated = database(db, move |state| {
                         let Some(mut scope) =
@@ -939,11 +980,15 @@ pub(crate) async fn dispatch(
                         let mut params = params;
                         let home = params
                             .as_object_mut()
-                            .and_then(|p| p.remove("homeId"))
-                            .context("missing homeId")?;
-                        let home = home.as_str().context("invalid homeId")?;
+                            .and_then(|p| p.remove("workspaceId"))
+                            .context("missing workspaceId")?;
+                        let home = home.as_str().context("invalid workspaceId")?;
                         state.store.get_home(home)?;
-                        return state.scheduler.rpc(home, &method, params);
+                        let mut result = state.scheduler.rpc(home, &method, params)?;
+                        if method == "attention.list" {
+                            result["results"] = json!(state.store.recent_results(home)?);
+                        }
+                        return Ok(result);
                     }
                     fovead::rpc::call(&mut state.store, &method, params)
                 })
@@ -986,11 +1031,10 @@ pub(crate) async fn dispatch(
         }
         Request::Prompt {
             id,
-            home_id,
+            workspace_id,
             conversation_id,
             agent_id,
             text,
-            permission_mode,
             model,
             config,
             mode,
@@ -1019,15 +1063,31 @@ pub(crate) async fn dispatch(
                 })
                 .collect();
             let _admission = sessions.task_guard().await;
-            let _binding = sessions.binding_guard(&home_id, &conversation_id).await;
-            if let Some(scope) =
-                ensure_task_isolation(db, sessions, &home_id, &conversation_id, &agent_id).await?
+            ensure!(
+                !sessions
+                    .active_runs(&workspace_id, None)
+                    .iter()
+                    .any(|run| run.id == id),
+                "run id already exists: {id}"
+            );
+            let _binding = sessions
+                .binding_guard(&workspace_id, &conversation_id)
+                .await;
+            if let Some(scope) = ensure_task_isolation(
+                db,
+                sessions,
+                &workspace_id,
+                &conversation_id,
+                &agent_id,
+                requested_generation,
+            )
+            .await?
             {
                 workspace_generation = Some(u64::from(scope.workspace_generation));
             }
             let prepared = {
                 let (home, conversation, agent_id, text) = (
-                    home_id.clone(),
+                    workspace_id.clone(),
                     conversation_id.clone(),
                     agent_id.clone(),
                     text.clone(),
@@ -1045,16 +1105,6 @@ pub(crate) async fn dispatch(
                         ScopeChanged("reload before prompting")
                     );
                     let root = target::conversation_root(store, &home, &conversation, &profile)?;
-                    let permission_mode = match permission_mode {
-                        Some(mode) => mode,
-                        None => {
-                            let configured = scope
-                                .as_ref()
-                                .and_then(|scope| scope.permission_mode.as_deref())
-                                .unwrap_or(&profile.permission_mode);
-                            target::permission_mode(configured)?
-                        }
-                    };
                     let model = model
                         .or_else(|| scope.as_ref().and_then(|scope| scope.model.clone()))
                         .or_else(|| profile.model.clone());
@@ -1071,22 +1121,54 @@ pub(crate) async fn dispatch(
                     }
                     let cwd = root.to_string_lossy().into_owned();
                     let session_id = store.agent_session(&home, &conversation, &agent_id, &cwd)?;
-                    let runtime = target::runtime_agent(&profile, root)?;
-                    Ok((runtime, agent_text, permission_mode, model, session_id))
+                    let mut read_only_roots = Vec::new();
+                    for reference in scope.iter().flat_map(|s| &s.reference_projects) {
+                        let project = store.get_project(&home, &reference.project_id)?;
+                        let path = PathBuf::from(project.path)
+                            .canonicalize()
+                            .context("reference directory unavailable")?;
+                        if reference.access == "read_only" {
+                            ensure!(
+                                !root.canonicalize()?.starts_with(&path),
+                                "read-only reference contains the execution directory"
+                            );
+                            read_only_roots.push(path);
+                        }
+                    }
+                    let runtime = target::runtime_agent(&profile, root, read_only_roots)?;
+                    Ok((runtime, agent_text, model, session_id))
                 })
                 .await?
             };
-            let (runtime, agent_text, permission_mode, model, session_id) = prepared;
+            let (runtime, agent_text, model, session_id) = prepared;
+            let checkout = runtime.cwd.clone();
+            let baseline = spawn_blocking(move || -> Result<_> {
+                if !workspace::git_repo(&checkout)? {
+                    return Ok(None);
+                }
+                let snapshot = workspace::git_snapshot(&checkout)?;
+                Ok(Some((
+                    checkout,
+                    snapshot["rev"]
+                        .as_str()
+                        .context("invalid Git baseline")?
+                        .to_owned(),
+                )))
+            })
+            .await?
+            .unwrap_or_else(|error| {
+                eprintln!("Run baseline unavailable: {error}");
+                None
+            });
             let created = {
                 let (home, conversation, agent_id, text, id_for_run) = (
-                    home_id.clone(),
+                    workspace_id.clone(),
                     conversation_id.clone(),
                     agent_id.clone(),
                     text.clone(),
                     id.clone(),
                 );
                 let model_for_store = model.clone();
-                let mode = permission_mode.as_str().to_owned();
                 database(db, move |state| {
                     state.store.begin_run(
                         &home,
@@ -1094,7 +1176,6 @@ pub(crate) async fn dispatch(
                         &conversation,
                         &agent_id,
                         model_for_store.as_deref(),
-                        &mode,
                         &text,
                     )?;
                     Ok(())
@@ -1104,13 +1185,12 @@ pub(crate) async fn dispatch(
             created?;
             let mut events = match sessions
                 .prompt_with_session(
-                    home_id.clone(),
+                    workspace_id.clone(),
                     conversation_id.clone(),
                     agent_id.clone(),
                     runtime,
                     id.clone(),
                     agent_text,
-                    permission_mode,
                     session_id,
                     model.clone(),
                     configs,
@@ -1123,7 +1203,7 @@ pub(crate) async fn dispatch(
                     // The agent never started, so compensate the persisted intent
                     // instead of leaving a phantom user message and pending run.
                     let discard = {
-                        let (home, run) = (home_id.clone(), id.clone());
+                        let (home, run) = (workspace_id.clone(), id.clone());
                         database(db, move |state| Ok(state.store.discard_run(&home, &run)?)).await
                     };
                     if let Err(discard_error) = discard {
@@ -1131,7 +1211,7 @@ pub(crate) async fn dispatch(
                         let failure = format!("failed to start agent: {error:#}");
                         if let Err(persist_error) = settle_run(
                             db,
-                            &home_id,
+                            &workspace_id,
                             &id,
                             RunStatus::Failed,
                             Some(&failure),
@@ -1149,7 +1229,7 @@ pub(crate) async fn dispatch(
                 }
             };
             let (db, reply, sessions) = (db.clone(), reply.clone(), sessions.clone());
-            let (home_id, id) = (home_id.clone(), id.clone());
+            let (workspace_id, id) = (workspace_id.clone(), id.clone());
             tokio::spawn(async move {
                 let mut output = String::new();
                 let mut pending_text = String::new();
@@ -1176,7 +1256,7 @@ pub(crate) async fn dispatch(
                                     eprintln!("Failed to recover response: {e:#}");
                                     if let Err(persist_error) = settle_run(
                                         &db,
-                                        &home_id,
+                                        &workspace_id,
                                         &id,
                                         RunStatus::Failed,
                                         Some("response stream interrupted"),
@@ -1207,7 +1287,7 @@ pub(crate) async fn dispatch(
                             eprintln!("Session emitted an event without a sequence number");
                             if let Err(persist_error) = settle_run(
                                 &db,
-                                &home_id,
+                                &workspace_id,
                                 &id,
                                 RunStatus::Failed,
                                 Some("response stream interrupted"),
@@ -1263,12 +1343,41 @@ pub(crate) async fn dispatch(
                             _ => {}
                         }
                         if let Some((status, failure, with_assistant)) = &final_state {
+                            if let Some((root, rev)) = &baseline {
+                                let (root, rev, home, run) =
+                                    (root.clone(), rev.clone(), workspace_id.clone(), id.clone());
+                                let capture = async {
+                                    let evidence = spawn_blocking(move || {
+                                        workspace::git_diff_ref(&root, &rev)
+                                    })
+                                    .await??;
+                                    ensure!(
+                                        evidence["truncated"] == false,
+                                        "run patch exceeds capture budget"
+                                    );
+                                    let patch = evidence["patch"]
+                                        .as_str()
+                                        .context("missing patch")?
+                                        .to_owned();
+                                    if !patch.is_empty() {
+                                        database(&db, move |state| {
+                                            Ok(state.store.record_patch(&home, &run, &patch)?)
+                                        })
+                                        .await?;
+                                    }
+                                    Ok::<_, anyhow::Error>(())
+                                }
+                                .await;
+                                if let Err(error) = capture {
+                                    eprintln!("Run evidence unavailable: {error}");
+                                }
+                            }
                             let assistant = with_assistant
                                 .then_some(output.as_str())
                                 .filter(|text| !text.is_empty());
                             if let Err(persist_error) = settle_run(
                                 &db,
-                                &home_id,
+                                &workspace_id,
                                 &id,
                                 *status,
                                 failure.as_deref(),
@@ -1284,7 +1393,7 @@ pub(crate) async fn dispatch(
                                     // Never report success when the terminal state was not stored.
                                     if let Err(recovery_error) = settle_run(
                                         &db,
-                                        &home_id,
+                                        &workspace_id,
                                         &id,
                                         RunStatus::Failed,
                                         Some("failed to persist response"),
@@ -1341,7 +1450,7 @@ pub(crate) async fn dispatch(
                         let plan_snapshot = plan_dirty.then_some(&plan);
                         match persist_progress(
                             &db,
-                            &home_id,
+                            &workspace_id,
                             &id,
                             &pending_text,
                             tools_snapshot,
@@ -1361,7 +1470,8 @@ pub(crate) async fn dispatch(
                         last_flush = Instant::now();
                     }
                     if last_checkpoint.elapsed() >= RUN_CHECKPOINT_INTERVAL {
-                        if let Err(checkpoint_error) = checkpoint_progress(&db, &home_id, &id).await
+                        if let Err(checkpoint_error) =
+                            checkpoint_progress(&db, &workspace_id, &id).await
                         {
                             eprintln!("Failed to checkpoint run progress: {checkpoint_error:#}");
                         }
@@ -1444,7 +1554,7 @@ mod tests {
             &Terminals::default(),
             Request::Rpc {
                 id: "r1".into(),
-                method: "homes.list".into(),
+                method: "session.workspace".into(),
                 params: json!({}),
             },
             &reply,
@@ -1459,10 +1569,7 @@ mod tests {
             .unwrap();
         assert_eq!(result["type"], "result");
         assert_eq!(result["id"], "r1");
-        assert!(
-            !result["value"].as_array().unwrap().is_empty(),
-            "homes.list must return the default home"
-        );
+        assert!(result["value"]["id"].is_string());
     }
 
     #[test]
@@ -1471,11 +1578,11 @@ mod tests {
             task_slug("Refactor Session Store!"),
             "refactor-session-store"
         );
-        assert_eq!(task_slug("优化启动速度"), "task");
+        assert_eq!(task_slug("优化启动速度"), "优化启动速度");
         assert!(task_slug(&"x".repeat(80)).len() <= 28);
         let one = task_identity("优化启动速度", "line_alpha_1111111111");
         let two = task_identity("优化启动速度", "line_beta_2222222222");
-        assert!(one.starts_with("task-"));
+        assert!(one.starts_with("优化启动速度-"));
         assert_ne!(one, two);
         assert!(
             task_identity("Refactor Session Store", "line_alpha_1234567890")

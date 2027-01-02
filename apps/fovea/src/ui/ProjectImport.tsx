@@ -4,7 +4,7 @@ import { t } from "nsh/i18n";
 import { Input } from "nsh-ui";
 import process from "process";
 import type { FoveaStore } from "../store";
-import { Press } from "./atoms";
+import { Glyph, Press } from "./atoms";
 
 export function ProjectImport(props: { store: FoveaStore; onSelect?: (id: string) => Promise<void> }) {
   const store = props.store;
@@ -51,28 +51,69 @@ export function ProjectImport(props: { store: FoveaStore; onSelect?: (id: string
   };
   return (
     <If when={store.localDaemon().state === "online"}>
-      <View class="flex-col gap-1 min-w-0">
-        <If when={!cloning()}>
-          <Press testID="project-open-folder" label={t("project.openFolder")} disabled={busy()} onPress={() => void open(false)}>
+      <View testID="project-import" class="flex-col gap-2 min-w-0">
+        <View class="flex-row flex-wrap items-center gap-1 min-w-0">
+          <Press
+            testID="project-open-folder"
+            label={t("project.openFolder")}
+            disabled={busy()}
+            onPress={() => void open(false)}
+            class="min-h-8 shrink-0 gap-1.5 px-2 rounded-(--radius-control)"
+          >
+            <Glyph mark="folder" class="text-muted-foreground" />
             <Text class="text-(--size-label) text-ink">{t("project.openFolder")}</Text>
           </Press>
-        </If>
-        <If when={cloning()}>
-          <Input testID="project-url" autoFocus accessibilityLabel="Git URL" placeholder="https://…/owner/repo.git"
-            value={url()} onChange={(event) => url.set(event.value)} onSubmit={() => void open(true)} />
-        </If>
-        <View class="flex-row items-center gap-1">
-          <Press testID="project-clone" disabled={busy()} label={t("project.clone")}
-            onPress={() => cloning() ? void open(true) : cloning.set(true)}>
-            <Text class="text-(--size-label) text-ink">{t("project.clone")}</Text>
+          <Press
+            testID="project-clone"
+            disabled={busy()}
+            label={cloning() ? t("project.cloneSubmit") : t("project.clone")}
+            onPress={() => cloning() ? void open(true) : cloning.set(true)}
+            class="min-h-8 shrink-0 gap-1.5 px-2 rounded-(--radius-control)"
+          >
+            <Glyph mark="＋" class="text-muted-foreground" />
+            <Text class="text-(--size-label) text-ink">
+              {cloning() ? t("project.cloneSubmit") : t("project.clone")}
+            </Text>
           </Press>
           <If when={cloning()}>
-            <Press label={t("common.cancel")} disabled={busy()} onPress={() => { cloning.set(false); error.set(""); }}>
+            <Press
+              label={t("common.cancel")}
+              disabled={busy()}
+              onPress={() => {
+                cloning.set(false);
+                error.set("");
+              }}
+              class="min-h-8 shrink-0 px-2 rounded-(--radius-control)"
+            >
               <Text class="text-(--size-label) text-subtle">{t("common.cancel")}</Text>
             </Press>
           </If>
         </View>
-        <If when={error()}><Text accessibilityLiveRegion="assertive" class="text-(--size-caption) text-danger">{error()}</Text></If>
+        <If when={cloning()}>
+          <View class="flex-row items-center gap-2 rounded-(--radius-control) border border-rule-soft bg-surface p-1.5 min-w-0">
+            <Input
+              testID="project-url"
+              autoFocus
+              accessibilityLabel="Git URL"
+              placeholder="https://…/owner/repo.git"
+              value={url()}
+              onChange={(event) => url.set(event.value)}
+              onSubmit={() => void open(true)}
+              autoCapitalize="none"
+              autoCorrect={false}
+              size="sm"
+              class="flex-1 min-w-0 bg-card"
+            />
+            <If when={busy()}>
+              <Text class="shrink-0 text-(--size-caption) text-subtle">{t("project.working")}</Text>
+            </If>
+          </View>
+        </If>
+        <If when={error()}>
+          <Text accessibilityLiveRegion="assertive" class="text-(--size-caption) leading-[1.5] text-danger">
+            {error()}
+          </Text>
+        </If>
       </View>
     </If>
   );

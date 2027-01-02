@@ -172,7 +172,7 @@ Tokens live in `src/ui/motion.ts`.
 | Easing | `standard` `(0.2,0,0,1)`, `enter` `(0.16,1,0.3,1)`, `exit` `(0.4,0,1,1)` | Entering / moving / leaving |
 | Travel | 10 pt | Shared directional entrance distance |
 | Spring | `reveal` 360/32/1, `exit` 4000/128/1 | Native reveals and quiet exits |
-| Spotlight dim | panel 0.38, secondary 0.45, quiet 0.32, ghost 0.2 | Peripheral opacity under focus |
+| Spotlight dim | panel 0.72, secondary 0.78, quiet 0.32, ghost 0.2 | Peripheral opacity under focus |
 
 ### Motion inventory
 
@@ -189,13 +189,25 @@ Tokens live in `src/ui/motion.ts`.
 | Transcript arrival and streaming | Normal rise per message; append deltas without restarting row motion; counts update in place | Static rows |
 | Composer choices and command palette | Native popup and dismissal, check in a reserved trailing lane; no success colours for selection | No extra travel |
 | Context selectors | Project and Branch native popovers; Worktree appears only when bound. Folder and clone destinations use system dialogs. |
+| Composer layers | Content, Agent toolbar and context stack directly behind fixed hairlines; focus moves the border only. File reference chips and the inline `@` picker appear and clear in place with no travel. | Identical direct layout |
+| Reference permissions and paths | Read-only is the default; writable is an explicit per-project toggle with Button feedback. Long paths truncate in the middle while the full path stays available to hover and focus. | Final state only |
 | Reading width | Drag either edge symmetrically without easing. Release persists the width. Hover reveals the handle; keyboard users have the same slider in Appearance. |
 | Sidebar decisions | Open in place with the existing shared bounds transition; Escape returns to the queue. Reduced motion skips the transition. |
 | Spotlight, inspector and split focus | Normal opacity transition; side panes enter from their respective edges | Direct opacity and layout |
 | Workspace tabs | Native line selection; stable icon lanes, scroll overflow and keyboard traversal | Direct selection |
-| Drag and release | Highlight the actual destination, clear on leave or cancellation, commit once on drop | Direct feedback |
+| Dock drag, split preview and release | Quiet edge strip plus half-pane destination preview follows the pointer; tab insertion line shows before/after; clear on leave or cancellation; commit once on drop | Direct feedback |
+| Dock close, restore and maximize | Tab removal and empty-pane pruning reflow immediately; `Mod+Shift+T` restores the previous split/tab in place; double-click maximize swaps to the full-page surface without extra travel | Direct swap |
+| Per-pane follow and pin | Follow/Pinned updates in place on the pane header; evidence changes settle inside the owning pane without a page transition | Static |
+| Files and Preview mode switches | Source/preview swaps directly; Preview reload/stop swaps only the trailing control while the web surface stays mounted | Direct swap |
+| Terminal session tabs | Hover/press washes and drag reorder use existing fast feedback; middle-click close confirms in place for a running shell | Direct feedback |
 | Overview evidence | Follow/Pinned state edits in place; diff loading settles without a page transition. Never animate polling or report missing data as clean | Static |
 | Settings, projects, agents and document pages | Shared bounds from origin where available; normal section rise, fast layout on editor disclosure | Direct swap |
+| Sidebar work views | Native tab selection swaps Project, Recent and Thought tree in place; keep the search entry and active conversation identity stable, with fast section fade only | Direct swap |
+| Sidebar attention groups | Needs judgment stays ahead of Digest ready; real Run outcomes group by conversation and update in place. Reading or deferring collapses the row with fast layout; background arrivals never enter, pulse or steal focus | Static ordering and direct layout |
+| Inline permission actions | Options disclose inside the owning attention row with fast layout; the pressed option becomes a quiet in-place busy label while siblings and cancel disable; failures remain beside the options | Immediate options and status |
+| Attention source jump | Fast selection wash on the chosen row; opening a source conversation or message keeps the existing transcript reveal. Returning restores sidebar scroll and selection without re-entrance | Direct focus and scroll |
+| Unified sidebar search | One pinned entry filters the current work view and searches message content; the clear control uses presence, and committed queries use fast list drop/fade while IME composition waits | Direct filtering |
+| Sidebar defer and restore | Defer hides the row with fast layout and adds the deferred tray in place; restore returns it with fade only. A changed result version or condition re-enters as a fresh static row | Direct state change |
 
 No ambient motion or sound. Use one command search entry per visible shell. A missing optional field takes no space. Keep primary action weight for sending or submitting; a neutral check signals a choice, not a successful operation.
 
@@ -222,3 +234,20 @@ Before finishing a UI change, verify:
 - [ ] Motion inventory covers the change, reduced motion is honoured and verified.
 - [ ] Main task works keyboard-only; icon-only controls are named.
 - [ ] Checked in the running app in light and dark at desktop and compact widths.
+
+### Transcript continuity motion inventory
+
+| Surface and change | Native response | Reduced motion |
+|---|---|---|
+| Reading width drag | Handle and column follow the pointer 1:1; no easing on the drag, commit on release; hover wash transitions with `fast` | Direct layout and commit |
+| Reading width or panel reflow | Row height remeasures; the same relative reading position inside the anchored row is restored without animated scrolling | Direct reflow and anchor correction |
+| Streaming follow | At the live edge, small text deltas follow in place; large layout changes use `maintainVisibleContentPosition` with native animated follow; upward wheel or drag releases follow immediately | Direct follow and release |
+| New content while reading elsewhere | Floating jump control rises 10 pt with `fast`; pressing clears it at once and glides to the end; it never appears at the live edge or during width-only reflow | Control appears in place and jumps directly |
+| Execution lifecycle | Running rail stays open with a dashed continuation; approval pauses expansion and marks `warn`; failure opens the failed position, marks `danger`, and keeps the error text visible after a user collapse | Static open/closed rail, same status text and expansion |
+| Execution step hierarchy | Current tool or plan step uses medium ink; completed history recedes to muted; failed steps use danger. Steps update in place during streaming | Final weight and colour only |
+| Activity and diff disclosure | Summary and diff toggles use `fast` `LayoutAnimation`; tool details keep native Accordion reveal | Immediate disclosure |
+| Fork drag arming | Releasing the right-drag threshold uses `fast` layout for the destination badge; cancelling clears without travel | Badge appears or clears directly |
+
+### Agent and model picker
+
+Both composer triggers open the same two-pane picker. Agent selection retargets the model list without closing it; choosing a model closes the popover after the binding succeeds. On narrow windows the agent rail becomes horizontal. Stars move entries between the pinned and available lists with the shared fast layout transition. Search only filters local data; discovery is explicit and never sends a user prompt. The settings editor uses the same catalogue to choose a profile default. Honour reduced motion through the shared primitives.

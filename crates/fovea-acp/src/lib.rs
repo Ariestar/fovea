@@ -33,18 +33,14 @@
 //!
 //! # Permissions and isolation
 //!
-//! Each prompt carries a [`PermissionMode`]. In the default [`PermissionMode::Ask`]
-//! mode an agent `session/request_permission` request is surfaced as
-//! [`Event::PermissionRequest`] and the agent waits for
-//! [`Command::PermissionDecision`]; `option_id: None` answers with ACP's
-//! `cancelled` outcome, and cancelling the prompt also cancels every pending
-//! permission request. Only an explicit [`PermissionMode::FullAccess`] prompt
-//! auto-selects `allow_once`, falling back to `allow_always` when no
-//! `allow_once` option is offered. Ask mode never auto-approves.
+//! Permission requests are always surfaced to the caller as
+//! [`Event::PermissionRequest`] and wait for [`Command::PermissionDecision`];
+//! `option_id: None` answers with ACP's `cancelled` outcome, and cancelling the
+//! prompt also cancels every pending permission request. Access modes belong to
+//! the agent itself; the bridge never auto-approves on its own.
 //!
-//! This is a client policy, not a sandbox: an agent can still act through its
-//! own process. The bridge advertises no client file system or terminal
-//! capabilities and answers such agent requests with JSON-RPC `-32601`.
+//! The bridge advertises no client file system or terminal capabilities and
+//! answers such agent requests with JSON-RPC `-32601`.
 //!
 //! See `README.md` in this crate for the full behavior and limitations.
 
@@ -56,36 +52,6 @@ mod codex;
 use std::path::PathBuf;
 
 use tokio::sync::mpsc;
-
-/// How the bridge answers ACP `session/request_permission` requests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PermissionMode {
-    /// Surface the request to the caller and wait for a decision.
-    #[default]
-    Ask,
-    /// Explicitly auto-select an allowing option (`allow_once`, then
-    /// `allow_always`) without asking the caller.
-    FullAccess,
-}
-
-impl PermissionMode {
-    /// The wire/config spelling of this mode: `"ask"` or `"full_access"`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Ask => "ask",
-            Self::FullAccess => "full_access",
-        }
-    }
-
-    /// Parses `"ask"` or `"full_access"`.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "ask" => Some(Self::Ask),
-            "full_access" => Some(Self::FullAccess),
-            _ => None,
-        }
-    }
-}
 
 /// One non-model select config option advertised by an ACP session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,13 +129,14 @@ pub enum Command {
     Prompt {
         id: String,
         text: String,
-        permission_mode: PermissionMode,
         /// Optional model value to apply through the agent's advertised model config option.
         model: Option<String>,
         /// Non-model session config values to apply before the prompt.
         configs: Vec<ConfigValue>,
         /// Optional ACP session mode to apply through `session/set_mode`.
         mode: Option<String>,
+        /// Project directories that must not be modified during this prompt.
+        read_only_roots: Vec<PathBuf>,
     },
     /// Ask the agent to cancel the active prompt with this id.
     Cancel { id: String },
@@ -252,6 +219,90 @@ pub enum Event {
 /// Prompt-level failures are reported through [`Event::Error`] instead.
 pub type SessionNotice = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 
+/// Resolves a tool path against the working directory and existing ancestors.
+pub(crate) fn resolve_tool_path(cwd: &std::path::Path, raw: &str) -> PathBuf {
+    let path = std::path::Path::new(raw);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    if let Ok(canonical) = absolute.canonicalize() {
+        return canonical;
+    }
+    let mut suffix = Vec::new();
+    let mut cursor = absolute.as_path();
+    while !cursor.exists() {
+        let Some(name) = cursor.file_name() else {
+            break;
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = cursor.parent() else { break };
+        cursor = parent;
+    }
+    let mut base = cursor
+        .canonicalize()
+        .unwrap_or_else(|_| cursor.to_path_buf());
+    for part in suffix.into_iter().rev() {
+        base.push(part);
+    }
+    base
+}
+
+/// True when a permission target lies inside any read-only reference root.
+pub(crate) fn targets_read_only(
+    cwd: &std::path::Path,
+    roots: &[PathBuf],
+    paths: impl IntoIterator<Item = String>,
+    raw: &serde_json::Value,
+) -> bool {
+    if roots.is_empty() {
+        return false;
+    }
+    for raw_path in paths {
+        if raw_path.trim().is_empty() {
+            continue;
+        }
+        let candidate = resolve_tool_path(cwd, raw_path.trim());
+        if roots.iter().any(|root| candidate.starts_with(root)) {
+            return true;
+        }
+    }
+    fn text_hits_root(cwd: &std::path::Path, text: &str, roots: &[PathBuf]) -> bool {
+        if roots
+            .iter()
+            .any(|root| text.contains(root.to_string_lossy().as_ref()))
+        {
+            return true;
+        }
+        text.split_whitespace().any(|token| {
+            let token = token.trim_matches(|ch: char| "\"'`;<>|&(),".contains(ch));
+            if !token.contains('/') && !token.contains('\\') {
+                return false;
+            }
+            let candidate = resolve_tool_path(cwd, token);
+            roots.iter().any(|root| candidate.starts_with(root))
+        })
+    }
+    fn value_hits_root(
+        cwd: &std::path::Path,
+        value: &serde_json::Value,
+        roots: &[PathBuf],
+    ) -> bool {
+        match value {
+            serde_json::Value::String(text) => text_hits_root(cwd, text, roots),
+            serde_json::Value::Array(items) => {
+                items.iter().any(|item| value_hits_root(cwd, item, roots))
+            }
+            serde_json::Value::Object(map) => {
+                map.values().any(|item| value_hits_root(cwd, item, roots))
+            }
+            _ => false,
+        }
+    }
+    value_hits_root(cwd, raw, roots)
+}
+
 pub async fn run(
     executable: PathBuf,
     args: Vec<String>,
@@ -297,6 +348,7 @@ pub async fn run_resume(
             on_session,
             commands,
             events,
+            false,
         )
         .await;
     }
@@ -309,6 +361,82 @@ pub async fn run_resume(
         mcp_servers,
         commands,
         events,
+        false,
     )
     .await
+}
+
+/// Inspect a trusted profile without sending a prompt or resuming user history.
+pub async fn inspect_models(
+    executable: PathBuf,
+    args: Vec<String>,
+    cwd: PathBuf,
+) -> anyhow::Result<Event> {
+    let (_keep_open, commands) = mpsc::channel(1);
+    let (events, mut output) = mpsc::channel(1);
+    if codex::matches(&executable, &args) {
+        codex::run(executable, cwd, None, None, commands, events, true).await?;
+    } else {
+        bridge::run(
+            executable,
+            args,
+            cwd,
+            None,
+            None,
+            Vec::new(),
+            commands,
+            events,
+            true,
+        )
+        .await?;
+    }
+    output
+        .recv()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("Agent returned no configuration"))
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn read_only_roots_block_known_paths_and_absolute_command_mentions() {
+        let base = std::env::temp_dir().join(format!("fovea-acp-readonly-{}", std::process::id()));
+        let primary = base.join("primary");
+        let reference = base.join("reference");
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::create_dir_all(reference.join("src")).unwrap();
+        let root = reference.canonicalize().unwrap();
+        let roots = vec![root.clone()];
+
+        assert!(targets_read_only(
+            &primary,
+            &roots,
+            ["../reference/src/lib.rs".to_owned()],
+            &json!({})
+        ));
+        assert!(!targets_read_only(
+            &primary,
+            &roots,
+            ["../primary/src/lib.rs".to_owned()],
+            &json!({})
+        ));
+        let command = json!({"command": format!("echo hi > {}/src/lib.rs", root.display())});
+        assert!(targets_read_only(&primary, &roots, Vec::new(), &command));
+        assert!(!targets_read_only(
+            &primary,
+            &roots,
+            Vec::new(),
+            &json!({"command": "ls"})
+        ));
+        assert!(targets_read_only(
+            &primary,
+            &roots,
+            Vec::new(),
+            &json!({"command": "touch ../reference/src/new.rs"})
+        ));
+        let _ = std::fs::remove_dir_all(base);
+    }
 }

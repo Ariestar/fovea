@@ -173,7 +173,7 @@ function prompt(id: string, text = "hello"): Request {
   return {
     type: "prompt",
     id,
-    homeId: "home-1",
+    workspaceId: "home-1",
     conversationId: "conversation-1",
     agentId: "agent-1",
     text,
@@ -486,7 +486,7 @@ describe("authenticated protocol", () => {
       type: "rpc",
       id: "rpc-1",
       method: "store.listLines",
-      params: { homeId: "home-1" },
+      params: { workspaceId: "home-1" },
     });
 
     const result = await waitFor(
@@ -501,7 +501,7 @@ describe("authenticated protocol", () => {
       type: "rpc",
       id: "rpc-1",
       method: "store.listLines",
-      params: { homeId: "home-1" },
+      params: { workspaceId: "home-1" },
     });
   });
 
@@ -642,7 +642,7 @@ describe("local validation", () => {
         request: {
           type: "prompt",
           id: "bad-missing-text",
-          homeId: "h",
+          workspaceId: "h",
           conversationId: "c",
           agentId: "a",
         },
@@ -1369,7 +1369,7 @@ describe("server frame validation", () => {
 
 
 describe("structured events and permission decisions", () => {
-  test("prompt permissionMode and permissionDecision frames are forwarded", async () => {
+  test("prompt and permissionDecision frames are forwarded", async () => {
     const fake = fakeFovead({
       onRequest(frame, socket) {
         if (frame.type !== "prompt") return;
@@ -1379,17 +1379,13 @@ describe("structured events and permission decisions", () => {
     });
     const transport = transportFor({ url: fake.url, token: TOKEN });
     const recorder = record(transport);
-    const request = {
-      ...prompt("p-mode"),
-      permissionMode: "full_access",
-    } as Request;
-    transport.send(request);
+    transport.send(prompt("p-mode"));
     await waitFor(
       () =>
         recorder.events.find(
           (event) => event.type === "done" && event.id === "p-mode",
         ),
-      "done for permissionMode prompt",
+      "done for prompt",
     );
 
     transport.send({
@@ -1413,11 +1409,10 @@ describe("structured events and permission decisions", () => {
     expect(fake.state.frames[1]).toEqual({
       type: "prompt",
       id: "p-mode",
-      homeId: "home-1",
+      workspaceId: "home-1",
       conversationId: "conversation-1",
       agentId: "agent-1",
       text: "hello",
-      permissionMode: "full_access",
     });
     expect(fake.state.frames[2]).toEqual({
       type: "permissionDecision",
@@ -1433,14 +1428,14 @@ describe("structured events and permission decisions", () => {
     });
   });
 
-  test("validates permissionMode and permissionDecision locally", async () => {
+  test("rejects removed permissionMode and validates permissionDecision locally", async () => {
     const fake = fakeFovead();
     const transport = transportFor({ url: fake.url, token: TOKEN });
     const recorder = record(transport);
     const bad: Array<{ request: any; message: string }> = [
       {
         request: { ...prompt("bad-mode"), permissionMode: "always" },
-        message: 'prompt.permissionMode must be "ask" or "full_access"',
+        message: 'prompt has unexpected field "permissionMode"; fovead rejects unknown fields such as cwd or command',
       },
       {
         request: {
@@ -1691,7 +1686,7 @@ describe("structured events and permission decisions", () => {
     });
     const transport = transportFor({ url: fake.url, token: TOKEN });
     const recorder = record(transport);
-    transport.send({ ...prompt("p-null-fields"), permissionMode: null } as any);
+    transport.send({ ...prompt("p-null-fields"), model: null } as any);
     await waitFor(
       () =>
         recorder.events.find(

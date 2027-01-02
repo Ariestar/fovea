@@ -7,7 +7,7 @@ import { RowCell } from "../ui/conversation/RowCell";
 function App() {
   const store = new FoveaStore({ prefs: initialPrefs(), persist: () => {},
     connect: () => { throw new Error("Offline topology fixture"); } });
-  store.homeId.set("home");
+  store.workspaceId.set("home");
   store.conversationId.set("root");
   const branch = (id: string, title: string, parentId: string | null) => ({
     id, title, parentId, contextMessageIds: parentId ? ["start"] : [], createdAt: null,
@@ -25,12 +25,12 @@ function App() {
     summary: "Migration reviewed", messageIds: [], createdAt: "2026-12-01T00:00:00Z" }] });
   store.persistedRuns.set({ "home:audit": [{ id: "audit-run", conversationId: "audit", agentId: "audit-agent",
     userMessageId: "request", assistantMessageId: "response", status: "completed", model: null,
-    permissionMode: "ask", createdAt: null, updatedAt: null, error: null, text: "Schema verified.",
+createdAt: null, updatedAt: null, error: null, text: "Schema verified.",
     plan: [{ content: "Check constraints", status: "completed" }],
     tools: [{ callId: "check", title: "Validate schema", status: "completed", details: "All checks passed" }],
   }] });
   store.runHistory.set({ "home:audit": { before: null, hasMore: false, loading: false } });
-  store.runs.set({ build: { id: "build", conversationId: "tests", homeId: "home", agentId: "builder",
+  store.runs.set({ build: { id: "build", conversationId: "tests", workspaceId: "home", agentId: "builder",
     agentName: "Test runner", userText: "Run tests", text: "", thoughts: "", status: "streaming", startedAt: 1,
     permissions: [], plan: null, tools: [{ callId: "integration", title: "Integration suite", status: "running" }],
   } });

@@ -25,7 +25,6 @@ fn projects_agents_scopes_sessions_and_runs_round_trip_through_bundles() {
             &["--acp".to_string()],
             Some(&project.id),
             Some("model-a"),
-            "ask",
         )
         .unwrap();
     let duplicate = store.create_project(&home.id, "Again", &project_dir.to_string_lossy());
@@ -41,7 +40,6 @@ fn projects_agents_scopes_sessions_and_runs_round_trip_through_bundles() {
         workspace_generation: 0,
         agent_id: Some(agent.id.clone()),
         model: Some("override".to_string()),
-        permission_mode: Some("full_access".to_string()),
     };
     let saved = store.set_scope(&home.id, &scope).unwrap();
     assert_eq!(saved.workspace_generation, 1);
@@ -104,7 +102,6 @@ fn projects_agents_scopes_sessions_and_runs_round_trip_through_bundles() {
             &user.id,
             &agent.id,
             Some("override"),
-            "full_access",
         )
         .unwrap();
     store
@@ -126,9 +123,7 @@ fn projects_agents_scopes_sessions_and_runs_round_trip_through_bundles() {
 
     // A run still marked running when the store reopens is interrupted.
     store
-        .create_run(
-            &home.id, "run-2", &line.id, &user.id, &agent.id, None, "ask",
-        )
+        .create_run(&home.id, "run-2", &line.id, &user.id, &agent.id, None)
         .unwrap();
     drop(store);
     let store = Store::open(&data).unwrap();
@@ -196,11 +191,10 @@ fn queued_prompts_persist_freeze_resume_and_recover_running() {
     let line = store.create_line(&home.id, "Queue target").unwrap();
     let request = fovea_store::QueuedPromptRequest {
         id: "queued-1".into(),
-        home_id: home.id.clone(),
+        workspace_id: home.id.clone(),
         conversation_id: line.id.clone(),
         agent_id: "agent".into(),
         text: "continue without the window".into(),
-        permission_mode: Some("ask".into()),
         model: Some("model-1".into()),
         config: vec![fovea_store::QueuedConfigValue {
             id: "effort".into(),
@@ -238,4 +232,103 @@ fn queued_prompts_persist_freeze_resume_and_recover_running() {
     );
     assert!(store.delete_queued_prompt(&home.id, "queued-1").unwrap());
     assert!(store.list_queued_prompts(&home.id).unwrap().is_empty());
+}
+
+#[test]
+fn repeated_agent_provisioning_converges_on_one_profile() {
+    let tmp = TempDir::new("agent-identity");
+    let store = Store::open(tmp.join("data")).unwrap();
+    let home = store.default_home().unwrap();
+    let executable = tmp.join("coder").to_string_lossy().into_owned();
+    let args = vec!["--acp".to_string()];
+    let first = store
+        .create_agent(&home.id, None, "Coder", &executable, &args, None, None)
+        .unwrap();
+    let second = store
+        .create_agent(&home.id, None, "Coder copy", &executable, &args, None, None)
+        .unwrap();
+    assert_eq!(second.id, first.id);
+    assert_eq!(store.list_agents(&home.id).unwrap().len(), 1);
+    let other = store
+        .create_agent(
+            &home.id,
+            None,
+            "Coder",
+            &executable,
+            &["--acp".to_string(), "--debug".to_string()],
+            None,
+            None,
+        )
+        .unwrap();
+    assert_ne!(other.id, first.id);
+    assert_eq!(store.list_agents(&home.id).unwrap().len(), 2);
+}
+
+#[test]
+fn v7_homes_upgrade_by_dropping_permission_columns() {
+    let tmp = TempDir::new("v7-upgrade");
+    let data = tmp.join("data");
+    let store = Store::open(&data).unwrap();
+    let home = store.default_home().unwrap();
+    let line = store.create_line(&home.id, "Legacy").unwrap();
+    let executable = tmp.join("agent");
+    let agent = store
+        .create_agent(
+            &home.id,
+            None,
+            "Legacy",
+            &executable.to_string_lossy(),
+            &[],
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .set_scope(
+            &home.id,
+            &ConversationScope {
+                line_id: line.id.clone(),
+                agent_id: Some(agent.id.clone()),
+                ..ConversationScope::default()
+            },
+        )
+        .unwrap();
+    store
+        .begin_run(&home.id, "run-1", &line.id, &agent.id, None, "hello")
+        .unwrap();
+    let db = store.home_dir(&home.id).unwrap().join("home.db");
+    drop(store);
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE agents ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask';
+             ALTER TABLE conversation_scopes ADD COLUMN permission_mode TEXT;
+             ALTER TABLE runs ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask';
+             PRAGMA user_version = 7;",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&data).unwrap();
+    assert_eq!(store.list_agents(&home.id).unwrap().len(), 1);
+    assert_eq!(
+        store
+            .get_scope(&home.id, &line.id)
+            .unwrap()
+            .unwrap()
+            .agent_id
+            .as_deref(),
+        Some(agent.id.as_str())
+    );
+    assert_eq!(store.list_runs(&home.id, &line.id).unwrap().len(), 1);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    for table in ["agents", "conversation_scopes", "runs"] {
+        let columns: Vec<String> = conn
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(!columns.iter().any(|name| name == "permission_mode"));
+    }
 }

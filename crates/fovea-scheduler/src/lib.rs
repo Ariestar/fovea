@@ -28,7 +28,7 @@
 //! ## 持久化与事务
 //!
 //! 使用 `rusqlite`（bundled SQLite）。每个写 RPC 在 `BEGIN IMMEDIATE` 事务中执行；
-//! 所有表都以 `homeId` 为隔离键，任何跨 home 的读写都查不到对方数据（包括同名条件、
+//! 所有表都以 `workspaceId` 为隔离键，任何跨 home 的读写都查不到对方数据（包括同名条件、
 //! 同名产物、同名权限）。指令 id (`instr-N`) 全局唯一。
 //!
 //! ## 信任边界（禁止普通客户端伪造权限或验收）
@@ -62,7 +62,7 @@
 //!
 //! ## RPC 方法一览
 //!
-//! 所有方法签名：`Scheduler::rpc(home_id, method, params)`，失败返回 `Err`，成功返回
+//! 所有方法签名：`Scheduler::rpc(workspace_id, method, params)`，失败返回 `Err`，成功返回
 //! JSON 对象。字段与状态值为 camelCase。`params` 可为 `null`（等价于 `{}`，仅适用于
 //! `attention.list`）。
 //!
@@ -167,7 +167,7 @@
 //!
 //! ```json
 //! {
-//!   "homeId": "home-1",
+//!   "workspaceId": "home-1",
 //!   "needsHuman": [InstructionView, ...],
 //!   "machine": [InstructionView, ...],
 //!   "settled": [InstructionView, ...],
@@ -185,7 +185,7 @@
 //! ## 受信任宿主 API（不走 RPC）
 //!
 //! - [`Scheduler::grant_permission`] / [`Scheduler::revoke_permission`]：按
-//!   `(homeId, capability)` 授予/撤销能力。
+//!   `(workspaceId, capability)` 授予/撤销能力。
 //! - [`Scheduler::record_acceptance`]：记录校验器对某产物版本的验收结果。必须与已报告
 //!   产物的 `instructionId`、`artifactId`、`version`、`digest` 完全匹配；所有
 //!   `acceptanceCriteria` 都通过才记为通过，缺失的标准视为失败，未知标准 id 报错。
@@ -319,7 +319,7 @@ impl Scheduler {
         Ok(Self { conn })
     }
 
-    /// Dispatch one JSON-RPC-style call scoped to `home_id`.
+    /// Dispatch one JSON-RPC-style call scoped to `workspace_id`.
     ///
     /// Only methods prefixed with `instructions.` or `attention.` are accepted;
     /// unknown methods return an error. Every write runs in a single
@@ -330,11 +330,11 @@ impl Scheduler {
     /// request/response schema.
     pub fn rpc(
         &mut self,
-        home_id: &str,
+        workspace_id: &str,
         method: &str,
         params: serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
-        validate_home(home_id)?;
+        validate_home(workspace_id)?;
         let params = if params.is_null() {
             Value::Object(Default::default())
         } else {
@@ -344,31 +344,40 @@ impl Scheduler {
             "instructions.create" => {
                 let params: CreateParams = parse_params(params)?;
                 let instruction =
-                    self.write(|conn| engine::create_instruction(conn, home_id, params))?;
+                    self.write(|conn| engine::create_instruction(conn, workspace_id, params))?;
                 Ok(json!({ "instruction": instruction }))
             }
             "instructions.update" => {
                 let params: UpdateParams = parse_params(params)?;
                 let instruction =
-                    self.write(|conn| engine::update_instruction(conn, home_id, params))?;
+                    self.write(|conn| engine::update_instruction(conn, workspace_id, params))?;
                 Ok(json!({ "instruction": instruction }))
             }
             "instructions.get" => {
                 let params: GetParams = parse_params(params)?;
                 let instruction =
-                    engine::get_instruction(&self.conn, home_id, &params.instruction_id)?;
+                    engine::get_instruction(&self.conn, workspace_id, &params.instruction_id)?;
                 Ok(json!({ "instruction": instruction }))
             }
             "instructions.list" => {
                 let params: ListParams = parse_params(params)?;
-                let instructions =
-                    engine::list_instructions(&self.conn, home_id, params.status, params.limit)?;
+                let instructions = engine::list_instructions(
+                    &self.conn,
+                    workspace_id,
+                    params.status,
+                    params.limit,
+                )?;
                 Ok(json!({ "instructions": instructions }))
             }
             "instructions.cancel" => {
                 let params: CancelParams = parse_params(params)?;
                 let instruction = self.write(|conn| {
-                    engine::cancel_instruction(conn, home_id, &params.instruction_id, params.reason)
+                    engine::cancel_instruction(
+                        conn,
+                        workspace_id,
+                        &params.instruction_id,
+                        params.reason,
+                    )
                 })?;
                 Ok(json!({ "instruction": instruction }))
             }
@@ -377,7 +386,7 @@ impl Scheduler {
                 let condition = self.write(|conn| {
                     engine::resolve_condition(
                         conn,
-                        home_id,
+                        workspace_id,
                         &params.key,
                         params.outcome,
                         params.detail,
@@ -388,14 +397,14 @@ impl Scheduler {
             "instructions.claim" => {
                 let params: ClaimParams = parse_params(params)?;
                 let (instruction, attempt) = self.write(|conn| {
-                    engine::claim_instruction(conn, home_id, &params.instruction_id)
+                    engine::claim_instruction(conn, workspace_id, &params.instruction_id)
                 })?;
                 Ok(json!({ "instruction": instruction, "attempt": attempt }))
             }
             "instructions.reportArtifact" => {
                 let params: ReportArtifactParams = parse_params(params)?;
                 let (artifact, instruction) =
-                    self.write(|conn| engine::report_artifact(conn, home_id, params))?;
+                    self.write(|conn| engine::report_artifact(conn, workspace_id, params))?;
                 Ok(json!({ "artifact": artifact, "instruction": instruction }))
             }
             "instructions.failAttempt" => {
@@ -403,7 +412,7 @@ impl Scheduler {
                 let instruction = self.write(|conn| {
                     engine::fail_attempt(
                         conn,
-                        home_id,
+                        workspace_id,
                         &params.instruction_id,
                         &params.attempt_token,
                         &params.error,
@@ -416,7 +425,7 @@ impl Scheduler {
                 let instruction = self.write(|conn| {
                     engine::complete_instruction(
                         conn,
-                        home_id,
+                        workspace_id,
                         &params.instruction_id,
                         &params.attempt_token,
                     )
@@ -425,14 +434,14 @@ impl Scheduler {
             }
             "attention.list" => {
                 let _params: AttentionListParams = parse_params(params)?;
-                let list = engine::attention_list(&self.conn, home_id)?;
+                let list = engine::attention_list(&self.conn, workspace_id)?;
                 serde_json::to_value(list).context("serializing attention list")
             }
             other => bail!("unknown method '{other}'; expected instructions.* or attention.*"),
         }
     }
 
-    /// Trusted host API: grant `capability` for `home_id`.
+    /// Trusted host API: grant `capability` for `workspace_id`.
     ///
     /// Never reachable through [`Scheduler::rpc`]. Idempotent; re-granting
     /// refreshes the timestamp.
@@ -480,28 +489,28 @@ impl Scheduler {
             "UPDATE acceptance_records SET home_id = ?1 WHERE home_id <> ?1",
             [canonical],
         )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO permissions (home_id, capability, granted_at)
-             SELECT ?1, capability, granted_at FROM permissions WHERE home_id <> ?1",
-            [canonical],
-        )?;
+        // Never promote legacy grants to the shared workspace.
         tx.execute("DELETE FROM permissions WHERE home_id <> ?1", [canonical])?;
         tx.commit()?;
         Ok(())
     }
 
-    pub fn grant_permission(&mut self, home_id: &str, capability: &str) -> anyhow::Result<()> {
-        validate_home(home_id)?;
-        self.write(|conn| engine::grant_permission(conn, home_id, capability))
+    pub fn grant_permission(&mut self, workspace_id: &str, capability: &str) -> anyhow::Result<()> {
+        validate_home(workspace_id)?;
+        self.write(|conn| engine::grant_permission(conn, workspace_id, capability))
     }
 
-    /// Trusted host API: revoke `capability` for `home_id`.
+    /// Trusted host API: revoke `capability` for `workspace_id`.
     ///
     /// Returns `true` if a grant existed. Never reachable through
     /// [`Scheduler::rpc`].
-    pub fn revoke_permission(&mut self, home_id: &str, capability: &str) -> anyhow::Result<bool> {
-        validate_home(home_id)?;
-        self.write(|conn| engine::revoke_permission(conn, home_id, capability))
+    pub fn revoke_permission(
+        &mut self,
+        workspace_id: &str,
+        capability: &str,
+    ) -> anyhow::Result<bool> {
+        validate_home(workspace_id)?;
+        self.write(|conn| engine::revoke_permission(conn, workspace_id, capability))
     }
 
     /// Trusted host API: record a verifier's acceptance verdict for an
@@ -518,11 +527,11 @@ impl Scheduler {
     /// ids are rejected.
     pub fn record_acceptance(
         &mut self,
-        home_id: &str,
+        workspace_id: &str,
         report: AcceptanceReport,
     ) -> anyhow::Result<AcceptanceRecordView> {
-        validate_home(home_id)?;
-        self.write(|conn| engine::record_acceptance(conn, home_id, report))
+        validate_home(workspace_id)?;
+        self.write(|conn| engine::record_acceptance(conn, workspace_id, report))
     }
 
     fn write<T>(&mut self, action: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -552,9 +561,9 @@ fn configure_conn(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn validate_home(home_id: &str) -> Result<()> {
-    if home_id.trim().is_empty() {
-        bail!("homeId must not be empty");
+fn validate_home(workspace_id: &str) -> Result<()> {
+    if workspace_id.trim().is_empty() {
+        bail!("workspaceId must not be empty");
     }
     Ok(())
 }

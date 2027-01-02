@@ -16,7 +16,7 @@ bounded conditional-instruction worker in `src/worker.rs`.
   "agents": {},
   "workers": {
     "repo-inspector": {
-      "homeId": "home_1",
+      "workspaceId": "home_1",
       "repository": "/absolute/path/to/local/git/repo",
       "capability": "git.inspect",
       "pollIntervalMs": 500
@@ -38,8 +38,8 @@ bounded conditional-instruction worker in `src/worker.rs`.
   an absolute existing `program`, accepts at most 64 args / 4096 arg bytes, and
   `timeoutMs` in 1000–300000. `forge.inspect` accepts only
   `forgeRepository` and optional `forgeProvider`. `pollIntervalMs`, when set, must be between 10 and 60000.
-  Only one worker per `(homeId, capability)` is allowed.
-- `grants` is the explicit capability authorization for a Home. Only
+  Only one worker per `(workspaceId, capability)` is allowed.
+- `grants` is the explicit capability authorization for a workspace. Only
   capabilities implemented by a built-in bounded tool are accepted, duplicates
   are rejected, and each entry is installed once at startup through
   `Scheduler::grant_permission` (the trusted host API). There is no RPC method
@@ -159,3 +159,9 @@ Condition keys for forge workers are `forge:pr:<number>:merged` and
 `output`, `conditions`, and `digest`; forge accepts `pr`, `checks`,
 `conditions`, and `digest`. Missing, pending, failed, or unrecognized remote
 states fail closed and surface through Attention.
+
+### Single-workspace protocol
+
+Protocol v2 pairs this daemon with a v2 client. `session.workspace` returns a single `{id}`; scoped calls use `workspaceId`. Backups use `backup.export` and `backup.import`. There is no create/switch-workspace RPC. Legacy persisted identifiers and SQLite columns remain stable for existing data. The store merges the catalog sources in one transaction and records each source so catalog publication can be retried. Scheduler migration is a separate transaction; grants from other workspaces are not inherited. Review paused imported prompts before resuming them.
+
+A new unbound conversation runs in a dedicated scratch directory. A real repository is selected explicitly. Read-only references require approval mode; path checks apply to mediated tool requests, not arbitrary subprocess writes. `runDiff.get` reads only the immutable tracked-file patch captured at settlement. Patches are local evidence, not included in offline bundles, and may include other concurrent edits to that checkout.

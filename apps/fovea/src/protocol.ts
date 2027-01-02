@@ -11,8 +11,8 @@
  * ```text
  * client → fovead: { type: "auth", token, protocolVersion, capabilities }
  * fovead → client: { type: "ready", protocolVersion, capabilities }
- * client → fovead: { type: "prompt", id, homeId, conversationId, agentId, text,
- *                    permissionMode?, model?, config?, mode?, workspaceGeneration? }
+ * client → fovead: { type: "prompt", id, workspaceId, conversationId, agentId, text,
+ *                    model?, config?, mode?, workspaceGeneration? }
  * client → fovead: { type: "cancel", id }
  * client → fovead: { type: "resume", id, after }
  * client → fovead: { type: "rpc", id, method, params }
@@ -38,7 +38,7 @@
  * stream. `optionId: null` answers the permission request as cancelled.
  */
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const SUPPORTED_PROTOCOL_VERSIONS = [PROTOCOL_VERSION] as const;
 export const CLIENT_CAPABILITIES = [
   "structuredErrors",
@@ -78,8 +78,6 @@ export function isWireErrorCode(value: unknown): value is WireErrorCode {
   );
 }
 
-export type PermissionMode = "ask" | "full_access";
-
 export interface PromptConfig {
   id: string;
   value: string;
@@ -88,12 +86,10 @@ export interface PromptConfig {
 export interface PromptRequest {
   type: "prompt";
   id: string;
-  homeId: string;
+  workspaceId: string;
   conversationId: string;
   agentId: string;
   text: string;
-  /** Sent when the selected agent declares its permission policy. */
-  permissionMode?: PermissionMode;
   /** Per-conversation model override recorded with the run. */
   model?: string;
   /** Non-model session config values applied before the prompt. */
@@ -138,11 +134,10 @@ export type TransportRequest = Request;
 export const PROMPT_FIELDS = [
   "type",
   "id",
-  "homeId",
+  "workspaceId",
   "conversationId",
   "agentId",
   "text",
-  "permissionMode",
   "model",
   "config",
   "mode",

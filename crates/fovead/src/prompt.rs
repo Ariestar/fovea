@@ -13,20 +13,24 @@ use fovea_store::{Line, Message, Store};
 /// session's own history. The user's stored message stays exactly the original text.
 pub(crate) fn agent_prompt_text(
     store: &Store,
-    home_id: &str,
+    workspace_id: &str,
     line: &Line,
     text: &str,
 ) -> Result<String> {
-    if line.selected_message_ids.is_empty() || !store.list_messages(home_id, &line.id)?.is_empty() {
+    if line.selected_message_ids.is_empty()
+        || !store.list_messages(workspace_id, &line.id)?.is_empty()
+    {
         return Ok(text.to_owned());
     }
     let parent_id = line
         .parent_line_id
         .as_deref()
         .context("conversation has selected context but no parent conversation")?;
-    let parent_messages = store.list_messages(home_id, parent_id).with_context(|| {
-        format!("failed to load selected context from parent conversation {parent_id}")
-    })?;
+    let parent_messages = store
+        .list_messages(workspace_id, parent_id)
+        .with_context(|| {
+            format!("failed to load selected context from parent conversation {parent_id}")
+        })?;
     let by_id: BTreeMap<&str, &Message> = parent_messages
         .iter()
         .map(|message| (message.id.as_str(), message))
@@ -52,7 +56,7 @@ pub(crate) fn agent_prompt_text(
 /// Lists referenced projects and their explicit access level for the agent.
 pub(crate) fn reference_prompt_context(
     store: &Store,
-    home_id: &str,
+    workspace_id: &str,
     references: &[fovea_store::ProjectReference],
 ) -> Result<Option<String>> {
     if references.is_empty() {
@@ -60,7 +64,7 @@ pub(crate) fn reference_prompt_context(
     }
     let mut context = String::from("[Projects in context]\n");
     for reference in references {
-        let project = store.get_project(home_id, &reference.project_id)?;
+        let project = store.get_project(workspace_id, &reference.project_id)?;
         let access = if reference.access == "writable" {
             "writable: user authorized changes in this project"
         } else {

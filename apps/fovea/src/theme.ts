@@ -6,8 +6,8 @@ export const rightWidth = 340;
 
 /** One dim vocabulary for peripheral surfaces under attention spotlight. */
 export const dimLevels = {
-  panel: 0.38,
-  secondary: 0.45,
+  panel: 0.72,
+  secondary: 0.78,
   quiet: 0.32,
   ghost: 0.2,
 } as const;

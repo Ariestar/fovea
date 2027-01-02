@@ -270,7 +270,7 @@ pub struct ConditionView {
 #[serde(rename_all = "camelCase")]
 pub struct InstructionView {
     pub id: String,
-    pub home_id: String,
+    pub workspace_id: String,
     pub title: String,
     pub description: Option<String>,
     pub required_capability: Option<String>,
@@ -305,7 +305,7 @@ pub struct InstructionView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttentionList {
-    pub home_id: String,
+    pub workspace_id: String,
     /// Human decisions first: permission grants and failed/cancelled dependencies.
     pub needs_human: Vec<InstructionView>,
     /// Quiet machine work: waiting conditions, ready work, running attempts.

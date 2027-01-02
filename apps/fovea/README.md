@@ -32,7 +32,7 @@ cargo build --locked -p fovead
 cargo run --locked -p fovead -- path/to/fovead.json
 ```
 
-再运行 `nsh run apps/fovea`。桌面端启动时会自动拉起 app-owned 的 `fovead --local`（需 `fovead` 在 PATH 中，开发环境可用 `scoop shim add fovead <repo>/target/debug/fovead.exe`），通过私有 stdout 管道接收一次性握手并自动连接，无需手动启动 daemon 或输入令牌；数据保存在每一用户目录（Windows `%LOCALAPPDATA%\Fovea\daemon`）。若本机无法自动启动，应用保持离线，可点击右上角「Connect」或设置中的 Connection & Home 连接远程/SSH 转发的 daemon。自动启动的令牌只在内存中生成并通过管道传给应用，不写入磁盘、日志或环境变量；启动流程不经过任何包装脚本。
+再运行 `nsh run apps/fovea`。桌面端启动时会自动拉起 app-owned 的 `fovead --local`（需 `fovead` 在 PATH 中，开发环境可用 `scoop shim add fovead <repo>/target/debug/fovead.exe`），通过私有 stdout 管道接收一次性握手并自动连接，无需手动启动 daemon 或输入令牌；数据保存在每一用户目录（Windows `%LOCALAPPDATA%\Fovea\daemon`）。若本机无法自动启动，应用保持离线，可点击右上角「Connect」或设置中的 Connection 连接远程/SSH 转发的 daemon。自动启动的令牌只在内存中生成并通过管道传给应用，不写入磁盘、日志或环境变量；启动流程不经过任何包装脚本。
 
 ## 后台运行与显式退出
 
@@ -57,21 +57,22 @@ WebSocket 握手是 HTTP GET，因此网络规则只放行 `GET /ws`：
 
 - 支持空白对话、重命名、从消息分叉和合流。
 - 在 Composer 或设置中打开本地文件夹，或通过 HTTPS 仓库地址 Clone 到所选父目录。认证交给系统 Git。
-- ACP Agent 会话：流式回复、折叠的流式思考（`agent_thought_chunk`）、工具调用、Plan、权限请求/决策、Ask/Full access 策略、取消；多个 Agent 会话独立运行。权限请求携带工具 kind、命令/参数详情、文件位置与统一 Diff 预览。模型选择通过 ACP `session/set_config_option` 应用，`config` / `available_commands_update` 声明按 `home::agent` 持久化并在重启后恢复，`commands` 事件把斜杠命令送到输入区；`available_commands_update` 声明的斜杠命令在输入 `/` 时按前缀过滤并可点击填入；`configOptions` 中的非模型 select 项（如 Reasoning）与 ACP `modes` 会话模式显示为输入区选择器，按对话持久化并在 prompt 前通过 `session/set_config_option` / `session/set_mode` 应用。
+- Composer 工具条只保留一个统一的 Agent/模型选择器。点击 Agent 或模型打开同一面板：左栏是并列的「星标」子页面与各 Agent 页面，右栏只列当前页的模型；点 Agent 只预览其模型，点某个模型才原子地提交 Agent 与模型，Agent 页不再混入其他 Agent 的星标项。Effort/Reasoning 等 Agent 声明的非模型配置不再折叠进模型面板，而是作为底部独立控件与访问模式并排展示。访问模式直接列出来自 Agent 的原生模式（含 Default、Accept edits、Plan 等）；Fovea 不维护自己的权限模式，只转交权限请求。星标按工作区保存。首次展开通过 `agents.models` 初始化已配置的 Agent 查询目录，不发送消息；ACP 可能创建空会话，Codex 直接分页调用 `model/list`。同一个可执行文件与参数在每个工作区只配置一次，并发发现会收敛到同一 Agent。设置 → 工作区与 Agent → Agent 设置新对话的默认 Agent；编辑具体 Agent 设置默认模型。
+- ACP Agent 会话：流式回复、折叠的流式思考（`agent_thought_chunk`）、工具调用、Plan、权限请求/决策、Agent 原生访问模式切换、取消；Fovea 只上报权限请求，不再持有或发送权限模式；多个 Agent 会话独立运行。权限请求携带工具 kind、命令/参数详情、文件位置与统一 Diff 预览。模型选择按 Agent 声明使用 ACP `session/set_config_option` 或 `session/set_model`，`config` / `available_commands_update` 声明按工作区、对话、Agent 与执行范围持久化并在重启后恢复，`commands` 事件把斜杠命令送到输入区；`available_commands_update` 声明的斜杠命令在输入 `/` 时按前缀过滤并可点击填入；`configOptions` 中的非模型 select 项（如 Reasoning）与 ACP `modes` 会话模式显示为输入区选择器，按对话持久化并在 prompt 前通过 `session/set_config_option` / `session/set_mode` 应用。
 - Composer 底部默认显示 Project 与 Branch。可写任务共享当前 checkout 时，runtime 在 Agent 启动前为第二个独立任务创建语义命名的 Worktree 并提高作用域代际；同一任务更换 Agent 继续使用自己的目录，显式共享仍有活跃任务的 linked worktree 会被拒绝。Worktree 仅在真正隔离后显示，允许查看并返回 Main checkout。
-- 左栏 Attention：只展示需要判断的权限/指令与未读已完成结果（Digest ready），每区默认 3 项可展开；支持 15 分钟稍后与已阅持久化；运行中的机器任务与已处理记录不占用注意力。
-- 右栏证据：标题栏可切换跟随/固定。默认跟随当前聚焦消息所属的真实运行，打开 Overview 中的运行 Diff；固定后保持当前证据不被选中变化替换。
+- Attention 展示权限、指令与按对话归并的真实运行成果。启动时读取工作区最近 128 条已完成且有回复的运行摘要，并结合本地已加载历史；每区默认展示 3 项，稍后和已阅按版本保存。
+- 每个 Dock 窗格可独立固定或跟随，选择按布局保存。Evidence 展示聚焦消息对应的工具详情与运行结束时冻结的已跟踪文件 Diff。缺少基线、超出大小限制和未跟踪文件不生成可回放证据，不能将缺失视为无修改。
 - ACP 会话与 Run 历史：命令面板可确认重置当前 Agent 会话 id（保留对话记录，下一条消息启动新会话）；按 `(conversation, agent, cwd)` 持久化 ACP session id，新进程启动时支持 `session/load` 恢复；Run 的正文、工具调用、Plan、状态与错误落库并在转写中恢复。主对话保留轨道节点，Agent 图标位于执行摘要的折叠位置：默认显示图标，悬停或键盘聚焦时变为方向箭头，点击展开或收起过程。Plan 与工具调用作为同一条正文轨道的较淡子层展开，子层从运行节点分出并汇入回答节点，使用更细的线条与更小的节点；仍在上运行时子层线以竖向虚线继续向下；已结束且有回答节点时直接汇入回答节点，没有后续节点时才以 Git 原点收束。工具详情在原步骤下展开。历史 Plan 与工具调用默认折叠，摘要显示进度、调用次数及失败项；窗口重新加载可发现活动 Run 并通过 `resume` 重挂载；daemon 重启会把未结束 Run 标记为中断。
 - 对话拓扑、Markdown 阅读、快速分叉、右键分叉菜单、证据查看与复制；焦点在消息上或全局 `Shift+F10` 均可打开消息操作菜单（含复制消息、分叉与 Park）。
 - 右栏 Workspace 是可持久化的递归 Dock：`Overview` / `Files` / `Git` / `Terminal` / `Preview` 面板可在任意水平或垂直方向递归拆分，标签支持拖拽跨窗格移动、拖入窗格边缘水平/垂直拆分、同窗格排序、关闭、添加与全窗口最大化；非焦点窗格自动 dim；对话始终是不可关闭的锚点，伴随面板切换保留上一上下文，关闭可返回；布局是用户可保存/切换/删除的文档（默认布局 + 自定义布局），窄窗格拒绝横向硬拆，支持一键重置为单窗格；默认 Evidence，只展示当前工作区的 Changes 与 PR checks；待处理决策只在页面级 Attention Gate 出现，不再在侧栏或 Overview 复制；文件编辑器只在需要时打开。文件目录浏览、全工作区路径搜索与文本内容搜索、代码查看与编辑保存（`Editor`）、新建空文件、安全重命名与两步确认删除；Git 工作区状态、逐文件与全量 Diff（`DiffView`）、逐文件及全部暂存/取消暂存、commit、非强制 push、提交历史与 commit patch、本地分支切换（脏工作树或运行中 Agent 会拒绝）；数据来自当前对话绑定的 worktree / project（回退 Agent 默认项目）。路径限定在工作区内；文件读取与写入上限 512 KiB、Diff 512 KiB 截断；保存为原子替换并校验打开时的版本，文件被外部改动时拒绝覆盖；未跟踪文件也能查看新增内容 Diff。
 - 桌面工作区可以上下分屏。宽度足够时，可临时加宽工作区，再恢复拖拽设定的宽度。文件树在没有文档时占满窗格，打开文件后可从路径栏收起或恢复。点击工作区分支名进入 Git，选中文件后先查看差异和批注，再提交。文件标签支持固定、拖动、前进与后退。编辑器和 Git 批注可一起追加到当前草稿。
 - 用 Control 加反引号切换终端面板。收起面板保留终端。双击或 `F2` 重命名，拖动或 `Alt+←/→` 排序。关闭运行中的终端需要确认。
 - `Terminal`：通过 `portable-pty` 在对话绑定的工作目录启动原生 Shell，输出由 `nsh/base` 的 `Terminal` 仿真渲染；输入在客户端按终端 FIFO 合批串行发送，尺寸同步；终端由 daemon 保留有界输出缓冲，断线重连后 `terminal.attach` 重放快照并继续推流，显式关闭或进程退出才结束。
-- 左侧搜索按标题过滤并搜索当前 Home 的消息内容；左侧按状态分成扁平的 `Working` / `Snoozed` / `Quiet` 三层：当前、运行中或有未读/错误的对话归 Working；其余归 Quiet；分支可 Snooze 到 Snoozed 并 Wake，状态随本机偏好持久化。
+- 左栏支持项目、最近、思路树三种视图。搜索项可跳到对应消息；Ctrl+K 同时搜索命令、文件、项目、Agent 和消息。
 - 左栏集中展示待处理事项与权限请求。指令详情在左栏内打开，Esc 返回列表，不替换对话或切换右栏。
 - 失败/断线提示支持一键重试上一条消息，通知设置提供测试通知。
 - 基于 `nsh-ui` 的 `ResizablePanelGroup`/`ResizablePanel` 可拖拽并持久化侧栏、右栏与文件树高度；统一控件层使用官方 `nsh-ui` 的 `Button`、`Tooltip`、`Select`、`Switch`、`Checkbox`、`Input`、`Textarea`、`Tabs`、`Command`、`Popover`、`DropdownMenu`、`Accordion`、`Tree` 与 `ResizablePanelGroup`，`nsh/base` 只保留编辑器、Diff、终端、TextView 与 TitleBar 等专用原生组件；完整矢量图标集与扩展设计 token 同步到 nsh-ui；空会话与空终端使用统一空状态卡片。
-- 全屏设置页：Appearance（含对话宽度与按模式配色）、Conversation、Notifications、Keyboard shortcuts、Workspace & Agents（项目/Agent 配置、项目目录检查、可执行文件 `--version` 检查、PATH 上 ACP adapter 自动发现、会话声明的模型展示）、Connection & Home（含本机 daemon 自动启动状态与诊断）、Storage & data、About。
+- 全屏设置页：Appearance（含对话宽度与按模式配色）、Conversation、Notifications、Keyboard shortcuts、Workspace & Agents（项目/Agent 配置、项目目录检查、可执行文件 `--version` 检查、PATH 上 ACP adapter 自动发现、会话声明的模型展示）、Connection（含本机 daemon 自动启动状态与诊断）、Storage & data、About。
 - Park / Parked、Contemplate、原生系统菜单、命令面板（含按标题/ID 跳转分支、复制当前分支 Markdown 记录、重置 Agent 会话与留下"回来先看"交接备注，备注在分支对话上方显示并可清除）。
 - 全局快捷键：`F6` / `Shift+F6` 在可见工作区之间切换、`Mod+K` 命令面板、`Mod+P` 按路径快速打开工作区文件、`P` Park、`T` Contemplate、`F` Spotlight、`?` / `Ctrl+/` 快捷键说明、`Esc` 关闭（输入时不抢焦点）。
 - Git 按面板实际宽度布局。Changes 列表独立滚动，文件名优先显示，悬停可查看完整路径。内容区达到 800 pt 且有变更和 Diff 时，两者并排显示。部分 Stage 的文件在 All 下同时提供 Stage 和 Unstage。

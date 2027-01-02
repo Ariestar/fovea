@@ -1,8 +1,8 @@
-import { Image, batch, computed, Clipboard, effect, List, signal, Text, View, windowSize } from "nsh";
+import { Image, batch, computed, Clipboard, effect, List, reduceMotion, signal, Text, View, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import type { Bounds, ContextMenuEvent, ListRef, MouseEvent, Point } from "nsh";
 import { Composer } from "./Composer";
-import { animateLayout, transitionStyle } from "./motion";
+import { animateLayout, enterMotion, transitionStyle } from "./motion";
 import { isForkDrag, openMessageMenu } from "./ContextMenu";
 import { ConversationOrigin } from "./conversation/Origin";
 import { RowCell } from "./conversation/RowCell";
@@ -38,7 +38,36 @@ interface ForkGesture {
   armed: boolean;
 }
 
+interface ReadingAnchor {
+  rowKey: string;
+  offset: number;
+  ratio: number;
+}
+
 const followThreshold = 80;
+
+function JumpToLatest(props: { onPress: () => void }) {
+  const motion = enterMotion("rise", "fast");
+  return (
+    <View
+      class="absolute bottom-3 right-4"
+      style={{ ...motion.style, zIndex: 10 }}
+    >
+      <Press
+        testID="jump-to-latest"
+        label={t("a11y.jumpToLatest")}
+        onPress={props.onPress}
+        size="sm"
+        class="h-8 px-3 rounded-(--radius-pill) border border-rule bg-popover"
+      >
+        <Glyph mark="↓" class="text-ink" />
+        <Text class="text-(--size-caption) font-medium text-ink">
+          {t("conversation.jumpToLatest")}
+        </Text>
+      </Press>
+    </View>
+  );
+}
 
 export function Conversation(props: ConversationProps) {
   const store = props.store;
@@ -47,6 +76,8 @@ export function Conversation(props: ConversationProps) {
   let gesture: ForkGesture | null = null;
   const armedMessageId = signal<string | null>(null);
   const expandedTools = signal<Record<string, boolean>>({});
+  const hasNewContent = signal(false);
+  const followingAtEnd = signal(true);
   const { rows, toggleBranch, toggleForks, restoreForks } = transcriptBranches(store, expandedTools);
   // Share one reverse walk across visible cells, even on a long streaming thread.
   const currentExchange = computed(() => {
@@ -64,26 +95,96 @@ export function Conversation(props: ConversationProps) {
     const keys = currentExchange();
     return keys !== null && !keys.has(row.key) && row.key !== store.lastFocusedMessageId();
   };
-  let readingAnchor: { rowKey: string; offset: number } | null = null;
+  let readingAnchor: ReadingAnchor | null = null;
+  let anchorRequest = 0;
+  let reflowSequence = 0;
+  let reflowing = false;
+  let lastContentHeight = 0;
+  let lastOffsetY = 0;
+  let lastViewportHeight = 0;
+  let lastAtBottom = true;
+  const rowHeights = new Map<string, number>();
   let listWidth: number | null = null;
   let windowWidth = windowSize().width;
   let layoutEpoch = 0;
   let followingEnd = true;
   let dragging = false;
   let restoring = false;
+  let observedConversation: string | null = null;
+  let observedTail = "";
+
+  const setFollowing = (next: boolean) => {
+    followingEnd = next;
+    followingAtEnd.set(next);
+  };
+
+  const messageTail = computed(() => {
+    const home = store.workspaceId();
+    const conversationId = store.conversationId();
+    const messages = home && conversationId ? store.messagesFor(home, conversationId) : [];
+    const last = messages[messages.length - 1];
+    return `${last?.id ?? ""}:${last?.text.length ?? 0}:${last?.pending ? 1 : 0}`;
+  });
+
+  const activeTail = computed(() => {
+    const conversationId = store.conversationId();
+    const active = conversationId
+      ? store
+          .runsFor(conversationId)
+          .map((run) =>
+            [
+              run.id,
+              run.status,
+              run.text.length,
+              run.thoughts.length,
+              run.tools.length,
+              run.tools.map((tool) => `${tool.callId}:${tool.status}`).join(","),
+              run.permissions.map((prompt) => prompt.requestId).join(","),
+            ].join(":")
+          )
+          .join("|")
+      : "";
+    return active;
+  });
 
   effect(() => {
     store.key();
     store.lastFocusedMessageId.set(null);
     layoutEpoch++;
+    anchorRequest++;
+    reflowSequence++;
     listWidth = null;
     gesture = null;
     armedMessageId.set(null);
     readingAnchor = null;
-    followingEnd = true;
+    rowHeights.clear();
+    setFollowing(true);
     dragging = false;
+    restoring = false;
+    reflowing = false;
+    lastContentHeight = 0;
+    lastOffsetY = 0;
+    lastViewportHeight = 0;
+    lastAtBottom = true;
+    hasNewContent.set(false);
     expandedTools.set({});
     restoreForks(store.key());
+  });
+
+  effect(() => {
+    const key = store.key();
+    const revision = `${messageTail()}:${activeTail()}`;
+    if (key !== observedConversation) {
+      observedConversation = key;
+      observedTail = revision;
+      hasNewContent.set(false);
+      return;
+    }
+    if (observedTail === revision) return;
+    if (observedTail.length > 0 && !followingEnd) {
+      hasNewContent.set(true);
+    }
+    observedTail = revision;
   });
 
   effect(() => {
@@ -103,12 +204,16 @@ export function Conversation(props: ConversationProps) {
       if (!ref || store.key() !== key) return;
       const divider = reentry?.key === key ? rows().findIndex((row) => row.kind === "divider") : -1;
       if (divider >= 0 && reentry && reentry.seenCount < loaded.length) {
-        followingEnd = false;
+        setFollowing(false);
+        readingAnchor = null;
+        hasNewContent.set(false);
         ref.scrollToIndex({ index: divider, viewPosition: 0.08, animated: false });
       } else {
         const position = store.readingPosition(conversationId);
         if (position && rows().length > 0) {
-          followingEnd = false;
+          setFollowing(false);
+          readingAnchor = null;
+          hasNewContent.set(false);
           const index = rows().findIndex((row) => row.key === position.rowKey);
           ref.scrollToIndex({
             index: index >= 0 ? index : Math.max(0, Math.min(position.index, rows().length - 1)),
@@ -116,6 +221,9 @@ export function Conversation(props: ConversationProps) {
             animated: false,
           });
         } else {
+          setFollowing(true);
+          readingAnchor = null;
+          hasNewContent.set(false);
           ref.scrollToEnd({ animated: false });
         }
       }
@@ -138,41 +246,98 @@ export function Conversation(props: ConversationProps) {
         (row) => row.kind === "message" && row.message.id === messageId,
       );
       if (index < 0) return;
-      followingEnd = false;
+      setFollowing(false);
+      readingAnchor = null;
+      hasNewContent.set(false);
+      store.lastFocusedMessageId.set(messageId);
       listRef?.scrollToIndex({ index, viewPosition: 0.3, animated: true });
       store.clearFocusedMessage();
     });
   });
+
+  const leaveEnd = () => {
+    setFollowing(false);
+  };
+
+  const followEnd = () => {
+    setFollowing(true);
+    readingAnchor = null;
+    hasNewContent.set(false);
+    reflowSequence++;
+    restoring = false;
+    reflowing = false;
+  };
+
+  const restoreReadingAnchor = () => {
+    const ref = listRef;
+    const target = readingAnchor;
+    if (!ref || !target) return;
+    const index = rows().findIndex((row) => row.key === target.rowKey);
+    if (index < 0) return;
+    const height = rowHeights.get(target.rowKey);
+    const offset = target.offset < 0 || !height ? target.offset : target.ratio * height;
+    ref.scrollToIndex({ index, viewOffset: -offset, animated: false });
+  };
 
   const recordReadingAnchor = (save: boolean) => {
     const ref = listRef;
     const key = store.key();
     if (!ref || !key) return;
     const epoch = layoutEpoch;
+    const request = ++anchorRequest;
     void ref.measureScrollPosition().then((position) => {
-      if (!position || epoch !== layoutEpoch || ref !== listRef || store.key() !== key) return;
+      if (
+        !position ||
+        request !== anchorRequest ||
+        epoch !== layoutEpoch ||
+        ref !== listRef ||
+        store.key() !== key
+      ) return;
       const source = rows();
       const rowKey =
         position.index >= 0 && position.index < source.length
           ? source.at(position.index).key
           : undefined;
       if (!rowKey) return;
-      readingAnchor = { rowKey, offset: position.offset };
+      const height = rowHeights.get(rowKey);
+      const ratio = height && position.offset >= 0
+        ? Math.max(0, Math.min(1, position.offset / height))
+        : 0;
+      readingAnchor = { rowKey, offset: position.offset, ratio };
       if (save) store.saveReadingPosition(key, { ...position, rowKey });
     }, () => {
       // The native list may already have been detached during navigation.
     });
   };
 
+  const onRowLayout = (key: string, height: number) => {
+    const previous = rowHeights.get(key);
+    rowHeights.set(key, height);
+    if (
+      reflowing &&
+      readingAnchor?.rowKey === key &&
+      previous !== undefined &&
+      Math.abs(previous - height) >= 0.5
+    ) {
+      restoreReadingAnchor();
+    }
+  };
+
   const onListLayout = (event: { bounds: Bounds }) => {
     const width = event.bounds.size.width;
+    lastViewportHeight = event.bounds.size.height;
     const resized = windowWidth !== windowSize().width;
     const changed = listWidth !== null && Math.abs(width - listWidth) >= 0.5;
     windowWidth = windowSize().width;
     listWidth = width;
     if (!changed) return;
     layoutEpoch++;
-    if (!listRef || resized || dragging) return;
+    reflowSequence++;
+    if (!listRef || resized || dragging) {
+      restoring = false;
+      reflowing = false;
+      return;
+    }
     if (followingEnd) {
       // A reader at the live edge stays pinned to the last reply even when the
       // composer or transcript height changes during a panel reflow.
@@ -184,14 +349,23 @@ export function Conversation(props: ConversationProps) {
     }
     if (!readingAnchor) return;
     // Only correct a panel reflow. A fork or divider may have shifted the row index.
-    const target = readingAnchor;
-    const index = rows().findIndex((row) => row.key === target.rowKey);
-    if (index < 0) return;
-    // Keep the user's pre-reflow offset while our own scroll events and
-    // frame-by-frame width changes settle.
+    // Keep the same relative position inside the row so the paragraph being
+    // read stays put while the text wraps to its new width.
+    const ref = listRef;
+    const token = reflowSequence;
     restoring = true;
-    listRef.scrollToIndex({ index, viewOffset: -target.offset, animated: false });
-    requestAnimationFrame(() => requestAnimationFrame(() => { restoring = false; }));
+    reflowing = true;
+    restoreReadingAnchor();
+    requestAnimationFrame(() => {
+      if (token !== reflowSequence || ref !== listRef) return;
+      restoreReadingAnchor();
+      requestAnimationFrame(() => {
+        if (token !== reflowSequence || ref !== listRef) return;
+        restoring = false;
+        reflowing = false;
+        recordReadingAnchor(true);
+      });
+    });
   };
 
   const clearGesture = () => {
@@ -247,7 +421,7 @@ export function Conversation(props: ConversationProps) {
       event.pagePosition,
     );
     if (armed !== active.armed) {
-      if (!armed) animateLayout("instant");
+      animateLayout(armed ? "fast" : "instant");
       active.armed = armed;
       armedMessageId.set(armed ? active.messageId : null);
     }
@@ -277,7 +451,9 @@ export function Conversation(props: ConversationProps) {
     else openMenu(active.messageId, event.pagePosition);
   };
   const toggleTool = (callId: string, value?: boolean) => {
-    if (callId.startsWith("activity:")) animateLayout("fast");
+    if (callId.startsWith("activity:") || callId.includes(":diff:")) {
+      animateLayout("fast");
+    }
     expandedTools.update((all) => ({ ...all, [callId]: value ?? !all[callId] }));
   };
 
@@ -285,24 +461,41 @@ export function Conversation(props: ConversationProps) {
   const widthHandle = (side: -1 | 1) => {
     let origin = 0;
     let width = 0;
+    let lastTap = 0;
+    let original = 0;
     return (
       <View testID={side === -1 ? "reading-left" : "reading-right"}
         class="absolute top-0 bottom-0 w-2 items-center justify-center opacity-0 hover:opacity-100"
-        style={{ cursor: "ew-resize", [side === -1 ? "left" : "right"]: Math.max(0, (paneWidth() - store.chatWidth()) / 2 - 4) }}
+        style={{
+          cursor: "ew-resize",
+          [side === -1 ? "left" : "right"]: Math.max(0, (paneWidth() - store.chatWidth()) / 2 - 4),
+          ...transitionStyle("opacity", "fast"),
+        }}
         onStartShouldSetResponder={() => true}
         onResponderGrant={(event) => {
           origin = event.pageX;
-          width = Math.min(store.chatWidth(), paneWidth());
+          original = store.chatWidth();
+          width = Math.min(original, paneWidth());
         }}
         onResponderMove={(event) => {
           const next = Math.round(width + side * (event.pageX - origin) * 2);
           store.chatWidth.set(Math.max(readingWidth.min, Math.min(next, Math.floor(paneWidth()), readingWidth.max)));
         }}
-        onResponderRelease={() => store.setChatWidth(store.chatWidth())}
-        onResponderTerminate={() => store.setChatWidth(store.chatWidth())}>
+        onResponderRelease={(event) => {
+          const now = Date.now();
+          const tap = Math.abs(event.pageX - origin) < 3;
+          const reset = tap && lastTap > 0 && now - lastTap < 360;
+          lastTap = tap && !reset ? now : 0;
+          store.setChatWidth(reset ? readingWidth.initial : tap ? original : store.chatWidth());
+        }}
+        onResponderTerminate={() => store.chatWidth.set(original)}>
         <View class="h-12 w-0.5 rounded-full bg-muted-foreground" />
       </View>
     );
+  };
+  const jumpToLatest = () => {
+    followEnd();
+    listRef?.scrollToEnd({ animated: !reduceMotion() });
   };
   return (
     <View
@@ -349,58 +542,118 @@ export function Conversation(props: ConversationProps) {
       <If
         when={rows().length === 0}
         else={
-          <List
-            testID="transcript"
-            onFocusIn={() => props.onAreaFocus("conversation")}
-            each={rows()}
-            keyExtractor={(row) => row.key}
-            class="flex-1"
-            fadingEdgeLength={{ end: 12 }}
-            contentClass="px-4 pt-5 pb-6"
-            estimatedItemSize={96}
-            initialScrollAtEnd
-            maintainVisibleContentPosition={{ autoscrollToBottomThreshold: followThreshold }}
-            keyboardDismissMode="on-drag"
-            keyboardShouldPersistTaps="handled"
-            scrollEventThrottle={120}
-            onLayout={onListLayout}
-            onScroll={({ offset, contentSize, size }) => {
-              followingEnd = contentSize.height - size.height - offset.y <= followThreshold;
-              if (!followingEnd && !restoring) recordReadingAnchor(false);
-              if (offset.y <= 160) void store.loadOlderHistory();
+          <View
+            class="relative flex-1 min-h-0"
+            onWheel={(event) => {
+              if (event.delta.y < 0) {
+                reflowSequence++;
+                restoring = false;
+                reflowing = false;
+                leaveEnd();
+              }
             }}
-            onScrollDragStart={() => { dragging = true; restoring = false; }}
-            onScrollEnd={() => {
-              dragging = false;
-              if (!restoring) recordReadingAnchor(true);
-            }}
-            ref={(node) => {
-              listRef = node;
-            }}
-            header={
-              <View class="w-full self-center" style={{ maxWidth: store.chatWidth() }}>
-                <ConversationOrigin
-                  store={store}
-                  onMergeParent={props.onMergeParent}
-                />
-              </View>
-            }
           >
-            {(row) => (
-              <RowCell
-                store={store}
-                row={row}
-                armedMessageId={armedMessageId}
-                spotDim={spotDim}
-                onToggleForks={toggleForks}
-                onToggleBranch={toggleBranch}
-              expandedTools={expandedTools}
-                onToggleTool={toggleTool}
-                onMessageContextMenu={beginRightPress}
-                onOpenMessageMenu={(messageId) => openMenu(messageId)}
-              />
-            )}
-          </List>
+            <List
+              testID="transcript"
+              onFocusIn={() => props.onAreaFocus("conversation")}
+              each={rows()}
+              keyExtractor={(row) => row.key}
+              class="flex-1"
+              fadingEdgeLength={{ end: 12 }}
+              contentClass="px-4 pt-4 pb-2"
+              estimatedItemSize={96}
+              initialScrollAtEnd
+              maintainVisibleContentPosition={{
+                autoscrollToBottomThreshold: followingAtEnd() ? followThreshold : 0,
+                animated: true,
+              }}
+              keyboardDismissMode="on-drag"
+              keyboardShouldPersistTaps="handled"
+              scrollEventThrottle={120}
+              onLayout={onListLayout}
+              onContentSizeChange={(event) => {
+                lastContentHeight = event.size.height;
+              }}
+              onScroll={({ offset, contentSize, size }) => {
+                const nextOffset = offset.y;
+                const nextContentHeight = contentSize.height;
+                const nextViewportHeight = size.height;
+                const contentChanged =
+                  Math.abs(nextContentHeight - lastContentHeight) > 0.5 ||
+                  Math.abs(nextViewportHeight - lastViewportHeight) > 0.5;
+                const moved = Math.abs(nextOffset - lastOffsetY) > 0.5;
+                const scrolledUp = nextOffset < lastOffsetY - 0.5;
+                const distance = nextContentHeight - nextViewportHeight - nextOffset;
+                const atEnd = distance <= followThreshold;
+                const atBottom = distance <= 1;
+                lastContentHeight = nextContentHeight;
+                lastViewportHeight = nextViewportHeight;
+                lastOffsetY = nextOffset;
+                lastAtBottom = atBottom;
+                if (!restoring) {
+                  if (followingEnd) {
+                    if (atEnd) {
+                      if (scrolledUp && !contentChanged) leaveEnd();
+                    } else if (!contentChanged && (moved || dragging)) {
+                      leaveEnd();
+                    }
+                  } else if (atBottom && !dragging) {
+                    followEnd();
+                  }
+                  if (!followingEnd) recordReadingAnchor(false);
+                }
+                if (nextOffset <= 160) void store.loadOlderHistory();
+              }}
+              onScrollDragStart={() => {
+                dragging = true;
+                restoring = false;
+                reflowing = false;
+                reflowSequence++;
+                leaveEnd();
+              }}
+              onScrollEnd={(event) => {
+                dragging = false;
+                lastOffsetY = event.offset.y;
+                lastAtBottom =
+                  lastContentHeight > 0 &&
+                  lastViewportHeight > 0 &&
+                  lastContentHeight - lastViewportHeight - event.offset.y <= 1;
+                if (restoring) return;
+                if (lastAtBottom) followEnd();
+                recordReadingAnchor(true);
+              }}
+              ref={(node) => {
+                listRef = node;
+              }}
+              header={
+                <View class="w-full self-center" style={{ maxWidth: store.chatWidth() }}>
+                  <ConversationOrigin
+                    store={store}
+                    onMergeParent={props.onMergeParent}
+                  />
+                </View>
+              }
+            >
+              {(row) => (
+                <RowCell
+                  store={store}
+                  row={row}
+                  armedMessageId={armedMessageId}
+                  spotDim={spotDim}
+                  onToggleForks={toggleForks}
+                  onToggleBranch={toggleBranch}
+                  expandedTools={expandedTools}
+                  onToggleTool={toggleTool}
+                  onMessageContextMenu={beginRightPress}
+                  onOpenMessageMenu={(messageId) => openMenu(messageId)}
+                  onRowLayout={onRowLayout}
+                />
+              )}
+            </List>
+            <If when={hasNewContent()}>
+              <JumpToLatest onPress={jumpToLatest} />
+            </If>
+          </View>
         }
       >
         <View testID="blank-line" class="flex-1 w-full self-center px-4 justify-end" style={{ maxWidth: store.chatWidth() }}>
@@ -452,6 +705,7 @@ export function Conversation(props: ConversationProps) {
             onOpenPark={props.onOpenPark}
             focusRequest={props.focusRequest}
             onResetSession={props.onResetSession}
+            onOpenSettings={props.onOpenWorkspaceSettings}
           />
         </View>
       </View>

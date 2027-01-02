@@ -190,7 +190,7 @@ class FakeBackend {
 
   handleRpc(transport: ControlledTransport, request: RpcRequest): void {
     const params = request.params;
-    const homeId = String(params.homeId ?? "");
+    const workspaceId = String(params.workspaceId ?? "");
     const reply = (value: unknown) => {
       queueMicrotask(() => transport.emit({ type: "result", id: request.id, value }));
     };
@@ -198,21 +198,20 @@ class FakeBackend {
       queueMicrotask(() => transport.emit({ type: "error", id: request.id, message }));
     };
     switch (request.method) {
-      case "homes.list":
+      case "session.workspace":
         if (this.failHomes) {
           fail("connect refused");
           return;
         }
-        reply([{ id: "h1", name: "Studio", isDefault: true }]);
+        reply({ id: "h1" });
         return;
       case "agents.list":
         reply([
           {
             id: "a1",
             name: "First Agent",
-            homeId: "h1",
+            workspaceId: "h1",
             model: "model-one",
-            permissionMode: "ask",
           },
         ]);
         return;
@@ -239,7 +238,6 @@ class FakeBackend {
           worktreeBranch: null,
           agentId: typeof params.agentId === "string" ? params.agentId : null,
           model: typeof params.model === "string" ? params.model : null,
-          permissionMode: typeof params.permissionMode === "string" ? params.permissionMode : null,
           workspaceGeneration: 0,
         });
         return;
@@ -254,7 +252,7 @@ class FakeBackend {
       }
       case "attention.list":
         reply({
-          homeId,
+          workspaceId,
           needsHuman: [],
           machine: [],
           settled: [],
@@ -341,7 +339,7 @@ test("drops reconnect, refresh views, and resume the active run from its cursor"
 
   const methods = second.rpcs.map((request) => request.method);
   for (const method of [
-    "homes.list",
+    "session.workspace",
     "agents.list",
     "conversations.list",
     "messages.list",
@@ -471,7 +469,7 @@ test("reconnect attempts use bounded backoff, reset after success, and keep view
   expect(clock.scheduledDelays).toEqual([100, 200, 400, 500, 500]);
   // Failed retries keep the previous views and stay in "connecting".
   expect(store.connection()).toBe("connecting");
-  expect(store.homeId()).toBe("h1");
+  expect(store.workspaceId()).toBe("h1");
   expect(store.conversationId()).toBe("c1");
 
   backend.failHomes = false;

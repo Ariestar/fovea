@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use fovea_acp::{Command, Event, PermissionMode, PermissionOption, PlanEntry};
+use fovea_acp::{Command, Event, PermissionOption, PlanEntry};
 use serde_json::{Value, json};
 use tokio::{
     sync::{Notify, mpsc},
@@ -57,6 +57,7 @@ fn test_agent() -> Agent {
         args: vec!["--acp".to_string()],
         cwd: PathBuf::from("."),
         mcp_servers: Vec::new(),
+        read_only_roots: Vec::new(),
     }
 }
 
@@ -79,14 +80,8 @@ async fn fake_main(
     let mut pending_permissions: HashMap<String, String> = HashMap::new();
     while let Some(command) = commands.recv().await {
         match command {
-            Command::Prompt {
-                id,
-                text,
-                permission_mode,
-                ..
-            } => {
+            Command::Prompt { id, text, .. } => {
                 probe.record(format!("prompt:{instance}:{id}:{text}"));
-                probe.record(format!("mode:{instance}:{id}:{permission_mode:?}"));
                 match text.as_str() {
                     "structured" => {
                         if !sendable(
@@ -1178,7 +1173,6 @@ async fn structured_events_are_sequenced_replayed_and_permission_decisions_route
             agent.clone(),
             "r1".into(),
             "structured".into(),
-            PermissionMode::FullAccess,
             None,
             None,
             Vec::new(),
@@ -1257,11 +1251,6 @@ async fn structured_events_are_sequenced_replayed_and_permission_decisions_route
     );
     let mut full = sessions.resume("r1", 0).await.unwrap();
     assert_eq!(drain(&mut full).await.len(), 5);
-    assert!(
-        probe
-            .entries()
-            .contains(&"mode:1:r1:FullAccess".to_string())
-    );
 
     // A caller may pass a transport frame id instead of the run id; the
     // unique pending request still routes to the right run.
@@ -1279,7 +1268,6 @@ async fn structured_events_are_sequenced_replayed_and_permission_decisions_route
     assert_eq!(next(&mut rx).await["type"], "tool");
     assert_eq!(next(&mut rx).await["type"], "plan");
     assert_eq!(next(&mut rx).await["type"], "permission");
-    assert!(probe.entries().contains(&"mode:1:r2:Ask".to_string()));
     sessions
         .permission_decision("frame-xyz", "r2:perm-1", None)
         .await

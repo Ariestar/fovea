@@ -15,13 +15,38 @@ import type { FoveaStore } from "../../store";
 type ExecutionEvent = "agent" | "plan" | "tool" | "permission" | "diff" | "result";
 
 export const activityKey = (runId: string) => `activity:${runId}`;
+export type ActivityRunLike = {
+  status: string;
+  tools: readonly Pick<Run["tools"][number], "status">[];
+  plan: readonly Pick<NonNullable<Run["plan"]>[number], "status">[] | null;
+  permissions?: readonly unknown[];
+};
+
+function isFailedStatus(status?: string): boolean {
+  const value = (status ?? "").toLowerCase();
+  return value === "failed" || value === "error" || value === "interrupted";
+}
+
+export function runHasFailure(run: ActivityRunLike): boolean {
+  if (isFailedStatus(run.status)) return true;
+  if (run.tools.some((tool) => isFailedStatus(tool.status))) return true;
+  return (run.plan ?? []).some((entry) => isFailedStatus(entry.status));
+}
+
+export function runHasPendingPermission(run: ActivityRunLike): boolean {
+  return (run.permissions?.length ?? 0) > 0;
+}
+
 export function activityExpanded(
   state: Readonly<Record<string, boolean>>,
   runId: string,
   live: boolean,
-  toolCount: number,
+  run: ActivityRunLike,
 ): boolean {
-  return state[activityKey(runId)] ?? (live && toolCount <= 1);
+  const explicit = state[activityKey(runId)];
+  if (explicit !== undefined) return explicit;
+  if (runHasPendingPermission(run) || runHasFailure(run)) return true;
+  return live && run.tools.length <= 1;
 }
 interface LiveShape {
   branch: string;
@@ -184,7 +209,7 @@ const EMPTY_HISTORY: HistoryBase = { rows: EMPTY_ROWS, persistedIds: new Set() }
  * does not read live run state, so streaming deltas never rebuild it.
  */
 function buildHistoryRows(store: FoveaStore): HistoryBase {
-  const home = store.homeId();
+  const home = store.workspaceId();
   const conversationId = store.conversationId();
   if (!home || !conversationId) return EMPTY_HISTORY;
   const key = conversationKey(home, conversationId);
@@ -329,13 +354,13 @@ function applyActiveRuns(base: HistoryBase, activeKey: string): readonly Row[] {
  * the cached history rows.
  */
 function buildTailRows(store: FoveaStore, expandedTools: Accessor<Readonly<Record<string, boolean>>>): readonly Row[] {
-  const home = store.homeId();
+  const home = store.workspaceId();
   const conversationId = store.conversationId();
   if (!home || !conversationId) return EMPTY_ROWS;
   const key = conversationKey(home, conversationId);
   const result: RowDraft[] = [];
   for (const run of store.runsFor(conversationId)) {
-    if (runHasSteps(run) && activityExpanded(expandedTools(), run.id, true, run.tools.length)) {
+    if (runHasSteps(run) && activityExpanded(expandedTools(), run.id, true, run)) {
       result.push(activityRow(run, true, conversationId, false));
       appendRunSteps(result, run, undefined, conversationId, false);
       if (run.text.length > 0 || run.thoughts.length > 0 || store.runDiffReady()[run.id]) {
@@ -601,7 +626,7 @@ export function conversationRows(store: FoveaStore, expanded: Accessor<ReadonlyS
   const baseHistory = computed(() => buildHistoryRows(store));
   const branches = computed(() => new Set(baseHistory().rows.flatMap((row) => row.kind === "fork" ? [row.child.id] : [])));
   const branchIds = computed(() => JSON.stringify(Object.values(store.runs())
-    .filter((run) => run.homeId === store.homeId() && branches().has(run.conversationId))
+    .filter((run) => run.workspaceId === store.workspaceId() && branches().has(run.conversationId))
     .map((run): LiveShape => ({ branch: run.conversationId, id: run.id,
       tools: run.tools.map((tool) => tool.callId), permissions: run.permissions.map((prompt) => prompt.requestId),
       plan: !!run.plan?.length, result: !!run.text }))));
@@ -636,14 +661,14 @@ export function conversationRows(store: FoveaStore, expanded: Accessor<ReadonlyS
         if (markers) visibleParents.add(row.key);
         const branch = store.conversationId();
         if (branch && row.kind === "message" && row.run && runHasSteps(row.run) &&
-            activityExpanded(expandedTools(), row.run.id, false, row.run.tools.length)) {
+            activityExpanded(expandedTools(), row.run.id, false, row.run)) {
           result.push(activityRow(row.run, false, branch, row.dim));
           appendRunSteps(result, row.run, row.run, branch, row.dim);
           result.push({ ...row, run: undefined, ...(markers ? { markers } : {}) });
           continue;
         }
         if (branch && row.kind === "history" && runHasSteps(row.run) &&
-            activityExpanded(expandedTools(), row.run.id, false, row.run.tools.length)) {
+            activityExpanded(expandedTools(), row.run.id, false, row.run)) {
           result.push(activityRow(row.run, false, branch, row.dim));
           appendRunSteps(result, row.run, row.run, branch, row.dim);
           result.push({ ...row, includeMeta: false });
@@ -719,7 +744,7 @@ export function transcriptBranches(store: FoveaStore, expandedTools: Accessor<Re
     expandedBranches.set(new Set());
   };
   const toggleBranch = (id: string) => {
-    const home = store.homeId();
+    const home = store.workspaceId();
     if (!home) return;
     const next = new Set(expandedBranches());
     const opening = !next.delete(id);

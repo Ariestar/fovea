@@ -4,26 +4,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
-use fovea_acp::PermissionMode;
 use fovea_store::Store;
 use serde::Deserialize;
-
-use fovead::wire::deserialize_permission_mode;
 
 /// One configured ACP agent that clients may address by map key.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Profile {
     pub(crate) name: String,
-    pub(crate) home_id: String,
+    pub(crate) workspace_id: String,
     pub(crate) executable: PathBuf,
     #[serde(default)]
     pub(crate) args: Vec<String>,
     pub(crate) cwd: PathBuf,
     #[serde(default)]
     pub(crate) model: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_permission_mode")]
-    pub(crate) permission_mode: PermissionMode,
 }
 
 /// One configured bounded worker (currently only the read-only Git inspector).
@@ -34,7 +29,7 @@ pub(crate) struct Profile {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct WorkerProfile {
-    pub(crate) home_id: String,
+    pub(crate) workspace_id: String,
     pub(crate) repository: PathBuf,
     pub(crate) capability: String,
     #[serde(default)]
@@ -135,7 +130,7 @@ impl Config {
     /// Validates every configured agent profile against the store and the filesystem.
     pub(crate) fn validate_agents(&self, store: &Store) -> Result<()> {
         for profile in self.agents.values() {
-            store.get_home(&profile.home_id)?;
+            store.get_home(&profile.workspace_id)?;
             ensure!(
                 profile.cwd.is_absolute() && profile.cwd.is_dir(),
                 "invalid agent cwd"
@@ -156,7 +151,7 @@ impl Config {
         let mut seen_workers = BTreeSet::new();
         for (id, profile) in &self.workers {
             ensure!(!id.trim().is_empty(), "worker id must not be empty");
-            store.get_home(&profile.home_id)?;
+            store.get_home(&profile.workspace_id)?;
             ensure!(
                 crate::worker::is_supported_capability(&profile.capability),
                 "worker '{id}' requests unsupported capability '{}'",
@@ -237,23 +232,23 @@ impl Config {
                 _ => {}
             }
             ensure!(
-                seen_workers.insert((profile.home_id.clone(), profile.capability.clone())),
+                seen_workers.insert((profile.workspace_id.clone(), profile.capability.clone())),
                 "duplicate worker for home '{}' and capability '{}'",
-                profile.home_id,
+                profile.workspace_id,
                 profile.capability
             );
         }
-        for (home_id, capabilities) in &self.grants {
-            store.get_home(home_id)?;
+        for (workspace_id, capabilities) in &self.grants {
+            store.get_home(workspace_id)?;
             let mut seen_capabilities = BTreeSet::new();
             for capability in capabilities {
                 ensure!(
                     crate::worker::is_supported_capability(capability),
-                    "grant for home '{home_id}' requests unsupported capability '{capability}'"
+                    "grant for home '{workspace_id}' requests unsupported capability '{capability}'"
                 );
                 ensure!(
                     seen_capabilities.insert(capability.as_str()),
-                    "duplicate grant of capability '{capability}' for home '{home_id}'"
+                    "duplicate grant of capability '{capability}' for home '{workspace_id}'"
                 );
             }
         }
@@ -267,18 +262,18 @@ impl Config {
         for worker in self.workers.values() {
             if !self
                 .grants
-                .get(&worker.home_id)
+                .get(&worker.workspace_id)
                 .is_some_and(|items| items.contains(&worker.capability))
             {
-                scheduler.revoke_permission(&worker.home_id, &worker.capability)?;
+                scheduler.revoke_permission(&worker.workspace_id, &worker.capability)?;
             }
         }
-        for (home_id, capabilities) in &self.grants {
+        for (workspace_id, capabilities) in &self.grants {
             for capability in capabilities {
                 scheduler
-                    .grant_permission(home_id, capability)
+                    .grant_permission(workspace_id, capability)
                     .with_context(|| {
-                        format!("granting capability '{capability}' for home '{home_id}'")
+                        format!("granting capability '{capability}' for home '{workspace_id}'")
                     })?;
             }
         }
@@ -328,12 +323,12 @@ fn default_local_data_dir() -> Result<PathBuf> {
 /// run the store is authoritative and the UI can create/edit/delete profiles.
 pub(crate) fn seed_agents(store: &mut Store, agents: &BTreeMap<String, Profile>) -> Result<()> {
     for (id, profile) in agents {
-        if store.get_agent(&profile.home_id, id).is_ok() {
+        if store.get_agent(&profile.workspace_id, id).is_ok() {
             continue;
         }
         let cwd = profile.cwd.to_string_lossy().into_owned();
         let project_id = match store
-            .list_projects(&profile.home_id)?
+            .list_projects(&profile.workspace_id)?
             .into_iter()
             .find(|project| project.path == cwd)
         {
@@ -345,19 +340,18 @@ pub(crate) fn seed_agents(store: &mut Store, agents: &BTreeMap<String, Profile>)
                     .and_then(|name| name.to_str())
                     .filter(|name| !name.is_empty())
                     .unwrap_or("workspace");
-                store.create_project(&profile.home_id, name, &cwd)?.id
+                store.create_project(&profile.workspace_id, name, &cwd)?.id
             }
         };
         let executable = profile.executable.to_string_lossy().into_owned();
         store.create_agent(
-            &profile.home_id,
+            &profile.workspace_id,
             Some(id),
             &profile.name,
             &executable,
             &profile.args,
             Some(&project_id),
             profile.model.as_deref(),
-            profile.permission_mode.as_str(),
         )?;
     }
     Ok(())
@@ -369,26 +363,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn profile_defaults_to_ask_and_rejects_invalid_permission_modes() {
+    fn profile_parses_model_and_rejects_removed_permission_mode() {
         let base = json!({
             "name": "Agent",
-            "homeId": "home_1",
+            "workspaceId": "home_1",
             "executable": "/bin/agent",
             "cwd": "/tmp"
         });
         let profile: Profile = serde_json::from_value(base.clone()).unwrap();
         assert_eq!(profile.model, None);
-        assert_eq!(profile.permission_mode, PermissionMode::Ask);
 
         let mut full = base.clone();
         full["model"] = json!("claude-opus-5-6");
-        full["permissionMode"] = json!("full_access");
         let profile: Profile = serde_json::from_value(full).unwrap();
         assert_eq!(profile.model.as_deref(), Some("claude-opus-5-6"));
-        assert_eq!(profile.permission_mode, PermissionMode::FullAccess);
 
         let mut bad = base;
-        bad["permissionMode"] = json!("fullAccess");
+        bad["permissionMode"] = json!("ask");
         assert!(serde_json::from_value::<Profile>(bad).is_err());
     }
 
@@ -443,7 +434,7 @@ mod tests {
             "agents": {
                 "ok": {
                     "name": "Agent",
-                    "homeId": home.id,
+                    "workspaceId": home.id,
                     "executable": script,
                     "cwd": dir.path()
                 }
@@ -452,9 +443,9 @@ mod tests {
         .unwrap();
         assert!(config.validate_agents(&store).is_ok());
 
-        config.agents.get_mut("ok").unwrap().home_id = "home_missing".to_owned();
+        config.agents.get_mut("ok").unwrap().workspace_id = "home_missing".to_owned();
         assert!(config.validate_agents(&store).is_err());
-        config.agents.get_mut("ok").unwrap().home_id = home.id.clone();
+        config.agents.get_mut("ok").unwrap().workspace_id = home.id.clone();
         config.agents.get_mut("ok").unwrap().cwd = "relative".into();
         assert!(config.validate_agents(&store).is_err());
         config.agents.get_mut("ok").unwrap().cwd = dir.path().to_path_buf();
@@ -476,7 +467,7 @@ mod tests {
             "token": "a".repeat(64),
             "workers": {
                 "repo": {
-                    "homeId": home.id,
+                    "workspaceId": home.id,
                     "repository": repo,
                     "capability": "git.inspect",
                     "pollIntervalMs": 250
@@ -492,7 +483,7 @@ mod tests {
 
         // Unknown fields that could smuggle an arbitrary command are rejected.
         let forged = json!({
-            "homeId": home.id,
+            "workspaceId": home.id,
             "repository": repo,
             "capability": "git.inspect",
             "command": "rm -rf /"
@@ -513,9 +504,9 @@ mod tests {
         assert!(config.validate_workers(&store).is_err());
         config.workers.get_mut("repo").unwrap().poll_interval_ms = Some(250);
 
-        config.workers.get_mut("repo").unwrap().home_id = "home_missing".into();
+        config.workers.get_mut("repo").unwrap().workspace_id = "home_missing".into();
         assert!(config.validate_workers(&store).is_err());
-        config.workers.get_mut("repo").unwrap().home_id = home.id.clone();
+        config.workers.get_mut("repo").unwrap().workspace_id = home.id.clone();
 
         let duplicate = config.workers["repo"].clone();
         config.workers.insert("duplicate".into(), duplicate);
@@ -604,7 +595,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let base = json!({"homeId": home.id, "repository": dir.path()});
+        let base = json!({"workspaceId": home.id, "repository": dir.path()});
         let mut command = base.clone();
         command["capability"] = json!("command.verify");
         command["program"] = json!(program);

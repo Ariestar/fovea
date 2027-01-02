@@ -49,7 +49,7 @@ class LoopTransport implements TransportLike {
 test("correlates rpc results by id", async () => {
   const transport = new LoopTransport();
   const client = new FoveaClient(transport);
-  const pending = client.rpc<{ ok: boolean }>("homes.list");
+  const pending = client.rpc<{ ok: boolean }>("session.workspace");
   const sent = transport.sent[0];
   expect(sent.type).toBe("rpc");
   transport.emit({ type: "result", id: sent.id, value: { ok: true } });
@@ -94,7 +94,7 @@ test("prompt and cancel keep the caller's ids", () => {
   client.prompt({
     type: "prompt",
     id: "p-9",
-    homeId: "h",
+    workspaceId: "h",
     conversationId: "c",
     agentId: "a",
     text: "你好",
@@ -108,12 +108,12 @@ test("prompt and cancel keep the caller's ids", () => {
 test("close rejects work still waiting", async () => {
   const transport = new LoopTransport();
   const client = new FoveaClient(transport);
-  const pending = client.rpc("homes.list");
+  const pending = client.rpc("session.workspace");
   client.close();
   await expect(pending).rejects.toThrow("连接已断开");
 });
 
-test("prompt carries permissionMode and new run events are forwarded", () => {
+test("prompt is forwarded and new run events are delivered", () => {
   const transport = new LoopTransport();
   const client = new FoveaClient(transport);
   const runs: RunEvent[] = [];
@@ -121,16 +121,15 @@ test("prompt carries permissionMode and new run events are forwarded", () => {
   client.prompt({
     type: "prompt",
     id: "p-mode",
-    homeId: "h",
+    workspaceId: "h",
     conversationId: "c",
     agentId: "a",
     text: "你好",
-    permissionMode: "full_access",
   });
   expect(transport.sent[0]).toMatchObject({
     type: "prompt",
     id: "p-mode",
-    permissionMode: "full_access",
+    text: "你好",
   });
   transport.emit({
     type: "plan",
@@ -213,7 +212,7 @@ test("a transport close rejects pending work and notifies onClose once", async (
   const off = client.onClose(() => {
     closes += 1;
   });
-  const pending = client.rpc("homes.list");
+  const pending = client.rpc("session.workspace");
   transport.drop();
   await expect(pending).rejects.toThrow("连接已断开");
   expect(closes).toBe(1);

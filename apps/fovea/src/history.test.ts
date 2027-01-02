@@ -18,7 +18,6 @@ function makeRun(index: number, overrides: Record<string, unknown> = {}): Record
     assistantMessageId: null,
     agentId: "a1",
     model: null,
-    permissionMode: "ask",
     status: "completed",
     error: null,
     text: `reply-${index}`,
@@ -134,7 +133,6 @@ class PagedTransport implements TransportLike {
       assistantMessageId: run.assistantMessageId,
       agentId: run.agentId,
       model: run.model,
-      permissionMode: run.permissionMode,
       status: run.status,
       error: null,
       text: "",
@@ -170,16 +168,15 @@ class PagedTransport implements TransportLike {
 
   private handle(method: string, params: Record<string, unknown>): unknown {
     switch (method) {
-      case "homes.list":
-        return [{ id: "h1", name: "Studio", isDefault: true }];
+      case "session.workspace":
+        return { id: "h1" };
       case "agents.list":
         return [
           {
             id: "a1",
             name: "Agent",
-            homeId: "h1",
+            workspaceId: "h1",
             model: null,
-            permissionMode: "ask",
           },
         ];
       case "projects.list":
@@ -204,14 +201,13 @@ class PagedTransport implements TransportLike {
           worktreeBranch: null,
           agentId: params.agentId ?? null,
           model: null,
-          permissionMode: null,
           workspaceGeneration: 0,
         };
       case "conversations.search":
         return this.searchHits;
       case "attention.list":
         return {
-          homeId: "h1",
+          workspaceId: "h1",
           needsHuman: [],
           machine: [],
           settled: [],

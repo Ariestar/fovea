@@ -13,12 +13,10 @@ const MAX_QUEUED_PER_HOME: usize = 1000;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueuedPromptRequest {
     pub id: String,
-    pub home_id: String,
+    pub workspace_id: String,
     pub conversation_id: String,
     pub agent_id: String,
     pub text: String,
-    #[serde(default)]
-    pub permission_mode: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -51,10 +49,10 @@ impl Store {
     /// Stores a bounded validated prompt payload behind its existing conversation.
     pub fn enqueue_queued_prompt(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         request: &QueuedPromptRequest,
     ) -> Result<QueuedPromptRecord, StoreError> {
-        self.get_line(home_id, &request.conversation_id)?;
+        self.get_line(workspace_id, &request.conversation_id)?;
         if request.id.trim().is_empty() || request.id.len() > 128 {
             return Err(StoreError::InvalidInput("invalid queued prompt id".into()));
         }
@@ -65,7 +63,7 @@ impl Store {
                 "queued prompt exceeds 2 MiB".into(),
             ));
         }
-        let mut conn = self.open_home_conn(home_id)?;
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let count: i64 =
             tx.query_row("SELECT COUNT(*) FROM queued_prompts", [], |row| row.get(0))?;
@@ -89,9 +87,9 @@ impl Store {
 
     pub fn list_queued_prompts(
         &self,
-        home_id: &str,
+        workspace_id: &str,
     ) -> Result<Vec<QueuedPromptRecord>, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+        let conn = self.open_home_conn(workspace_id)?;
         let mut stmt = conn.prepare("SELECT id, line_id, request_json, status, reason, created_at FROM queued_prompts ORDER BY created_at, id")?;
         let rows = stmt.query_map([], read_record)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -99,21 +97,21 @@ impl Store {
 
     pub fn queued_prompt(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         id: &str,
     ) -> Result<Option<QueuedPromptRecord>, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+        let conn = self.open_home_conn(workspace_id)?;
         conn.query_row("SELECT id, line_id, request_json, status, reason, created_at FROM queued_prompts WHERE id = ?1", params![id], read_record).map(Some).or_else(|e| match e { rusqlite::Error::QueryReturnedNoRows => Ok(None), other => Err(other.into()) })
     }
 
-    pub fn claim_queued_prompt(&self, home_id: &str, id: &str) -> Result<bool, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+    pub fn claim_queued_prompt(&self, workspace_id: &str, id: &str) -> Result<bool, StoreError> {
+        let conn = self.open_home_conn(workspace_id)?;
         Ok(conn.execute("UPDATE queued_prompts SET status = 'running', reason = NULL WHERE id = ?1 AND status = 'queued'", params![id])? == 1)
     }
 
     pub fn set_queued_prompt_status(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         id: &str,
         status: &str,
         reason: Option<&str>,
@@ -121,7 +119,7 @@ impl Store {
         if !matches!(status, "queued" | "paused" | "running") {
             return Err(StoreError::InvalidInput("invalid queued status".into()));
         }
-        let conn = self.open_home_conn(home_id)?;
+        let conn = self.open_home_conn(workspace_id)?;
         Ok(conn.execute(
             "UPDATE queued_prompts SET status = ?1, reason = ?2 WHERE id = ?3",
             params![status, reason, id],
@@ -130,20 +128,20 @@ impl Store {
 
     pub fn pause_queued_prompt(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         id: &str,
         reason: &str,
     ) -> Result<bool, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+        let conn = self.open_home_conn(workspace_id)?;
         Ok(conn.execute("UPDATE queued_prompts SET status = 'paused', reason = ?1 WHERE id = ?2 AND status = 'queued'", params![reason, id])? == 1)
     }
 
     pub fn refreeze_queued_prompt(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         request: &QueuedPromptRequest,
     ) -> Result<QueuedPromptRecord, StoreError> {
-        self.get_line(home_id, &request.conversation_id)?;
+        self.get_line(workspace_id, &request.conversation_id)?;
         let json =
             serde_json::to_string(request).map_err(|e| StoreError::InvalidInput(e.to_string()))?;
         if json.len() > 2 * 1024 * 1024 {
@@ -151,7 +149,7 @@ impl Store {
                 "queued prompt exceeds 2 MiB".into(),
             ));
         }
-        let mut conn = self.open_home_conn(home_id)?;
+        let mut conn = self.open_home_conn(workspace_id)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = tx.execute("UPDATE queued_prompts SET request_json = ?1, status = 'queued', reason = NULL WHERE id = ?2 AND status = 'paused'", params![json, request.id])?;
         if changed != 1 {
@@ -170,13 +168,13 @@ impl Store {
         })
     }
 
-    pub fn delete_queued_prompt(&self, home_id: &str, id: &str) -> Result<bool, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+    pub fn delete_queued_prompt(&self, workspace_id: &str, id: &str) -> Result<bool, StoreError> {
+        let conn = self.open_home_conn(workspace_id)?;
         Ok(conn.execute("DELETE FROM queued_prompts WHERE id = ?1", params![id])? == 1)
     }
 
-    pub fn pause_running_queued_prompts(&self, home_id: &str) -> Result<usize, StoreError> {
-        let conn = self.open_home_conn(home_id)?;
+    pub fn pause_running_queued_prompts(&self, workspace_id: &str) -> Result<usize, StoreError> {
+        let conn = self.open_home_conn(workspace_id)?;
         Ok(conn.execute("UPDATE queued_prompts SET status = 'paused', reason = 'interrupted by daemon restart; verify effects before retry' WHERE status = 'running'", [])?)
     }
 }

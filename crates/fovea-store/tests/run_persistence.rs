@@ -4,8 +4,8 @@ use common::TempDir;
 use fovea_store::{MessageRole, RunStatus, Store, StoreError};
 use rusqlite::Connection;
 
-fn home_db(store: &Store, home_id: &str) -> Connection {
-    Connection::open(store.home_dir(home_id).unwrap().join("home.db")).unwrap()
+fn home_db(store: &Store, workspace_id: &str) -> Connection {
+    Connection::open(store.home_dir(workspace_id).unwrap().join("home.db")).unwrap()
 }
 
 #[test]
@@ -23,7 +23,6 @@ fn begin_run_persists_user_message_and_run_atomically() {
             &line.id,
             "agent-1",
             Some("model-a"),
-            "ask",
             "hello",
         )
         .unwrap();
@@ -41,9 +40,7 @@ fn begin_run_persists_user_message_and_run_atomically() {
     assert_eq!(store.list_runs(&home.id, &line.id).unwrap(), vec![run]);
 
     // A duplicate run id is rejected before writing: no orphan user message.
-    let duplicate = store.begin_run(
-        &home.id, "run-1", &line.id, "agent-1", None, "ask", "second",
-    );
+    let duplicate = store.begin_run(&home.id, "run-1", &line.id, "agent-1", None, "second");
     assert!(matches!(duplicate, Err(StoreError::InvalidInput(_))));
     let messages = store.list_messages(&home.id, &line.id).unwrap();
     assert_eq!(messages.len(), 1);
@@ -62,9 +59,7 @@ fn discard_run_removes_an_unstarted_run_and_its_user_message() {
         .add_message(&home.id, &line.id, MessageRole::User, "kept")
         .unwrap();
     store
-        .begin_run(
-            &home.id, "run-1", &line.id, "agent-1", None, "ask", "rejected",
-        )
+        .begin_run(&home.id, "run-1", &line.id, "agent-1", None, "rejected")
         .unwrap();
     store
         .append_run_output(&home.id, "run-1", "partial", None, None)
@@ -91,7 +86,7 @@ fn finish_run_commits_assistant_message_and_terminal_state_together() {
     let home = store.default_home().unwrap();
     let line = store.create_line(&home.id, "Finish").unwrap();
     store
-        .begin_run(&home.id, "run-1", &line.id, "agent-1", None, "ask", "hi")
+        .begin_run(&home.id, "run-1", &line.id, "agent-1", None, "hi")
         .unwrap();
     store
         .append_run_output(&home.id, "run-1", "hel", None, None)
@@ -142,7 +137,7 @@ fn finish_run_commits_assistant_message_and_terminal_state_together() {
     // Invalid payloads are rejected before anything is written, and a running
     // status is not a valid terminal settle.
     store
-        .begin_run(&home.id, "run-2", &line.id, "agent-1", None, "ask", "again")
+        .begin_run(&home.id, "run-2", &line.id, "agent-1", None, "again")
         .unwrap();
     assert!(matches!(
         store.finish_run(
@@ -192,7 +187,7 @@ fn streaming_chunks_append_incrementally_and_fold_on_checkpoint() {
     let home = store.default_home().unwrap();
     let line = store.create_line(&home.id, "Stream").unwrap();
     store
-        .begin_run(&home.id, "run-1", &line.id, "agent-1", None, "ask", "go")
+        .begin_run(&home.id, "run-1", &line.id, "agent-1", None, "go")
         .unwrap();
 
     store
@@ -272,7 +267,7 @@ fn reopening_folds_pending_chunks_and_interrupts_running_run() {
     let home = store.default_home().unwrap();
     let line = store.create_line(&home.id, "Recover").unwrap();
     store
-        .begin_run(&home.id, "run-1", &line.id, "agent-1", None, "ask", "go")
+        .begin_run(&home.id, "run-1", &line.id, "agent-1", None, "go")
         .unwrap();
     store
         .append_run_output(&home.id, "run-1", "partial", None, None)
@@ -309,7 +304,7 @@ fn reopening_folds_pending_chunks_and_interrupts_running_run() {
 
     // Export materializes buffered text even before a checkpoint.
     store
-        .begin_run(&home.id, "run-2", &line.id, "agent-1", None, "ask", "more")
+        .begin_run(&home.id, "run-2", &line.id, "agent-1", None, "more")
         .unwrap();
     store
         .append_run_output(&home.id, "run-2", "live", None, None)

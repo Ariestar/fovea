@@ -10,7 +10,7 @@ type TabSession = TerminalSession & { tabTitle?: string };
 
 interface TerminalContext {
   client(): FoveaClient | null;
-  homeId(): string | null;
+  workspaceId(): string | null;
   agentId(): string | null;
   target(agentId: string): Record<string, unknown>;
   scope(): string | null;
@@ -40,7 +40,7 @@ export class TerminalRuntime {
       pending.map(async (terminal) => {
         try {
           const raw = await client.rpc<unknown>("terminal.attach", {
-            homeId: terminal.homeId,
+            workspaceId: terminal.workspaceId,
             agentId: terminal.agentId,
             id: terminal.id,
           });
@@ -91,9 +91,9 @@ export class TerminalRuntime {
     }
   }
 
-  sessionsFor(homeId: string, agentId: string, scopeKey: string): TabSession[] {
+  sessionsFor(workspaceId: string, agentId: string, scopeKey: string): TabSession[] {
     return Object.values(this.terminals()).filter((terminal) =>
-      terminal.homeId === homeId && terminal.agentId === agentId && terminal.scopeKey === scopeKey,
+      terminal.workspaceId === workspaceId && terminal.agentId === agentId && terminal.scopeKey === scopeKey,
     );
   }
 
@@ -106,7 +106,7 @@ export class TerminalRuntime {
     const all = this.terminals();
     const source = all[id];
     if (!source || id === targetId) return;
-    const list = this.sessionsFor(source.homeId, source.agentId, source.scopeKey);
+    const list = this.sessionsFor(source.workspaceId, source.agentId, source.scopeKey);
     const target = list.findIndex((session) => session.id === targetId);
     if (target < 0) return;
     // Record insertion order drives sessionsFor. Keep other workspaces in their slots.
@@ -123,19 +123,19 @@ export class TerminalRuntime {
   selectTerminal(id: string): void {
     if (this.terminals()[id]) this.activeTerminal.set(id);
   }
-  async start(homeId: string, agentId: string, mode: "shell" | "agent" = "shell"): Promise<string | null> {
+  async start(workspaceId: string, agentId: string, mode: "shell" | "agent" = "shell"): Promise<string | null> {
     const client = this.context.client();
-    if (!client || homeId !== this.context.homeId() || agentId !== this.context.agentId()) return null;
+    if (!client || workspaceId !== this.context.workspaceId() || agentId !== this.context.agentId()) return null;
     const id = frameId("term");
     const target = this.context.target(agentId);
     const scopeKey = JSON.stringify(target);
-    const titles = new Set(this.sessionsFor(homeId, agentId, scopeKey).map((item) => item.tabTitle));
+    const titles = new Set(this.sessionsFor(workspaceId, agentId, scopeKey).map((item) => item.tabTitle));
     let number = 1;
     while (titles.has(`Shell ${number}`)) number++;
     const session: TerminalSession & { tabTitle: string } = {
       tabTitle: `Shell ${number}`,
       id,
-      homeId,
+      workspaceId,
       agentId,
       scopeKey,
       output: "",
@@ -151,7 +151,7 @@ export class TerminalRuntime {
     try {
       await client.rpc("terminal.start", {
         ...target,
-        homeId,
+        workspaceId,
         agentId,
         terminalId: id,
         ...(mode === "agent" ? { interactive: true } : {}),
@@ -209,7 +209,7 @@ export class TerminalRuntime {
     queue.busy = true;
     try {
       await client.rpc("terminal.write", {
-        homeId: terminal.homeId,
+        workspaceId: terminal.workspaceId,
         agentId: terminal.agentId,
         id,
         data: chunk,
@@ -236,7 +236,7 @@ export class TerminalRuntime {
     if (!client || !terminal || cols < 1 || rows < 1 || cols > 500 || rows > 500) return;
     void client
       .rpc("terminal.resize", {
-        homeId: terminal.homeId,
+        workspaceId: terminal.workspaceId,
         agentId: terminal.agentId,
         id,
         cols,
@@ -249,7 +249,7 @@ export class TerminalRuntime {
   closeTerminal(id: string): void {
     const terminal = this.terminals()[id];
     if (!terminal) return;
-    const list = this.sessionsFor(terminal.homeId, terminal.agentId, terminal.scopeKey);
+    const list = this.sessionsFor(terminal.workspaceId, terminal.agentId, terminal.scopeKey);
     const index = list.indexOf(terminal);
     const neighbor = list[index + 1] ?? list[index - 1];
     this.terminalQueues.delete(id);
@@ -266,7 +266,7 @@ export class TerminalRuntime {
     // The shell may already have exited on the daemon; closing locally is final.
     void client
       .rpc("terminal.close", {
-        homeId: terminal.homeId,
+        workspaceId: terminal.workspaceId,
         agentId: terminal.agentId,
         id,
       })

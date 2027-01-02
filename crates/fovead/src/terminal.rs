@@ -1,6 +1,6 @@
 //! Pseudo-terminal sessions scoped to an agent workspace.
 //!
-//! Input and resize RPCs address a terminal by `(homeId, agentId, id)` and are
+//! Input and resize RPCs address a terminal by `(workspaceId, agentId, id)` and are
 //! checked against the configured agent so one Home cannot drive another
 //! Home's shell. Terminals outlive individual client connections: output is
 //! kept in a bounded buffer and `terminal.attach` replays it before streaming
@@ -45,7 +45,7 @@ struct TerminalOutput {
 
 struct Terminal {
     generation: u64,
-    home_id: String,
+    workspace_id: String,
     agent_id: String,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
@@ -56,7 +56,7 @@ struct Terminal {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StartParams {
-    home_id: String,
+    workspace_id: String,
     agent_id: String,
     terminal_id: String,
     cols: u16,
@@ -70,7 +70,7 @@ struct StartParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TerminalParams {
-    home_id: String,
+    workspace_id: String,
     agent_id: String,
     id: String,
 }
@@ -78,7 +78,7 @@ struct TerminalParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WriteParams {
-    home_id: String,
+    workspace_id: String,
     agent_id: String,
     id: String,
     data: String,
@@ -87,7 +87,7 @@ struct WriteParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ResizeParams {
-    home_id: String,
+    workspace_id: String,
     agent_id: String,
     id: String,
     cols: u16,
@@ -201,7 +201,7 @@ fn broadcast_output(terminal: &Terminal, id: &str, text: String) {
 /// Starts a shell in `root`. Output is buffered until a connection attaches.
 pub fn start(
     terminals: &Terminals,
-    home_id: &str,
+    workspace_id: &str,
     agent_id: &str,
     root: &std::path::Path,
     interactive: Option<&std::path::Path>,
@@ -211,7 +211,7 @@ pub fn start(
         serde_json::from_value(params).context("invalid terminal.start params")?;
     ensure!(valid_id(&params.terminal_id), "invalid terminal id");
     ensure!(
-        params.home_id == home_id && params.agent_id == agent_id,
+        params.workspace_id == workspace_id && params.agent_id == agent_id,
         "terminal target does not match the resolved agent"
     );
     let pty_size = size(params.cols, params.rows)?;
@@ -266,7 +266,7 @@ pub fn start(
     let generation = registry.next_generation;
     let terminal = Arc::new(Terminal {
         generation,
-        home_id: params.home_id,
+        workspace_id: params.workspace_id,
         agent_id: params.agent_id,
         master: Mutex::new(pair.master),
         writer: Mutex::new(writer),
@@ -354,8 +354,8 @@ impl Drop for Terminal {
 impl Terminals {
     /// Snapshot of retained output for `terminal.attach`; activate after the
     /// RPC result is queued so the snapshot always precedes live frames.
-    pub fn snapshot(&self, home_id: &str, agent_id: &str, id: &str) -> Result<(Value, u64)> {
-        let terminal = self.owned(home_id, agent_id, id)?;
+    pub fn snapshot(&self, workspace_id: &str, agent_id: &str, id: &str) -> Result<(Value, u64)> {
+        let terminal = self.owned(workspace_id, agent_id, id)?;
         let output = lock(&terminal.output);
         Ok((
             json!({
@@ -371,14 +371,14 @@ impl Terminals {
     /// Replays buffered output after `after` and subscribes `reply` atomically.
     pub fn activate(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         agent_id: &str,
         id: &str,
         generation: u64,
         after: u64,
         reply: &mpsc::Sender<Value>,
     ) -> Result<()> {
-        let terminal = self.owned(home_id, agent_id, id)?;
+        let terminal = self.owned(workspace_id, agent_id, id)?;
         ensure!(
             terminal.generation == generation,
             "terminal generation changed"
@@ -401,7 +401,7 @@ impl Terminals {
     /// Runs `terminal.write`, `terminal.resize`, or `terminal.close`.
     pub fn call(
         &self,
-        home_id: &str,
+        workspace_id: &str,
         agent_id: &str,
         method: &str,
         params: Value,
@@ -411,14 +411,14 @@ impl Terminals {
                 let params: WriteParams =
                     serde_json::from_value(params).context("invalid terminal.write params")?;
                 ensure!(
-                    params.home_id == home_id && params.agent_id == agent_id,
+                    params.workspace_id == workspace_id && params.agent_id == agent_id,
                     "terminal target does not match the resolved agent"
                 );
                 ensure!(
                     params.data.len() <= MAX_INPUT_BYTES,
                     "terminal input is too long"
                 );
-                let terminal = self.owned(home_id, agent_id, &params.id)?;
+                let terminal = self.owned(workspace_id, agent_id, &params.id)?;
                 let mut writer = lock(&terminal.writer);
                 writer
                     .write_all(params.data.as_bytes())
@@ -430,11 +430,11 @@ impl Terminals {
                 let params: ResizeParams =
                     serde_json::from_value(params).context("invalid terminal.resize params")?;
                 ensure!(
-                    params.home_id == home_id && params.agent_id == agent_id,
+                    params.workspace_id == workspace_id && params.agent_id == agent_id,
                     "terminal target does not match the resolved agent"
                 );
                 let pty_size = size(params.cols, params.rows)?;
-                let terminal = self.owned(home_id, agent_id, &params.id)?;
+                let terminal = self.owned(workspace_id, agent_id, &params.id)?;
                 lock(&terminal.master)
                     .resize(pty_size)
                     .context("failed to resize terminal")?;
@@ -444,10 +444,10 @@ impl Terminals {
                 let params: TerminalParams =
                     serde_json::from_value(params).context("invalid terminal.close params")?;
                 ensure!(
-                    params.home_id == home_id && params.agent_id == agent_id,
+                    params.workspace_id == workspace_id && params.agent_id == agent_id,
                     "terminal target does not match the resolved agent"
                 );
-                let terminal = self.owned(home_id, agent_id, &params.id)?;
+                let terminal = self.owned(workspace_id, agent_id, &params.id)?;
                 self.close(&params.id, Some(terminal.generation));
                 Ok(json!({ "closed": true }))
             }
@@ -455,7 +455,7 @@ impl Terminals {
         }
     }
 
-    fn owned(&self, home_id: &str, agent_id: &str, id: &str) -> Result<Arc<Terminal>> {
+    fn owned(&self, workspace_id: &str, agent_id: &str, id: &str) -> Result<Arc<Terminal>> {
         let registry = lock(&self.inner);
         let terminal = registry
             .sessions
@@ -463,7 +463,7 @@ impl Terminals {
             .cloned()
             .context("terminal not found")?;
         ensure!(
-            terminal.home_id == home_id && terminal.agent_id == agent_id,
+            terminal.workspace_id == workspace_id && terminal.agent_id == agent_id,
             "terminal belongs to another agent"
         );
         Ok(terminal)
@@ -542,7 +542,7 @@ mod tests {
                 "a",
                 dir.path(),
                 None,
-                json!({"homeId":"home-1","agentId":"a","terminalId":"../x","cols":80,"rows":24})
+                json!({"workspaceId":"home-1","agentId":"a","terminalId":"../x","cols":80,"rows":24})
             )
             .is_err()
         );
@@ -553,7 +553,7 @@ mod tests {
                 "a",
                 dir.path(),
                 None,
-                json!({"homeId":"home-1","agentId":"a","terminalId":"ok","cols":0,"rows":24})
+                json!({"workspaceId":"home-1","agentId":"a","terminalId":"ok","cols":0,"rows":24})
             )
             .is_err()
         );
@@ -564,7 +564,7 @@ mod tests {
                 "a",
                 dir.path(),
                 None,
-                json!({"homeId":"other","agentId":"a","terminalId":"ok","cols":80,"rows":24})
+                json!({"workspaceId":"other","agentId":"a","terminalId":"ok","cols":80,"rows":24})
             )
             .is_err()
         );
@@ -574,7 +574,7 @@ mod tests {
                     "home-1",
                     "a",
                     "terminal.write",
-                    json!({"homeId":"home-1","agentId":"a","id":"missing","data":"x"})
+                    json!({"workspaceId":"home-1","agentId":"a","id":"missing","data":"x"})
                 )
                 .is_err()
         );
@@ -591,7 +591,7 @@ mod tests {
             dir.path(),
             None,
             json!({
-                "homeId":"home-1",
+                "workspaceId":"home-1",
                 "agentId":"a",
                 "terminalId":"term-1",
                 "cols":80,
@@ -612,7 +612,7 @@ mod tests {
                 "home-1",
                 "a",
                 "terminal.write",
-                json!({"homeId":"home-1","agentId":"a","id":"term-1","data":command}),
+                json!({"workspaceId":"home-1","agentId":"a","id":"term-1","data":command}),
             )
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
@@ -639,7 +639,7 @@ mod tests {
                         "home-1",
                         "a",
                         "terminal.write",
-                        json!({"homeId":"home-1","agentId":"a","id":"term-1","data":"\u{1b}[1;1R"}),
+                        json!({"workspaceId":"home-1","agentId":"a","id":"term-1","data":"\u{1b}[1;1R"}),
                     )
                     .unwrap();
             }
@@ -678,7 +678,7 @@ mod tests {
                     "home-1",
                     "a",
                     "terminal.resize",
-                    json!({"homeId":"home-1","agentId":"a","id":"term-1","cols":100,"rows":30})
+                    json!({"workspaceId":"home-1","agentId":"a","id":"term-1","cols":100,"rows":30})
                 )
                 .is_err()
         );

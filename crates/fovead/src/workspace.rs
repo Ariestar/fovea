@@ -125,7 +125,7 @@ pub(crate) fn call(root: &Path, method: &str, params: Value) -> Result<Value> {
     };
     // Routing fields were resolved to `root` by the dispatcher; drop them before
     // each method validates its own parameters.
-    for key in ["homeId", "agentId", "conversationId", "projectId"] {
+    for key in ["workspaceId", "agentId", "conversationId", "projectId"] {
         fields.remove(key);
     }
     match method {
@@ -1465,7 +1465,7 @@ fn workspace_diagnostics(root: &Path) -> Result<Value> {
     Ok(json!({ "diagnostics": diagnostics, "truncated": truncated }))
 }
 
-fn git_snapshot(root: &Path) -> Result<Value> {
+pub(crate) fn git_snapshot(root: &Path) -> Result<Value> {
     ensure!(git_repo(root)?, "workspace is not a git repository");
     let stash = run_git(root, &["stash", "create"])?;
     ensure!(stash.status.success(), "{}", git_error(&stash));
@@ -1479,7 +1479,7 @@ fn git_snapshot(root: &Path) -> Result<Value> {
     Ok(json!({ "rev": rev }))
 }
 
-fn git_diff_ref(root: &Path, hash: &str) -> Result<Value> {
+pub(crate) fn git_diff_ref(root: &Path, hash: &str) -> Result<Value> {
     ensure!(git_repo(root)?, "workspace is not a git repository");
     ensure!(
         !hash.is_empty() && hash.len() <= 40 && hash.chars().all(|ch| ch.is_ascii_hexdigit()),
@@ -1657,10 +1657,14 @@ fn git_diff(root: &Path, path: Option<&str>) -> Result<Value> {
 }
 
 /// Canonical data-directory location of a conversation's Fovea worktree.
-pub(crate) fn worktree_path(data_root: &Path, home_id: &str, conversation_id: &str) -> PathBuf {
+pub(crate) fn worktree_path(
+    data_root: &Path,
+    workspace_id: &str,
+    conversation_id: &str,
+) -> PathBuf {
     data_root
         .join("worktrees")
-        .join(home_id)
+        .join(workspace_id)
         .join(conversation_id)
 }
 
@@ -1742,8 +1746,8 @@ pub(crate) fn create_worktree(
     ensure!(git_repo(&project)?, "project is not a Git repository");
     ensure!(
         branch
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_')),
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '/' | '-' | '_')),
         "invalid worktree branch"
     );
     ensure!(
@@ -1815,7 +1819,7 @@ mod tests {
         let listed = call(
             root,
             "workspace.files",
-            json!({"homeId":"home-1","agentId":"a","path":""}),
+            json!({"workspaceId":"home-1","agentId":"a","path":""}),
         )
         .unwrap();
         let names: Vec<&str> = listed["entries"]
@@ -1828,7 +1832,7 @@ mod tests {
         let read = call(
             root,
             "workspace.read",
-            json!({"homeId":"home-1","agentId":"a","path":"src/main.ts"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"src/main.ts"}),
         )
         .unwrap();
         assert_eq!(read["text"], "export const x = 1;\n");
@@ -1836,7 +1840,7 @@ mod tests {
             let result = call(
                 root,
                 "workspace.read",
-                json!({"homeId":"home-1","agentId":"a","path":path}),
+                json!({"workspaceId":"home-1","agentId":"a","path":path}),
             );
             assert!(result.is_err(), "path {path} must be rejected");
         }
@@ -1851,7 +1855,7 @@ mod tests {
             call(
                 root,
                 "workspace.read",
-                json!({"homeId":"home-1","agentId":"a","path":"bin.dat"})
+                json!({"workspaceId":"home-1","agentId":"a","path":"bin.dat"})
             )
             .is_err()
         );
@@ -1907,7 +1911,12 @@ mod tests {
         ]);
         fs::write(dir.path().join("a.txt"), "new\n").unwrap();
         let root = dir.path();
-        let status = call(root, "git.status", json!({"homeId":"home-1","agentId":"a"})).unwrap();
+        let status = call(
+            root,
+            "git.status",
+            json!({"workspaceId":"home-1","agentId":"a"}),
+        )
+        .unwrap();
         assert_eq!(status["isGit"], true);
         assert!(status["branch"].as_str().is_some());
         assert_eq!(status["files"][0]["path"], "a.txt");
@@ -1917,7 +1926,7 @@ mod tests {
         let diff = call(
             root,
             "git.diff",
-            json!({"homeId":"home-1","agentId":"a","path":"a.txt"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"a.txt"}),
         )
         .unwrap();
         assert!(diff["patch"].as_str().unwrap().contains("-old"));
@@ -1926,7 +1935,7 @@ mod tests {
         let untracked = call(
             root,
             "git.diff",
-            json!({"homeId":"home-1","agentId":"a","path":"new.txt"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"new.txt"}),
         )
         .unwrap();
         assert!(
@@ -1948,7 +1957,7 @@ mod tests {
         let found = call(
             root,
             "workspace.search",
-            json!({"homeId":"home-1","agentId":"a","query":"needle"}),
+            json!({"workspaceId":"home-1","agentId":"a","query":"needle"}),
         )
         .unwrap();
         assert_eq!(found["truncated"], false);
@@ -1986,31 +1995,36 @@ mod tests {
         let created = call(
             root,
             "git.branch.create",
-            json!({"homeId":"home-1","agentId":"a","name":"feature/review"}),
+            json!({"workspaceId":"home-1","agentId":"a","name":"feature/review"}),
         )
         .unwrap();
         assert_eq!(created["branch"], "feature/review");
-        let status = call(root, "git.status", json!({"homeId":"home-1","agentId":"a"})).unwrap();
+        let status = call(
+            root,
+            "git.status",
+            json!({"workspaceId":"home-1","agentId":"a"}),
+        )
+        .unwrap();
         assert_eq!(status["branch"], "feature/review");
         assert!(
             call(
                 root,
                 "git.branch.create",
-                json!({"homeId":"home-1","agentId":"a","name":"-bad"})
+                json!({"workspaceId":"home-1","agentId":"a","name":"-bad"})
             )
             .is_err()
         );
         let renamed = call(
             root,
             "git.branch.rename",
-            json!({"homeId":"home-1","agentId":"a","name":"feature/renamed"}),
+            json!({"workspaceId":"home-1","agentId":"a","name":"feature/renamed"}),
         )
         .unwrap();
         assert_eq!(renamed["branch"], "feature/renamed");
         let branches = call(
             root,
             "git.branches",
-            json!({"homeId":"home-1","agentId":"a"}),
+            json!({"workspaceId":"home-1","agentId":"a"}),
         )
         .unwrap();
         let names: Vec<&str> = branches["branches"]
@@ -2024,14 +2038,14 @@ mod tests {
             call(
                 root,
                 "git.branch.delete",
-                json!({"homeId":"home-1","agentId":"a","name":"feature/renamed"})
+                json!({"workspaceId":"home-1","agentId":"a","name":"feature/renamed"})
             )
             .is_err()
         );
         call(
             root,
             "git.branch.create",
-            json!({"homeId":"home-1","agentId":"a","name":"feature/delete-me"}),
+            json!({"workspaceId":"home-1","agentId":"a","name":"feature/delete-me"}),
         )
         .unwrap();
         // Delete the non-current branch safely.
@@ -2039,13 +2053,13 @@ mod tests {
         call(
             root,
             "git.branch.delete",
-            json!({"homeId":"home-1","agentId":"a","name":"feature/delete-me"}),
+            json!({"workspaceId":"home-1","agentId":"a","name":"feature/delete-me"}),
         )
         .unwrap();
         let worktrees = call(
             root,
             "git.worktrees",
-            json!({"homeId":"home-1","agentId":"a"}),
+            json!({"workspaceId":"home-1","agentId":"a"}),
         )
         .unwrap();
         assert!(
@@ -2058,7 +2072,7 @@ mod tests {
         call(
             root,
             "git.worktree.prune",
-            json!({"homeId":"home-1","agentId":"a"}),
+            json!({"workspaceId":"home-1","agentId":"a"}),
         )
         .unwrap();
     }
@@ -2174,7 +2188,7 @@ mod tests {
         let index = call(
             root,
             "workspace.index",
-            json!({"homeId":"home-1","agentId":"a"}),
+            json!({"workspaceId":"home-1","agentId":"a"}),
         )
         .unwrap();
         assert_eq!(index["truncated"], false);
@@ -2196,7 +2210,7 @@ mod tests {
         let loaded = call(
             root,
             "workspace.read",
-            json!({"homeId":"home-1","agentId":"a","path":"notes.md"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"notes.md"}),
         )
         .unwrap();
         let rev = loaded["revision"].as_str().unwrap();
@@ -2204,7 +2218,7 @@ mod tests {
             root,
             "workspace.write",
             json!({
-                "homeId":"home-1",
+                "workspaceId":"home-1",
                 "agentId":"a",
                 "path":"notes.md",
                 "text":"v2\n",
@@ -2221,7 +2235,7 @@ mod tests {
             root,
             "workspace.write",
             json!({
-                "homeId":"home-1",
+                "workspaceId":"home-1",
                 "agentId":"a",
                 "path":"notes.md",
                 "text":"v3\n",
@@ -2237,7 +2251,7 @@ mod tests {
             root,
             "workspace.write",
             json!({
-                "homeId":"home-1",
+                "workspaceId":"home-1",
                 "agentId":"a",
                 "path":"../escape.txt",
                 "text":"x",
@@ -2257,7 +2271,7 @@ mod tests {
             root,
             "workspace.create",
             json!({
-                "homeId":"home-1",
+                "workspaceId":"home-1",
                 "agentId":"a",
                 "conversationId":"c",
                 "projectId":"p",
@@ -2275,7 +2289,7 @@ mod tests {
         let read = call(
             root,
             "workspace.read",
-            json!({"homeId":"home-1","agentId":"a","path":"nested/new.md"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"nested/new.md"}),
         )
         .unwrap();
         assert_eq!(created["revision"], read["revision"]);
@@ -2283,7 +2297,7 @@ mod tests {
             root,
             "workspace.write",
             json!({
-                "homeId":"home-1",
+                "workspaceId":"home-1",
                 "agentId":"a",
                 "path":"nested/new.md",
                 "text":"hello\n",
@@ -2300,7 +2314,7 @@ mod tests {
             let result = call(
                 root,
                 "workspace.create",
-                json!({"homeId":"home-1","agentId":"a","path":path}),
+                json!({"workspaceId":"home-1","agentId":"a","path":path}),
             );
             assert!(result.is_err(), "path {path} must be rejected");
         }
@@ -2308,7 +2322,7 @@ mod tests {
             let result = call(
                 root,
                 "workspace.create",
-                json!({"homeId":"home-1","agentId":"a","path":path}),
+                json!({"workspaceId":"home-1","agentId":"a","path":path}),
             );
             assert!(result.is_err(), "existing path {path} must be rejected");
         }
@@ -2320,7 +2334,7 @@ mod tests {
             call(
                 root,
                 "workspace.create",
-                json!({"homeId":"home-1","agentId":"a","path":""})
+                json!({"workspaceId":"home-1","agentId":"a","path":""})
             )
             .is_err()
         );
@@ -2328,7 +2342,7 @@ mod tests {
             call(
                 root,
                 "workspace.create",
-                json!({"homeId":"home-1","agentId":"a"})
+                json!({"workspaceId":"home-1","agentId":"a"})
             )
             .is_err()
         );
@@ -2336,7 +2350,7 @@ mod tests {
             call(
                 root,
                 "workspace.create",
-                json!({"homeId":"home-1","agentId":"a","path":"x.txt","extra":1})
+                json!({"workspaceId":"home-1","agentId":"a","path":"x.txt","extra":1})
             )
             .is_err()
         );
@@ -2353,7 +2367,12 @@ mod tests {
         git(root, &["commit", "-qm", "init"]);
 
         fs::write(root.join("new.txt"), "fresh\n").unwrap();
-        let untracked = call(root, "git.status", json!({"homeId":"home-1","agentId":"a"})).unwrap();
+        let untracked = call(
+            root,
+            "git.status",
+            json!({"workspaceId":"home-1","agentId":"a"}),
+        )
+        .unwrap();
         assert_eq!(untracked.as_object().unwrap().len(), 6);
         assert_eq!(untracked["isGit"], true);
         assert_eq!(untracked["ahead"], 0);
@@ -2367,7 +2386,7 @@ mod tests {
         let staged = call(
             root,
             "git.stage",
-            json!({"homeId":"home-1","agentId":"a","path":"new.txt"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"new.txt"}),
         )
         .unwrap();
         assert_eq!(staged["isGit"], true);
@@ -2377,7 +2396,12 @@ mod tests {
         assert_eq!(entry["unstaged"], false);
 
         fs::write(root.join("a.txt"), "new\n").unwrap();
-        let modified = call(root, "git.status", json!({"homeId":"home-1","agentId":"a"})).unwrap();
+        let modified = call(
+            root,
+            "git.status",
+            json!({"workspaceId":"home-1","agentId":"a"}),
+        )
+        .unwrap();
         let entry = file_entry(&modified, "a.txt");
         assert_eq!(entry["status"], "M");
         assert_eq!(entry["staged"], false);
@@ -2386,7 +2410,7 @@ mod tests {
         let staged = call(
             root,
             "git.stage",
-            json!({"homeId":"home-1","agentId":"a","path":"a.txt"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"a.txt"}),
         )
         .unwrap();
         let entry = file_entry(&staged, "a.txt");
@@ -2395,7 +2419,12 @@ mod tests {
         assert_eq!(entry["unstaged"], false);
 
         fs::write(root.join("a.txt"), "newer\n").unwrap();
-        let both = call(root, "git.status", json!({"homeId":"home-1","agentId":"a"})).unwrap();
+        let both = call(
+            root,
+            "git.status",
+            json!({"workspaceId":"home-1","agentId":"a"}),
+        )
+        .unwrap();
         let entry = file_entry(&both, "a.txt");
         assert_eq!(entry["status"], "MM");
         assert_eq!(entry["staged"], true);
@@ -2404,7 +2433,7 @@ mod tests {
         let unstaged = call(
             root,
             "git.unstage",
-            json!({"homeId":"home-1","agentId":"a","path":"a.txt"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"a.txt"}),
         )
         .unwrap();
         let entry = file_entry(&unstaged, "a.txt");
@@ -2415,7 +2444,7 @@ mod tests {
         let unstaged = call(
             root,
             "git.unstage",
-            json!({"homeId":"home-1","agentId":"a","path":"new.txt"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"new.txt"}),
         )
         .unwrap();
         let entry = file_entry(&unstaged, "new.txt");
@@ -2429,7 +2458,7 @@ mod tests {
                     call(
                         root,
                         method,
-                        json!({"homeId":"home-1","agentId":"a","path":path})
+                        json!({"workspaceId":"home-1","agentId":"a","path":path})
                     )
                     .is_err(),
                     "{method} must reject path {path}"
@@ -2439,7 +2468,7 @@ mod tests {
                 call(
                     root,
                     method,
-                    json!({"homeId":"home-1","agentId":"a","path":"missing.txt"})
+                    json!({"workspaceId":"home-1","agentId":"a","path":"missing.txt"})
                 )
                 .is_err()
             );
@@ -2447,7 +2476,7 @@ mod tests {
                 call(
                     root,
                     method,
-                    json!({"homeId":"home-1","agentId":"a","path":"a.txt","extra":true})
+                    json!({"workspaceId":"home-1","agentId":"a","path":"a.txt","extra":true})
                 )
                 .is_err()
             );
@@ -2467,7 +2496,7 @@ mod tests {
         let staged = call(
             root,
             "git.stageAll",
-            json!({"homeId":"home-1","agentId":"a"}),
+            json!({"workspaceId":"home-1","agentId":"a"}),
         )
         .unwrap();
         let files = staged["files"].as_array().unwrap();
@@ -2476,7 +2505,7 @@ mod tests {
         let unstaged = call(
             root,
             "git.unstageAll",
-            json!({"homeId":"home-1","agentId":"a"}),
+            json!({"workspaceId":"home-1","agentId":"a"}),
         )
         .unwrap();
         let files = unstaged["files"].as_array().unwrap();
@@ -2495,7 +2524,7 @@ mod tests {
         let staged = call(
             root,
             "git.stage",
-            json!({"homeId":"home-1","agentId":"a","path":"first.txt"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"first.txt"}),
         )
         .unwrap();
         let entry = file_entry(&staged, "first.txt");
@@ -2506,7 +2535,7 @@ mod tests {
         let unstaged = call(
             root,
             "git.unstage",
-            json!({"homeId":"home-1","agentId":"a","path":"first.txt"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"first.txt"}),
         )
         .unwrap();
         let entry = file_entry(&unstaged, "first.txt");
@@ -2528,13 +2557,13 @@ mod tests {
         call(
             root,
             "git.stage",
-            json!({"homeId":"home-1","agentId":"a","path":"a.txt"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"a.txt"}),
         )
         .unwrap();
         let committed = call(
             root,
             "git.commit",
-            json!({"homeId":"home-1","agentId":"a","message":"first commit"}),
+            json!({"workspaceId":"home-1","agentId":"a","message":"first commit"}),
         )
         .unwrap();
         assert_eq!(committed.as_object().unwrap().len(), 6);
@@ -2547,7 +2576,7 @@ mod tests {
         let clean = call(
             root,
             "git.commit",
-            json!({"homeId":"home-1","agentId":"a","message":"nothing staged"}),
+            json!({"workspaceId":"home-1","agentId":"a","message":"nothing staged"}),
         );
         let error = clean.unwrap_err().to_string();
         assert!(
@@ -2561,7 +2590,7 @@ mod tests {
                 call(
                     root,
                     "git.commit",
-                    json!({"homeId":"home-1","agentId":"a","message":message})
+                    json!({"workspaceId":"home-1","agentId":"a","message":message})
                 )
                 .is_err()
             );
@@ -2571,16 +2600,7 @@ mod tests {
             call(
                 root,
                 "git.commit",
-                json!({"homeId":"home-1","agentId":"a","message":long})
-            )
-            .is_err()
-        );
-        assert!(call(root, "git.commit", json!({"homeId":"home-1","agentId":"a"})).is_err());
-        assert!(
-            call(
-                root,
-                "git.commit",
-                json!({"homeId":"home-1","agentId":"a","message":"ok","extra":1})
+                json!({"workspaceId":"home-1","agentId":"a","message":long})
             )
             .is_err()
         );
@@ -2588,7 +2608,23 @@ mod tests {
             call(
                 root,
                 "git.commit",
-                json!({"homeId":"home-1","agentId":"a","message":42})
+                json!({"workspaceId":"home-1","agentId":"a"})
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                root,
+                "git.commit",
+                json!({"workspaceId":"home-1","agentId":"a","message":"ok","extra":1})
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                root,
+                "git.commit",
+                json!({"workspaceId":"home-1","agentId":"a","message":42})
             )
             .is_err()
         );
@@ -2601,7 +2637,12 @@ mod tests {
         let root = dir.path();
         init_repo(root);
         assert_eq!(
-            call(root, "git.log", json!({"homeId":"home-1","agentId":"a"})).unwrap()["commits"]
+            call(
+                root,
+                "git.log",
+                json!({"workspaceId":"home-1","agentId":"a"})
+            )
+            .unwrap()["commits"]
                 .as_array()
                 .unwrap()
                 .len(),
@@ -2611,19 +2652,19 @@ mod tests {
         call(
             root,
             "git.stage",
-            json!({"homeId":"home-1","agentId":"a","path":"a.txt"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"a.txt"}),
         )
         .unwrap();
         call(
             root,
             "git.commit",
-            json!({"homeId":"home-1","agentId":"a","message":"first commit"}),
+            json!({"workspaceId":"home-1","agentId":"a","message":"first commit"}),
         )
         .unwrap();
         let log = call(
             root,
             "git.log",
-            json!({"homeId":"home-1","agentId":"a","limit":5}),
+            json!({"workspaceId":"home-1","agentId":"a","limit":5}),
         )
         .unwrap();
         let commits = log["commits"].as_array().unwrap();
@@ -2635,7 +2676,7 @@ mod tests {
         let shown = call(
             root,
             "git.show",
-            json!({"homeId":"home-1","agentId":"a","hash":hash}),
+            json!({"workspaceId":"home-1","agentId":"a","hash":hash}),
         )
         .unwrap();
         assert_eq!(shown["truncated"], false);
@@ -2644,7 +2685,7 @@ mod tests {
             call(
                 root,
                 "git.show",
-                json!({"homeId":"home-1","agentId":"a","hash":"--stat"})
+                json!({"workspaceId":"home-1","agentId":"a","hash":"--stat"})
             )
             .is_err()
         );
@@ -2652,7 +2693,7 @@ mod tests {
             call(
                 root,
                 "git.log",
-                json!({"homeId":"home-1","agentId":"a","limit":0,"extra":true})
+                json!({"workspaceId":"home-1","agentId":"a","limit":0,"extra":true})
             )
             .is_err()
         );
@@ -2667,20 +2708,20 @@ mod tests {
         call(
             root,
             "git.stage",
-            json!({"homeId":"home-1","agentId":"a","path":"a.txt"}),
+            json!({"workspaceId":"home-1","agentId":"a","path":"a.txt"}),
         )
         .unwrap();
         call(
             root,
             "git.commit",
-            json!({"homeId":"home-1","agentId":"a","message":"base"}),
+            json!({"workspaceId":"home-1","agentId":"a","message":"base"}),
         )
         .unwrap();
         git(root, &["branch", "feature"]);
         let branches = call(
             root,
             "git.branches",
-            json!({"homeId":"home-1","agentId":"a"}),
+            json!({"workspaceId":"home-1","agentId":"a"}),
         )
         .unwrap();
         let list = branches["branches"].as_array().unwrap();
@@ -2695,7 +2736,7 @@ mod tests {
         let blocked = call(
             root,
             "git.switch",
-            json!({"homeId":"home-1","agentId":"a","branch":"feature"}),
+            json!({"workspaceId":"home-1","agentId":"a","branch":"feature"}),
         )
         .unwrap_err()
         .to_string();
@@ -2705,7 +2746,7 @@ mod tests {
         let switched = call(
             root,
             "git.switch",
-            json!({"homeId":"home-1","agentId":"a","branch":"feature"}),
+            json!({"workspaceId":"home-1","agentId":"a","branch":"feature"}),
         )
         .unwrap();
         assert_eq!(switched["branch"], "feature");
@@ -2713,7 +2754,7 @@ mod tests {
             call(
                 root,
                 "git.switch",
-                json!({"homeId":"home-1","agentId":"a","branch":"--orphan"})
+                json!({"workspaceId":"home-1","agentId":"a","branch":"--orphan"})
             )
             .is_err()
         );
@@ -2721,7 +2762,7 @@ mod tests {
             call(
                 root,
                 "git.switch",
-                json!({"homeId":"home-1","agentId":"a","branch":"does-not-exist"})
+                json!({"workspaceId":"home-1","agentId":"a","branch":"does-not-exist"})
             )
             .is_err()
         );
@@ -2735,15 +2776,15 @@ mod tests {
         for (method, params) in [
             (
                 "git.stage",
-                json!({"homeId":"home-1","agentId":"a","path":"a.txt"}),
+                json!({"workspaceId":"home-1","agentId":"a","path":"a.txt"}),
             ),
             (
                 "git.unstage",
-                json!({"homeId":"home-1","agentId":"a","path":"a.txt"}),
+                json!({"workspaceId":"home-1","agentId":"a","path":"a.txt"}),
             ),
             (
                 "git.commit",
-                json!({"homeId":"home-1","agentId":"a","message":"msg"}),
+                json!({"workspaceId":"home-1","agentId":"a","message":"msg"}),
             ),
         ] {
             assert!(
@@ -2786,20 +2827,25 @@ mod tests {
         call(
             dir.path(),
             "git.stage",
-            json!({"homeId":"h","agentId":"a","path":"a.txt"}),
+            json!({"workspaceId":"h","agentId":"a","path":"a.txt"}),
         )
         .unwrap();
         call(
             dir.path(),
             "git.commit",
-            json!({"homeId":"h","agentId":"a","message":"second"}),
+            json!({"workspaceId":"h","agentId":"a","message":"second"}),
         )
         .unwrap();
         assert_eq!(
             call(dir.path(), "git.status", json!({})).unwrap()["ahead"],
             1
         );
-        let pushed = call(dir.path(), "git.push", json!({"homeId":"h","agentId":"a"})).unwrap();
+        let pushed = call(
+            dir.path(),
+            "git.push",
+            json!({"workspaceId":"h","agentId":"a"}),
+        )
+        .unwrap();
         assert_eq!(pushed["ahead"], 0);
         let log = git(
             remote.path(),
@@ -2823,7 +2869,7 @@ mod tests {
         let rejected = call(
             dir.path(),
             "git.push",
-            json!({"homeId":"h","agentId":"a","extra":true}),
+            json!({"workspaceId":"h","agentId":"a","extra":true}),
         );
         assert!(rejected.is_err());
 
@@ -2833,11 +2879,16 @@ mod tests {
         let fresh = call(
             dir.path(),
             "git.status",
-            json!({"homeId":"h","agentId":"a"}),
+            json!({"workspaceId":"h","agentId":"a"}),
         )
         .unwrap();
         assert_eq!(fresh["hasUpstream"], false);
-        let published = call(dir.path(), "git.push", json!({"homeId":"h","agentId":"a"})).unwrap();
+        let published = call(
+            dir.path(),
+            "git.push",
+            json!({"workspaceId":"h","agentId":"a"}),
+        )
+        .unwrap();
         assert_eq!(published["branch"], "feature/publish");
         assert_eq!(published["hasUpstream"], true);
         assert_eq!(published["ahead"], 0);
@@ -2856,7 +2907,7 @@ mod tests {
         let renamed = call(
             root,
             "workspace.rename",
-            json!({"homeId":"h","agentId":"a","from":"a.txt","to":"nested/b.txt"}),
+            json!({"workspaceId":"h","agentId":"a","from":"a.txt","to":"nested/b.txt"}),
         )
         .unwrap();
         assert_eq!(renamed["to"], "nested/b.txt");
@@ -2869,7 +2920,7 @@ mod tests {
             call(
                 root,
                 "workspace.rename",
-                json!({"homeId":"h","agentId":"a","from":"nested/b.txt","to":"nested/b.txt"})
+                json!({"workspaceId":"h","agentId":"a","from":"nested/b.txt","to":"nested/b.txt"})
             )
             .is_err()
         );
@@ -2877,7 +2928,7 @@ mod tests {
             call(
                 root,
                 "workspace.rename",
-                json!({"homeId":"h","agentId":"a","from":"nested/b.txt","to":"../outside.txt"})
+                json!({"workspaceId":"h","agentId":"a","from":"nested/b.txt","to":"../outside.txt"})
             )
             .is_err()
         );
@@ -2885,7 +2936,7 @@ mod tests {
             call(
                 root,
                 "workspace.delete",
-                json!({"homeId":"h","agentId":"a","path":"nested"})
+                json!({"workspaceId":"h","agentId":"a","path":"nested"})
             )
             .is_err(),
             "non-empty directory must not be recursively deleted"
@@ -2893,14 +2944,14 @@ mod tests {
         call(
             root,
             "workspace.delete",
-            json!({"homeId":"h","agentId":"a","path":"nested/b.txt"}),
+            json!({"workspaceId":"h","agentId":"a","path":"nested/b.txt"}),
         )
         .unwrap();
         assert!(!root.join("nested/b.txt").exists());
         call(
             root,
             "workspace.delete",
-            json!({"homeId":"h","agentId":"a","path":"nested"}),
+            json!({"workspaceId":"h","agentId":"a","path":"nested"}),
         )
         .unwrap();
         assert!(!root.join("nested").exists());
@@ -2908,7 +2959,7 @@ mod tests {
             call(
                 root,
                 "workspace.delete",
-                json!({"homeId":"h","agentId":"a","path":""})
+                json!({"workspaceId":"h","agentId":"a","path":""})
             )
             .is_err(),
             "workspace root must not be deleted"
