@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -197,6 +197,58 @@ pub struct ConversationScope {
     pub workspace_generation: u32,
     pub agent_id: Option<String>,
     pub model: Option<String>,
+}
+
+pub const MAX_HORIZON_INTENT_CHARS: usize = 500;
+pub const MAX_HORIZON_RESERVE_SECONDS: u32 = 86_400;
+
+/// One workspace's declared next attention sampling moment.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttentionHorizon {
+    pub workspace_id: String,
+    pub return_at: String,
+    pub reserve_seconds: u32,
+    pub intent: Option<String>,
+    pub created_at: String,
+}
+
+impl AttentionHorizon {
+    pub fn return_at_utc(&self) -> Option<DateTime<Utc>> {
+        DateTime::parse_from_rfc3339(&self.return_at)
+            .ok()
+            .map(|value| value.with_timezone(&Utc))
+    }
+
+    pub fn wrap_at(&self) -> Option<DateTime<Utc>> {
+        self.return_at_utc()
+            .map(|return_at| return_at - ChronoDuration::seconds(i64::from(self.reserve_seconds)))
+    }
+
+    pub fn is_wrapped(&self) -> bool {
+        self.wrap_at().is_some_and(|wrap_at| Utc::now() >= wrap_at)
+    }
+
+    pub fn is_returned(&self) -> bool {
+        self.return_at_utc()
+            .is_some_and(|return_at| Utc::now() >= return_at)
+    }
+
+    /// Local `HH:mm` clocks for the return moment and its wrap-up boundary.
+    pub fn return_and_wrap_clocks(&self) -> Option<(String, String)> {
+        let return_at = self.return_at_utc()?;
+        let wrap_at = self.wrap_at()?;
+        Some((
+            return_at
+                .with_timezone(&chrono::Local)
+                .format("%H:%M")
+                .to_string(),
+            wrap_at
+                .with_timezone(&chrono::Local)
+                .format("%H:%M")
+                .to_string(),
+        ))
+    }
 }
 
 /// One durable daemon-owned queued prompt. `request_json` freezes the target.

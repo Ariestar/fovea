@@ -737,12 +737,19 @@ async fn probe_agent(db: &Db, params: Value) -> Result<Value> {
     Ok(result)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Client,
+    Queue,
+}
+
 pub(crate) async fn dispatch(
     db: &Db,
     sessions: &Sessions,
     terminals: &Terminals,
     request: Request,
     reply: &mpsc::Sender<Value>,
+    origin: Origin,
 ) -> Result<()> {
     match request {
         Request::Rpc {
@@ -1005,6 +1012,7 @@ pub(crate) async fn dispatch(
                         let mut result = state.scheduler.rpc(home, &method, params)?;
                         if method == "attention.list" {
                             result["results"] = json!(state.store.recent_results(home)?);
+                            result["horizon"] = json!(state.store.get_horizon(home)?);
                         }
                         return Ok(result);
                     }
@@ -1032,9 +1040,16 @@ pub(crate) async fn dispatch(
             request_id,
             option_id,
         } => {
-            sessions
+            let workspace_id = sessions
                 .permission_decision(&id, &request_id, option_id)
-                .await?
+                .await?;
+            {
+                database(db, move |state| {
+                    state.store.clear_horizon(&workspace_id)?;
+                    Ok(())
+                })
+                .await?;
+            }
         }
         Request::Resume { id, after } => {
             let mut events = sessions.resume(&id, after).await?;
@@ -1188,6 +1203,16 @@ pub(crate) async fn dispatch(
                 );
                 let model_for_store = model.clone();
                 database(db, move |state| {
+                    // Git baseline collection can cross wrapAt after a queue claim.
+                    let horizon = state.store.get_horizon(&home)?;
+                    if origin == Origin::Queue {
+                        ensure!(
+                            !horizon.as_ref().is_some_and(|h| h.is_wrapped()),
+                            "horizon-wrap"
+                        );
+                    } else if horizon.is_some() {
+                        state.store.clear_horizon(&home)?;
+                    }
                     state.store.begin_run(
                         &home,
                         &id_for_run,
@@ -1196,11 +1221,20 @@ pub(crate) async fn dispatch(
                         model_for_store.as_deref(),
                         &text,
                     )?;
-                    Ok(())
+                    Ok(horizon)
                 })
                 .await
             };
-            created?;
+            let horizon = created?;
+            let agent_text = match (
+                origin,
+                horizon
+                    .as_ref()
+                    .and_then(crate::prompt::horizon_prompt_context),
+            ) {
+                (Origin::Queue, Some(context)) => format!("{context}\n{agent_text}"),
+                _ => agent_text,
+            };
             let mut events = match sessions
                 .prompt_with_session(
                     workspace_id.clone(),
@@ -1576,6 +1610,7 @@ mod tests {
                 params: json!({}),
             },
             &reply,
+            Origin::Client,
         )
         .await
         .unwrap();

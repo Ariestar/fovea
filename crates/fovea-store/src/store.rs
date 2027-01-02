@@ -24,7 +24,7 @@ const CATALOG_FILE: &str = "catalog.json";
 const CATALOG_VERSION: u32 = 1;
 const HOMES_DIR: &str = "homes";
 const HOME_DB_FILE: &str = "home.db";
-const HOME_SCHEMA_VERSION: i64 = 9;
+const HOME_SCHEMA_VERSION: i64 = 10;
 const DEFAULT_HOME_NAME: &str = "Home";
 /// Reserved file inside a Home directory for local credentials.
 ///
@@ -714,6 +714,7 @@ impl Store {
             agents: read_all_agents(&conn)?,
             scopes: read_all_scopes(&conn)?,
             runs: read_all_runs(&conn)?,
+            horizon: crate::horizon::read_horizon(&conn, workspace_id)?,
         };
         validate_payload(&payload).map_err(|reason| StoreError::CorruptHome {
             workspace_id: workspace_id.to_string(),
@@ -1287,7 +1288,16 @@ fn migrate_schema_v8_to_v9(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Upgrades version 5, 7, and 8 databases in place. Unknown versions remain
+/// Schema v10 adds the single-row workspace attention horizon.
+fn migrate_schema_v9_to_v10(conn: &Connection) -> Result<(), StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(include_str!("horizon_schema.sql"))?;
+    tx.execute_batch("PRAGMA user_version = 10;")?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Upgrades version 5, 7, 8, and 9 databases in place. Unknown versions remain
 /// rejected by the normal schema validator.
 fn upgrade_legacy_schema(data_root: &Path, catalog: &Catalog) -> Result<(), StoreError> {
     for home in &catalog.homes {
@@ -1313,9 +1323,13 @@ fn upgrade_legacy_schema(data_root: &Path, catalog: &Catalog) -> Result<(), Stor
         }
         if version == 8 {
             migrate_schema_v8_to_v9(&conn)?;
+            version = 9;
+        }
+        if version == 9 {
+            migrate_schema_v9_to_v10(&conn)?;
             version = HOME_SCHEMA_VERSION;
         }
-        if matches!(version, 5 | 7 | 8 | HOME_SCHEMA_VERSION) {
+        if matches!(version, 5 | 7 | 8 | 9 | HOME_SCHEMA_VERSION) {
             conn.execute_batch(EVIDENCE_SCHEMA)?;
             conn.execute("UPDATE queued_prompts SET request_json = json_remove(json_set(request_json, '$.workspaceId', ?1), '$.homeId') WHERE json_type(request_json, '$.homeId') IS NOT NULL", [&home.id])?;
         }
@@ -1353,6 +1367,7 @@ fn empty_payload(home: Home) -> BundlePayload {
         agents: Vec::new(),
         scopes: Vec::new(),
         runs: Vec::new(),
+        horizon: None,
     }
 }
 
@@ -1592,6 +1607,19 @@ fn write_home_db(dir: &Path, payload: &BundlePayload) -> Result<(), StoreError> 
                 run.updated_at
             ])?;
         }
+        if let Some(horizon) = &payload.horizon {
+            tx.execute(
+                "INSERT INTO attention_horizon (workspace_id, return_at, reserve_seconds, intent, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    horizon.workspace_id,
+                    horizon.return_at,
+                    horizon.reserve_seconds,
+                    horizon.intent,
+                    horizon.created_at
+                ],
+            )?;
+        }
     }
     tx.commit()?;
     let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
@@ -1671,6 +1699,7 @@ fn install_latest_schema(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(EVIDENCE_SCHEMA)?;
     conn.execute_batch(include_str!("run_schema.sql"))?;
     conn.execute_batch(include_str!("queue_schema.sql"))?;
+    conn.execute_batch(include_str!("horizon_schema.sql"))?;
     mark_schema_current(conn)
 }
 

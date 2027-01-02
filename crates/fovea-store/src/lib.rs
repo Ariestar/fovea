@@ -11,9 +11,9 @@
 //! - `merge_line` 事务性地记录一次手动合流：把子线选中的结论采纳回目标线，生成不可变的
 //!   `MergeRecord`。合流只写记录，不改动、不删除任何创作线或消息；`list_merges` 可按创作线
 //!   查询参与 source 或 target 的记录。
-//! - 每个 Home 的 SQLite schema 使用 `PRAGMA user_version` 严格匹配当前版本 8；新库直接按当前
-//!   完整 schema 创建，v5 与 v7 数据库在打开时升级，其他旧版本直接拒绝，不做兼容。
-//! - 离线转移是单文件导出/导入：导出为带 SHA-256 校验的 JSON bundle（格式版本 4，
+//! - 每个 Home 的 SQLite schema 使用 `PRAGMA user_version` 严格匹配当前版本 10；新库直接按当前
+//!   完整 schema 创建，v5、v7、v8 与 v9 数据库在打开时升级，其他旧版本直接拒绝，不做兼容。
+//! - 离线转移是单文件导出/导入：导出为带 SHA-256 校验的 JSON bundle（格式版本 6，
 //!   包含执行配置、范围与 Run 历史），仅接受当前版本 bundle，先完整校验再落盘，
 //!   不覆盖冲突、不删除源、不复制凭据、失败不留半成品。它不是在线迁移，不做同步、自动
 //!   合并或热切换。
@@ -42,6 +42,7 @@
 mod bundle;
 mod error;
 mod execution;
+mod horizon;
 mod model;
 mod queue;
 mod store;
@@ -50,8 +51,9 @@ pub use bundle::{BUNDLE_FORMAT, BUNDLE_FORMAT_VERSION, MAX_BUNDLE_BYTES, sha256_
 pub use error::StoreError;
 pub use execution::RunHistoryPage;
 pub use model::{
-    AgentProfile, AgentSession, ConversationScope, Home, Line, MergeRecord, Message, MessageRole,
-    MessageSearchHit, Project, ProjectReference, QueuedPromptRecord, RunRecord, RunStatus,
+    AgentProfile, AgentSession, AttentionHorizon, ConversationScope, Home, Line, MergeRecord,
+    Message, MessageRole, MessageSearchHit, Project, ProjectReference, QueuedPromptRecord,
+    RunRecord, RunStatus,
 };
 pub use queue::{QueuedConfigValue, QueuedPromptRequest};
 pub use store::{CREDENTIALS_FILE_NAME, ExportSummary, ImportSummary, MessageHistoryPage, Store};

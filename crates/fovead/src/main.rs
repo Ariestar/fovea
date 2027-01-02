@@ -134,8 +134,15 @@ async fn main() -> Result<()> {
             let (db, sessions, terminals) = (db.clone(), sessions.clone(), terminals.clone());
             tokio::spawn(async move {
                 let id = request.id().to_owned();
-                if let Err(e) =
-                    dispatch::dispatch(&db, &sessions, &terminals, request, &reply).await
+                if let Err(e) = dispatch::dispatch(
+                    &db,
+                    &sessions,
+                    &terminals,
+                    request,
+                    &reply,
+                    dispatch::Origin::Client,
+                )
+                .await
                 {
                     eprintln!("Request failed: {e:#}");
                     let message = e.to_string();

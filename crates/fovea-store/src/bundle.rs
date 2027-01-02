@@ -5,8 +5,9 @@ use sha2::{Digest, Sha256};
 
 use crate::error::StoreError;
 use crate::model::{
-    AgentProfile, ConversationScope, Home, Line, MergeRecord, Message, Project, RunRecord,
-    now_rfc3339, validate_agent_executable, validate_home_id, validate_home_name, validate_line_id,
+    AgentProfile, AttentionHorizon, ConversationScope, Home, Line, MAX_HORIZON_INTENT_CHARS,
+    MAX_HORIZON_RESERVE_SECONDS, MergeRecord, Message, Project, RunRecord, now_rfc3339,
+    validate_agent_executable, validate_home_id, validate_home_name, validate_line_id,
     validate_line_title, validate_merge_id, validate_merge_summary, validate_message_content,
     validate_message_id, validate_project_path, validate_selected_context, validate_timestamp,
     validate_unique_message_ids,
@@ -15,13 +16,13 @@ use crate::model::{
 /// Marker written to every exported Home bundle.
 pub const BUNDLE_FORMAT: &str = "fovea.home.bundle";
 /// Bundle schema version written by this build (execution configuration and history).
-pub const BUNDLE_FORMAT_VERSION: u32 = 5;
+pub const BUNDLE_FORMAT_VERSION: u32 = 6;
 /// Hard size limit for one bundle file (64 MiB) on both export and import.
 pub const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 
 const CHECKSUM_ALGORITHM: &str = "sha256";
 
-/// All logical content of one Home, as carried by a version 5 bundle.
+/// All logical content of one Home, as carried by a version 6 bundle.
 ///
 /// Field order is part of the checksum contract: the SHA-256 digest is taken over the
 /// compact JSON serialization of this struct in declaration order. New fields are appended
@@ -37,6 +38,7 @@ pub(crate) struct BundlePayload {
     pub agents: Vec<AgentProfile>,
     pub scopes: Vec<ConversationScope>,
     pub runs: Vec<RunRecord>,
+    pub horizon: Option<AttentionHorizon>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -350,6 +352,27 @@ pub(crate) fn validate_payload(payload: &BundlePayload) -> Result<(), String> {
             if !plan.is_array() {
                 return Err(format!("run {} plan must be a JSON array", run.id));
             }
+        }
+    }
+    if let Some(horizon) = &payload.horizon {
+        if horizon.workspace_id != payload.home.id {
+            return Err("horizon.workspaceId must match home.id".to_string());
+        }
+        validate_timestamp(&horizon.return_at).map_err(|e| format!("horizon: {e}"))?;
+        validate_timestamp(&horizon.created_at).map_err(|e| format!("horizon: {e}"))?;
+        if horizon.reserve_seconds > MAX_HORIZON_RESERVE_SECONDS {
+            return Err(format!(
+                "horizon.reserveSeconds must be at most {MAX_HORIZON_RESERVE_SECONDS}"
+            ));
+        }
+        if horizon
+            .intent
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > MAX_HORIZON_INTENT_CHARS)
+        {
+            return Err(format!(
+                "horizon.intent must be at most {MAX_HORIZON_INTENT_CHARS} characters"
+            ));
         }
     }
 

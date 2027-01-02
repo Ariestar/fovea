@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
-use fovea_store::{Line, Message, Store};
+use fovea_store::{AttentionHorizon, Line, Message, Store};
 
 /// Builds the text sent to the agent for one prompt.
 ///
@@ -51,6 +51,18 @@ pub(crate) fn agent_prompt_text(
     agent_text.push_str("[User message]\n");
     agent_text.push_str(text);
     Ok(agent_text)
+}
+
+/// Short time-budget context derived from the active horizon. The wire prompt
+/// request stays unchanged; only the agent text carries this note.
+pub(crate) fn horizon_prompt_context(horizon: &AttentionHorizon) -> Option<String> {
+    if horizon.is_returned() {
+        return None;
+    }
+    let (return_clock, wrap_clock) = horizon.return_and_wrap_clocks()?;
+    Some(format!(
+        "[Attention horizon]\nThe person returns at {return_clock}; wrap up, summarize, and keep evidence before {wrap_clock}."
+    ))
 }
 
 /// Lists referenced projects and their explicit access level for the agent.

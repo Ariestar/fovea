@@ -136,6 +136,15 @@ impl Store {
         Ok(conn.execute("UPDATE queued_prompts SET status = 'paused', reason = ?1 WHERE id = ?2 AND status = 'queued'", params![reason, id])? == 1)
     }
 
+    /// Reconcile pending work against the wall clock before listing or claiming it.
+    pub fn reconcile_queue(&self, workspace_id: &str) -> Result<(), StoreError> {
+        let conn = self.open_home_conn(workspace_id)?;
+        if crate::horizon::read_horizon(&conn, workspace_id)?.is_some_and(|h| h.is_wrapped()) {
+            pause_for_wrap(&conn)?;
+        }
+        Ok(())
+    }
+
     pub fn refreeze_queued_prompt(
         &self,
         workspace_id: &str,
@@ -177,4 +186,9 @@ impl Store {
         let conn = self.open_home_conn(workspace_id)?;
         Ok(conn.execute("UPDATE queued_prompts SET status = 'paused', reason = 'interrupted by daemon restart; verify effects before retry' WHERE status = 'running'", [])?)
     }
+}
+
+pub(crate) fn pause_for_wrap(conn: &rusqlite::Connection) -> Result<(), StoreError> {
+    conn.execute("UPDATE queued_prompts SET status = 'paused', reason = 'horizon-wrap' WHERE status = 'queued'", [])?;
+    Ok(())
 }
