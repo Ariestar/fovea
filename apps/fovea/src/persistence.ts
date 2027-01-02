@@ -371,8 +371,12 @@ export function parsePrefs(text: string): UiPrefs {
     chatWidth: chatWidthValue(raw.chatWidth),
     attentionDeferred: raw.attentionDeferred === undefined ? {} : numbers(raw.attentionDeferred, "attentionDeferred"),
     attentionRead: raw.attentionRead === undefined ? [] : stringArray(raw.attentionRead, "attentionRead"),
-    attentionHistory: attentionHistoryValue(raw.attentionHistory),
-    attentionBudgetSeconds: dimension(raw.attentionBudgetSeconds, "attentionBudgetSeconds", 30, 600),
+    attentionHistory: raw.attentionHistory === undefined
+      ? { version: 1, buckets: {} }
+      : attentionHistoryValue(raw.attentionHistory),
+    attentionBudgetSeconds: raw.attentionBudgetSeconds === undefined
+      ? 120
+      : dimension(raw.attentionBudgetSeconds, "attentionBudgetSeconds", 30, 600),
     starredModels,
     pinnedPanes: raw.pinnedPanes === undefined
       ? (raw.rightFollow === false ? [`${activeWorkspaceLayoutId}:dock-main`] : [])

@@ -440,6 +440,15 @@ test("reading anchors and display preferences survive preference round trips", (
   expect(restored.rightWidth).toBe(420);
 });
 
+test("older preference files default the newly added attention policy fields", () => {
+  const saved = JSON.parse(serializePrefs(initialPrefs())) as Record<string, unknown>;
+  delete saved.attentionHistory;
+  delete saved.attentionBudgetSeconds;
+  const restored = parsePrefs(JSON.stringify(saved));
+  expect(restored.attentionHistory).toEqual({ version: 1, buckets: {} });
+  expect(restored.attentionBudgetSeconds).toBe(120);
+});
+
 test("online Send without an Agent keeps the draft and never records or fakes a run", async () => {
   const { store, transport } = await connected();
   store.agents.set([]);
