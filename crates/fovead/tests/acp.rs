@@ -300,16 +300,26 @@ impl Client {
         self.next_id += 1;
         self.send(json!({"type":"rpc","id":id,"method":method,"params":params}))
             .await;
+        let mut deferred = VecDeque::new();
         loop {
-            let frame = self.next().await;
+            let frame = if let Some(frame) = self.inbox.pop_front() {
+                frame
+            } else {
+                self.recv_raw().await
+            };
             if frame.get("id").and_then(Value::as_str) == Some(id.as_str()) {
                 match frame.get("type").and_then(Value::as_str) {
-                    Some("result") => return frame["value"].clone(),
+                    Some("result") => {
+                        for frame in deferred.into_iter().rev() {
+                            self.inbox.push_front(frame);
+                        }
+                        return frame["value"].clone();
+                    }
                     Some("error") => panic!("rpc {method} failed: {frame}"),
                     _ => {}
                 }
             }
-            self.inbox.push_back(frame);
+            deferred.push_back(frame);
         }
     }
 
