@@ -2,7 +2,9 @@
 
 use anyhow::{Context, Result, ensure};
 
+#[cfg(windows)]
 const CREDENTIAL_TARGET: &str = "Fovea.local-daemon.v1";
+#[cfg(windows)]
 const CREDENTIAL_USER: &str = "fovea-local-daemon";
 
 /// Removes the stored local daemon credential (stop any running daemon first).
