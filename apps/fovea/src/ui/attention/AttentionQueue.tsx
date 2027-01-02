@@ -150,7 +150,17 @@ export function AttentionQueue(props: {
   const visibleDecisions = () => model().decisions.filter((entry) => selectedIds().has(entry.id));
   const visibleResults = () => model().results.filter((entry) => selectedIds().has(entry.id));
   const decisions = () => expanded() ? model().decisions : visibleDecisions().slice(0, attentionPageSize);
-  const results = () => expanded() ? model().results : visibleResults().slice(0, attentionPageSize);
+  const resultPool = () => expanded() ? model().results : visibleResults();
+  const resultGroups = () => {
+    const pool = resultPool();
+    const recent = pool.filter((entry) => entry.recent);
+    if (recent.length === 0) return { recent, earlier: pool };
+    return { recent, earlier: pool.filter((entry) => !entry.recent) };
+  };
+  const recentResults = () => resultGroups().recent;
+  const earlierResults = () => resultGroups().earlier;
+  const shownRecentResults = () => expanded() ? recentResults() : recentResults().slice(0, attentionPageSize);
+  const shownEarlierResults = () => expanded() ? earlierResults() : earlierResults().slice(0, attentionPageSize);
   const budgetText = () => {
     const budget = model().budget;
     return budget.selectedIds.length > 0
@@ -166,7 +176,7 @@ export function AttentionQueue(props: {
   const hidden = () =>
     Math.max(0, followUps().length - attentionPageSize) +
     Math.max(0, model().totalDecisions - decisions().length) +
-    Math.max(0, model().totalResults - results().length);
+    Math.max(0, model().totalResults - shownRecentResults().length - shownEarlierResults().length);
   const error = () => store.attentionError();
   const recordAction = (entry: AttentionEntry, action: "read" | "open" | "decide" | "defer") => {
     const workspace = store.workspaceId();
@@ -375,17 +385,39 @@ export function AttentionQueue(props: {
             </Each>
           </View>
         </If>
-        <If when={results().length > 0}>
+        <If when={shownRecentResults().length > 0}>
+          <View testID="attention-away" class="flex-col gap-0.5">
+            <View class="flex-row items-center gap-2 px-2 pb-0.5">
+              <Text testID="attention-away-label" class="flex-1 text-(--size-caption) font-semibold text-ink">
+                {t("attention.awayResults")}
+              </Text>
+              <Text testID="attention-away-count" class="text-(--size-caption) tabular-nums text-subtle">
+                {String(recentResults().length)}
+              </Text>
+            </View>
+            <Each of={shownRecentResults()} key={(entry) => `${entry.id}:${entry.versionKey}`}>
+              {(entry) => (
+                <AttentionRow
+                  store={store}
+                  entry={entry}
+                  onOpen={() => openResult(entry())}
+                  onLater={() => defer(entry())}
+                />
+              )}
+            </Each>
+          </View>
+        </If>
+        <If when={shownEarlierResults().length > 0}>
           <View testID="attention-ready" class="flex-col gap-0.5">
             <View class="flex-row items-center gap-2 px-2 pb-0.5">
               <Text testID="attention-ready-label" class="flex-1 text-(--size-caption) font-semibold text-ink">
-                {model().reentry?.recentRows ? t("attention.awayResults") : t("attention.digest")}
+                {recentResults().length > 0 ? t("attention.earlier") : t("attention.digest")}
               </Text>
               <Text testID="attention-ready-count" class="text-(--size-caption) tabular-nums text-subtle">
-                {String(model().reentry?.recentRows || model().totalResults)}
+                {String(earlierResults().length)}
               </Text>
             </View>
-            <Each of={results()} key={(entry) => `${entry.id}:${entry.versionKey}`}>
+            <Each of={shownEarlierResults()} key={(entry) => `${entry.id}:${entry.versionKey}`}>
               {(entry) => (
                 <AttentionRow
                   store={store}

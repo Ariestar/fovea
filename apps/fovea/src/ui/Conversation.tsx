@@ -526,7 +526,7 @@ export function Conversation(props: ConversationProps) {
           <Press
             testID="return-note-clear"
             label={t("a11y.clearReturnNote")}
-            onPress={() => store.clearReturnNote()}
+            onPress={() => void store.clearReturnNote()}
             class="w-7 h-7 rounded-(--radius-control)"
           >
             <Glyph mark="×" />

@@ -25,6 +25,7 @@ export interface TopbarProps {
   onOpenThink: () => void;
   onOpenStash: () => void;
   onOpenDirective: () => void;
+  onOpenReturnNote: () => void;
 }
 
 export function Topbar(props: TopbarProps) {
@@ -125,6 +126,14 @@ export function Topbar(props: TopbarProps) {
             </View>
 
             <If when={props.compact || !props.sidebarVisible}>
+              <IconButton
+                testID="top-return-note"
+                mark="◷"
+                label={t("dialog.returnNote.title")}
+                selected={Boolean(store.horizon())}
+                disabled={!online() || !store.conversation()}
+                onPress={props.onOpenReturnNote}
+              />
               <IconButton
                 testID="top-search"
                 mark="⌕"

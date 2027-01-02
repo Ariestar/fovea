@@ -417,11 +417,8 @@ test("a return note is stored for the branch and shown above the transcript", as
   const app = await open(ENTRY, { width: 1200, height: 840, platform: "windows", clock: {}, colorScheme: "light" });
   await connect(app);
   await app.waitUntil(() => joined(app).includes("先说结果：三条分支已经合并"));
-  await app.keyboard.press("mod+k");
-  await app.waitFor("id:command-palette");
-  for (const char of "return") await app.keyboard.press(char);
-  await app.waitFor("id:command-return-note");
-  await app.keyboard.press("enter");
+  await app.waitFor("id:open-return-note");
+  await app.press("id:open-return-note");
   await app.waitFor("id:return-note-input");
   await app.type("id:return-note-input", "先确认权限边界，再看发布清单");
   await app.type("id:return-note-return-at", "25:00");
@@ -452,8 +449,19 @@ test("a return note is stored for the branch and shown above the transcript", as
   await app.waitUntil(() => !app.shows("id:return-note-input"));
   await app.press("id:return-note-clear");
   await app.waitFor("id:return-note", { state: "gone" });
+  await app.waitFor("id:attention-intent", { state: "gone" });
+  expect(app.shows("id:attention-horizon-label")).toBe(true);
   await app.press("id:attention-horizon-clear");
   await app.waitFor("id:attention-horizon-label", { state: "gone" });
+});
+
+test("compact topbar opens the return note and horizon dialog", async () => {
+  const app = await open(ENTRY, { width: 880, height: 840, platform: "windows" });
+  await connect(app);
+  await app.waitFor("id:top-return-note");
+  await app.press("id:top-return-note");
+  await app.waitFor("id:return-note-input");
+  await app.waitFor("id:return-note-return-at");
 });
 
 test("streamed agent thoughts stay collapsed until the user expands them", async () => {

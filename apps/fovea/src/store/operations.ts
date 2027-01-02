@@ -143,7 +143,7 @@ export interface StoreOperations {
   agentConfigOverrides(this: FoveaStore): Record<string, string>;
   returnNote(this: FoveaStore): string | null;
   setReturnNote(this: FoveaStore, text: string): void;
-  clearReturnNote(this: FoveaStore): void;
+  clearReturnNote(this: FoveaStore): Promise<void>;
   setSidebarWidth(this: FoveaStore, width: number): void;
   setRightWidth(this: FoveaStore, width: number): void;
   clearReturnNotes(this: FoveaStore): void;
@@ -449,7 +449,13 @@ export const storeOperations: StoreOperations = {
   }
 
 ,
-  clearReturnNote(this: FoveaStore): void {
+  async clearReturnNote(this: FoveaStore): Promise<void> {
+    const key = this.key();
+    const horizon = this.horizon();
+    if (horizon?.intent) {
+      const updated = await this.setHorizon(horizon.returnAt, horizon.reserveSeconds, null);
+      if (!updated || key !== this.key()) return;
+    }
     this.setReturnNote("");
   }
 
