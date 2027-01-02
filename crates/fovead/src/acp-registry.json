@@ -1,0 +1,203 @@
+[
+  {
+    "id": "amp-acp",
+    "name": "Amp",
+    "bin": "amp-acp",
+    "args": []
+  },
+  {
+    "id": "antigravity-acp",
+    "name": "Google Antigravity",
+    "bin": "antigravity",
+    "args": [
+      "acp",
+      "--process-per-session"
+    ]
+  },
+  {
+    "id": "auggie",
+    "name": "Auggie CLI",
+    "bin": "auggie",
+    "args": [
+      "--acp"
+    ]
+  },
+  {
+    "id": "autohand",
+    "name": "Autohand Code",
+    "bin": "autohand",
+    "args": [
+      "--acp"
+    ]
+  },
+  {
+    "id": "cline",
+    "name": "Cline",
+    "bin": "cline",
+    "args": [
+      "--acp"
+    ]
+  },
+  {
+    "id": "codebuddy-code",
+    "name": "Codebuddy Code",
+    "bin": "codebuddy-code",
+    "args": [
+      "--acp"
+    ]
+  },
+  {
+    "id": "cortex-code",
+    "name": "Cortex Code",
+    "bin": "cortex",
+    "args": [
+      "acp",
+      "serve"
+    ]
+  },
+  {
+    "id": "corust-agent",
+    "name": "Corust Agent",
+    "bin": "corust-agent-acp",
+    "args": []
+  },
+  {
+    "id": "crow-cli",
+    "name": "crow-cli",
+    "bin": "crow-cli",
+    "args": [
+      "acp"
+    ]
+  },
+  {
+    "id": "deepagents",
+    "name": "DeepAgents",
+    "bin": "deepagents-acp",
+    "args": []
+  },
+  {
+    "id": "devin",
+    "name": "Devin",
+    "bin": "devin",
+    "args": [
+      "acp"
+    ]
+  },
+  {
+    "id": "dimcode",
+    "name": "DimCode",
+    "bin": "dimcode",
+    "args": [
+      "acp"
+    ]
+  },
+  {
+    "id": "glm-acp-agent",
+    "name": "GLM Agent",
+    "bin": "glm-acp-agent",
+    "args": []
+  },
+  {
+    "id": "grok-build",
+    "name": "Grok Build",
+    "bin": "grok",
+    "args": [
+      "agent",
+      "stdio"
+    ]
+  },
+  {
+    "id": "harn",
+    "name": "Harn",
+    "bin": "harn",
+    "args": [
+      "serve",
+      "acp"
+    ]
+  },
+  {
+    "id": "junie",
+    "name": "Junie",
+    "bin": "junie",
+    "args": [
+      "--acp=true"
+    ]
+  },
+  {
+    "id": "kilo",
+    "name": "Kilo",
+    "bin": "kilo",
+    "args": [
+      "acp"
+    ]
+  },
+  {
+    "id": "kimchi",
+    "name": "Kimchi",
+    "bin": "kimchi",
+    "args": [
+      "--mode",
+      "acp"
+    ]
+  },
+  {
+    "id": "kimi",
+    "name": "Kimi CLI (Legacy)",
+    "bin": "kimi",
+    "args": [
+      "acp"
+    ]
+  },
+  {
+    "id": "kiro",
+    "name": "Kiro CLI",
+    "bin": "kiro-cli",
+    "args": [
+      "acp"
+    ]
+  },
+  {
+    "id": "mistral-vibe",
+    "name": "Mistral Vibe",
+    "bin": "vibe-acp",
+    "args": []
+  },
+  {
+    "id": "muse-code",
+    "name": "Muse Code",
+    "bin": "muse",
+    "args": [
+      "acp"
+    ]
+  },
+  {
+    "id": "pi-acp",
+    "name": "pi ACP",
+    "bin": "pi-acp",
+    "args": []
+  },
+  {
+    "id": "qoder",
+    "name": "Qoder CLI",
+    "bin": "qodercli",
+    "args": [
+      "--acp"
+    ]
+  },
+  {
+    "id": "stakpak",
+    "name": "Stakpak",
+    "bin": "stakpak",
+    "args": [
+      "acp"
+    ]
+  },
+  {
+    "id": "vtcode",
+    "name": "VT Code",
+    "bin": "vtcode",
+    "args": [
+      "acp"
+    ]
+  }
+]

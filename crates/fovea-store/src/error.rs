@@ -32,6 +32,18 @@ pub enum StoreError {
     #[error("message not found: {0}")]
     MessageNotFound(String),
 
+    /// The requested project does not exist in the given Home.
+    #[error("project not found: {0}")]
+    ProjectNotFound(String),
+
+    /// The requested agent profile does not exist in the given Home.
+    #[error("agent not found: {0}")]
+    AgentNotFound(String),
+
+    /// The requested run does not exist in the given Home.
+    #[error("run not found: {0}")]
+    RunNotFound(String),
+
     /// Import would overwrite an existing Home (same ID or existing directory).
     #[error("home conflict: {0}")]
     HomeConflict(String),
@@ -57,8 +69,11 @@ pub enum StoreError {
     ExportTargetExists(PathBuf),
 
     /// A Home database is missing, uses an unsupported schema, or contradicts the catalog.
-    #[error("corrupt home {home_id}: {reason}")]
-    CorruptHome { home_id: String, reason: String },
+    #[error("corrupt home {workspace_id}: {reason}")]
+    CorruptHome {
+        workspace_id: String,
+        reason: String,
+    },
 }
 
 impl StoreError {

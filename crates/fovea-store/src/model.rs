@@ -9,9 +9,13 @@ use uuid::Uuid;
 pub(crate) const ID_HOME_PREFIX: &str = "home_";
 pub(crate) const ID_LINE_PREFIX: &str = "line_";
 pub(crate) const ID_MESSAGE_PREFIX: &str = "msg_";
+pub(crate) const ID_MERGE_PREFIX: &str = "merge_";
+pub(crate) const ID_PROJECT_PREFIX: &str = "project_";
+pub(crate) const ID_AGENT_PREFIX: &str = "agent_";
 
 const MAX_NAME_CHARS: usize = 200;
 const MAX_TITLE_CHARS: usize = 500;
+const MAX_MERGE_SUMMARY_CHARS: usize = 2000;
 
 /// A Home: the top-level isolation and migration unit.
 ///
@@ -50,6 +54,34 @@ pub struct Message {
     pub seq: u64,
     pub role: MessageRole,
     pub content: String,
+    pub created_at: String,
+}
+
+/// One message matched by a Home-scoped content search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageSearchHit {
+    pub conversation_id: String,
+    pub message_id: String,
+    pub line_title: String,
+    pub role: MessageRole,
+    pub content: String,
+    pub created_at: String,
+}
+
+/// A manual merge record: selected conclusions from a source line adopted into a target line.
+///
+/// A merge record is only an audit trail. Writing one never changes, moves, or deletes the
+/// source line, the target line, or any message. `message_ids` is an ordered, duplicate-free
+/// selection of messages that belong to `source_line_id`; it may be empty for a
+/// summary-only merge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MergeRecord {
+    pub id: String,
+    pub source_line_id: String,
+    pub target_line_id: String,
+    pub summary: String,
+    pub message_ids: Vec<String>,
     pub created_at: String,
 }
 
@@ -98,6 +130,181 @@ impl FromStr for MessageRole {
     }
 }
 
+/// A project folder bound to a Home.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub created_at: String,
+}
+
+/// A configured coding agent profile owned by a Home.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentProfile {
+    pub id: String,
+    pub name: String,
+    pub executable: String,
+    pub args: Vec<String>,
+    pub project_id: Option<String>,
+    pub model: Option<String>,
+    pub created_at: String,
+}
+
+fn is_initial_generation(value: &u32) -> bool {
+    *value == 0
+}
+
+/// One referenced project attached to a conversation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectReference {
+    pub project_id: String,
+    /// `"read_only"` (default) or `"writable"` after explicit authorization.
+    pub access: String,
+}
+
+impl ProjectReference {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.project_id.trim().is_empty() {
+            return Err("reference project id must not be empty".to_string());
+        }
+        if !matches!(self.access.as_str(), "read_only" | "writable") {
+            return Err(format!("unsupported reference access {:?}", self.access));
+        }
+        Ok(())
+    }
+}
+
+/// Per-conversation execution binding: project, worktree, projects in context, and agent overrides.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationScope {
+    pub line_id: String,
+    pub project_id: Option<String>,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
+    /// True only when the worktree was created by Fovea's isolate flow, as
+    /// opposed to an existing worktree selected explicitly by the user.
+    #[serde(default)]
+    pub worktree_isolated: bool,
+    #[serde(default)]
+    pub reference_projects: Vec<ProjectReference>,
+    /// Monotonically changes when the workspace binding changes, including A → B → A.
+    #[serde(default, skip_serializing_if = "is_initial_generation")]
+    pub workspace_generation: u32,
+    pub agent_id: Option<String>,
+    pub model: Option<String>,
+}
+
+/// One durable daemon-owned queued prompt. `request_json` freezes the target.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueuedPromptRecord {
+    pub id: String,
+    pub line_id: String,
+    pub request_json: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub created_at: String,
+}
+
+/// Persisted ACP session id for one `(conversation, agent, cwd)` triple.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSession {
+    pub conversation_id: String,
+    pub agent_id: String,
+    pub cwd: String,
+    pub session_id: String,
+    pub updated_at: String,
+}
+
+/// Lifecycle of one persisted agent run.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RunStatus {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+impl RunStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    pub(crate) fn parse_db(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(Self::Running),
+            "completed" => Some(Self::Completed),
+            "failed" => Some(Self::Failed),
+            "cancelled" => Some(Self::Cancelled),
+            "interrupted" => Some(Self::Interrupted),
+            _ => None,
+        }
+    }
+}
+
+/// Persisted run summary: user/assistant message links, tool/plan snapshots and outcome.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RunRecord {
+    pub id: String,
+    pub line_id: String,
+    pub user_message_id: String,
+    pub assistant_message_id: Option<String>,
+    pub agent_id: String,
+    pub model: Option<String>,
+    pub status: RunStatus,
+    pub error: Option<String>,
+    pub text: String,
+    /// JSON array of tool call snapshots (the store validates it is valid JSON).
+    pub tools: String,
+    /// JSON array of plan entries, or None when the agent never sent a plan.
+    pub plan: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+pub(crate) fn new_project_id() -> String {
+    format!("{ID_PROJECT_PREFIX}{}", Uuid::new_v4())
+}
+
+pub(crate) fn new_agent_id() -> String {
+    format!("{ID_AGENT_PREFIX}{}", Uuid::new_v4())
+}
+
+pub(crate) fn validate_project_path(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("project path must not be empty".to_string());
+    }
+    if !std::path::Path::new(path).is_absolute() {
+        return Err("project path must be absolute".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_agent_executable(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("agent executable must not be empty".to_string());
+    }
+    if !std::path::Path::new(path).is_absolute() {
+        return Err("agent executable must be absolute".to_string());
+    }
+    Ok(())
+}
+
 pub(crate) fn new_home_id() -> String {
     format!("{ID_HOME_PREFIX}{}", Uuid::new_v4())
 }
@@ -108,6 +315,10 @@ pub(crate) fn new_line_id() -> String {
 
 pub(crate) fn new_message_id() -> String {
     format!("{ID_MESSAGE_PREFIX}{}", Uuid::new_v4())
+}
+
+pub(crate) fn new_merge_id() -> String {
+    format!("{ID_MERGE_PREFIX}{}", Uuid::new_v4())
 }
 
 pub(crate) fn now_rfc3339() -> String {
@@ -124,6 +335,10 @@ pub(crate) fn validate_line_id(id: &str) -> Result<(), String> {
 
 pub(crate) fn validate_message_id(id: &str) -> Result<(), String> {
     validate_prefixed_uuid(id, ID_MESSAGE_PREFIX)
+}
+
+pub(crate) fn validate_merge_id(id: &str) -> Result<(), String> {
+    validate_prefixed_uuid(id, ID_MERGE_PREFIX)
 }
 
 fn validate_prefixed_uuid(id: &str, prefix: &str) -> Result<(), String> {
@@ -146,6 +361,10 @@ pub(crate) fn validate_home_name(name: &str) -> Result<(), String> {
 
 pub(crate) fn validate_line_title(title: &str) -> Result<(), String> {
     validate_text("line title", title, MAX_TITLE_CHARS)
+}
+
+pub(crate) fn validate_merge_summary(summary: &str) -> Result<(), String> {
+    validate_text("merge summary", summary, MAX_MERGE_SUMMARY_CHARS)
 }
 
 pub(crate) fn validate_message_content(content: &str) -> Result<(), String> {
@@ -173,13 +392,16 @@ pub(crate) fn validate_timestamp(value: &str) -> Result<(), String> {
 
 /// Checks syntax and uniqueness of a line's selected context IDs.
 pub(crate) fn validate_selected_context(ids: &[String]) -> Result<(), String> {
+    validate_unique_message_ids("selected context", ids)
+}
+
+/// Checks message ID syntax and rejects duplicates within one ordered selection.
+pub(crate) fn validate_unique_message_ids(field: &str, ids: &[String]) -> Result<(), String> {
     let mut seen = HashSet::new();
     for id in ids {
         validate_message_id(id)?;
         if !seen.insert(id.as_str()) {
-            return Err(format!(
-                "selected context lists message {id} more than once"
-            ));
+            return Err(format!("{field} lists message {id} more than once"));
         }
     }
     Ok(())

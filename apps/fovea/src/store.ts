@@ -1,26 +1,51 @@
-import { batch, signal } from "nsh";
+import { ModelCatalog } from "./runtime/model-catalog";
+import { selectedStyles, type ChatWidth, type Scheme } from "./theme";
+import { Notifications, batch, signal } from "nsh";
+import { currentWindow, isAvailable as hasDesktop } from "nsh/desktop";
 import { FoveaClient, frameId } from "./client";
-import type { RunEvent } from "./protocol";
+import type {
+  RunEvent,
+  TerminalEvent,
+  TerminalExitEvent,
+} from "./protocol";
 import type { TransportConfig, TransportLike } from "./protocol";
+import { ConnectionRuntime } from "./connection";
+import type { ConnectionState, ReconnectOptions } from "./connection";
+export type { ConnectionState } from "./connection";
 import {
   contextMessages,
   conversationKey,
   conversationTree,
+  findInstruction,
   isAncestor,
   mergeWithPending,
   newestFirst,
   titleFromText,
   toAgent,
+  toAttention,
   toConversation,
-  toHome,
-  toMessage,
+  toInstruction,
+  toMerge,
+  toMergeList,
+  toMessageSearchHits,
+  toPersistedRun,
+  toProject,
+  toScopeFields,
+  withInstruction,
 } from "./model";
 import type {
   AgentInfo,
+  AcceptanceCriterion,
+  AttentionSnapshot,
   ChatMessage,
   Conversation,
-  HomeInfo,
+  ConversationMerge,
+  InstructionView,
+  MessageSearchHit,
   PendingMessage,
+  PersistedRun,
+  ProjectInfo,
+  ProjectReference,
   ReadingPosition,
   Run,
   RunNote,
@@ -28,709 +53,668 @@ import type {
 } from "./model";
 import type { ThemeMode, UiPrefs } from "./persistence";
 import { savePrefs, stashItem } from "./persistence";
+import { t } from "nsh/i18n";
+import { TerminalRuntime } from "./runtime/terminal";
+import { PreferencesRuntime } from "./runtime/preferences";
+import { WorkspaceRuntime } from "./runtime/workspace";
+import { storeOperations } from "./store/operations";
+import { NotificationPolicy } from "./store/notification-policy";
+import {
+  parseAgents,
+  parseProjects,
+  parseConversations,
+  draftSlotKey,
+  parseDetectedAgents,
+  toAgentProbe,
+  messageOf,
+  titleOfRun,
+} from "./store/parse";
+import { RunRuntime, parseActiveRun } from "./runtime/runs";
+import {
+  PromptQueueRuntime,
+  buildPromptRequest,
+  createQueuedPrompt,
+  diffPromptTarget,
+} from "./runtime/prompt-queue";
+import { CapabilityRuntime, capabilityScopeKey } from "./runtime/capabilities";
+import type { CapabilityScope } from "./runtime/capabilities";
+import { workspaceScopeOf } from "./runtime/scope";
+import type { DockPanel } from "./runtime/dock";
+import type { WorkspaceScope } from "./runtime/scope";
+import {
+  mergeLatestById,
+  parseHistoryPage,
+  parseMessageItem,
+  parseRunItem,
+  parseTextChunk,
+  prependOlder,
+} from "./history";
+import type {
+  HistoryCursorState,
+  MessageContentRef,
+  RawHistoryPage,
+  RunContentRef,
+} from "./history";
+import type {
+  SendOutcome,
+  QueuedPrompt,
+  QueuedPromptTarget,
+  PendingPermissionRequest,
+  BranchContext,
+  ReentryState,
+  InstructionCreateInput,
+  InstructionResult,
+  MergeResult,
+  TerminalStatus,
+  TerminalSession,
+  AgentCommand,
+  ProjectProbe,
+  DetectedAgent,
+  AgentProbe,
+  AgentIntegrations,
+  AgentConfigOption,
+  AgentModeOption,
+  AgentModelConfig,
+  StoreOptions,
+} from "./store/types";
 
-export type ConnectionState = "offline" | "connecting" | "online" | "error";
-export type SendOutcome = "prompted" | "recorded" | "stashed" | "busy" | "ignored";
-
-export interface BranchContext {
-  parentId: string;
-  parentTitle: string;
-  picked: ChatMessage[];
-  missing: number;
-}
-
-export interface ReentryState {
-  key: string;
-  seenCount: number;
-  total: number;
-  at: number;
-}
-
-export interface StoreOptions {
-  connect(config: TransportConfig): TransportLike;
-  prefs: UiPrefs;
-  persist?(prefs: UiPrefs): void;
-  now?(): number;
-}
+export * from "./store/types";
+type StoreOperations = typeof storeOperations;
+export interface FoveaStore extends StoreOperations {}
 
 export class FoveaStore {
   readonly connection = signal<ConnectionState>("offline");
   readonly connectionError = signal<string | null>(null);
+  readonly localDaemon = signal<{
+    state: "idle" | "starting" | "online" | "failed";
+    detail: string | null;
+  }>({ state: "idle", detail: null });
   readonly endpoint = signal("");
-  readonly homes = signal<HomeInfo[]>([]);
-  readonly homeId = signal<string | null>(null);
+  readonly workspaceId = signal<string | null>(null);
   readonly agents = signal<AgentInfo[]>([]);
+  readonly projects = signal<ProjectInfo[]>([]);
   readonly conversations = signal<Conversation[]>([]);
+  readonly draftTitle = signal("");
+  readonly draftParentId = signal<string | null>(null);
+  /** Messages selected when a branch draft was opened from the transcript. */
+  readonly draftContextIds = signal<string[]>([]);
   readonly conversationId = signal<string | null>(null);
   readonly messages = signal<Record<string, ChatMessage[]>>({});
+  /** Cursor state for lazy-loading older message history per conversation. */
+  readonly messageHistory = signal<Record<string, HistoryCursorState>>({});
   readonly pendingMessages = signal<Record<string, PendingMessage[]>>({});
-  readonly runs = signal<Record<string, Run>>({});
+  readonly runRuntime = new RunRuntime();
+  /** Active runs indexed by run id; several Agents may run in one conversation. */
+  readonly runs = this.runRuntime.runs;
   readonly notes = signal<Record<string, RunNote[]>>({});
+  readonly promptQueue = new PromptQueueRuntime();
+  readonly pendingQueueAcks = new Set<string>();
+  /** Follow-ups waiting for the conversation's active runs to finish. */
+  readonly queued = this.promptQueue.queued;
   readonly branchContexts = signal<Record<string, BranchContext>>({});
   readonly reentry = signal<ReentryState | null>(null);
-  readonly drafts = signal<Record<string, string>>({});
-  readonly stash = signal<StashItem[]>([]);
-  readonly theme = signal<ThemeMode>("system");
+  /** Latest `attention.list` snapshot for the open Home; null until real data arrives. */
+  readonly attention = signal<AttentionSnapshot | null>(null);
+  readonly attentionError = signal<string | null>(null);
+  /** Persisted branch merges by target conversation key (`home:conversation`). */
+  readonly merges = signal<Record<string, ConversationMerge[]>>({});
+  readonly snoozed = signal<string[]>([]);
+  readonly workbench = new WorkspaceRuntime({
+    client: () => this.client,
+    agent: () => this.agent(),
+    target: (id) => this.workspaceTarget(id),
+    key: () => this.terminalScopeKey(),
+    tab: () => this.rightTab(),
+    onScope: (generation, worktreeBranch) => {
+      const conversationId = this.conversationId();
+      if (!conversationId) return;
+      this.conversations.update((list) =>
+        list.map((item) =>
+          item.id === conversationId
+            ? { ...item, workspaceGeneration: generation, worktreeBranch }
+            : item,
+        ),
+      );
+    },
+  });
+  readonly terminalRuntime = new TerminalRuntime({
+    client: () => this.client,
+    workspaceId: () => this.workspaceId(),
+    agentId: () => this.agent()?.id ?? null,
+    target: (id) => this.workspaceTarget(id),
+    scope: () => this.terminalScopeKey(),
+    onNotice: (message) => this.showNotice(message),
+  });
+  get terminals() { return this.terminalRuntime.terminals; }
+  get activeTerminal() { return this.terminalRuntime.activeTerminal; }
+  dismissedAgents = new Set<string>();
+  private notificationPolicy = new NotificationPolicy();
+  /** Conversation message content matches for the sidebar search query. */
+  readonly messageSearch = signal<MessageSearchHit[]>([]);
+  /** Message the transcript should reveal after a content-search jump. */
+  readonly focusedMessageId = signal<string | null>(null);
+  /** Last transcript message that received keyboard focus. */
+  readonly lastFocusedMessageId = signal<string | null>(null);
+  readonly evidenceRunId = signal<string | null>(null);
+  readonly messageSearching = signal(false);
+  readonly persistedRuns = signal<Record<string, PersistedRun[]>>({});
+  /** Cursor state for lazy-loading older persisted runs per conversation. */
+  readonly branchHistoryErrors = signal<Record<string, string>>({});
+  readonly runHistory = signal<Record<string, HistoryCursorState>>({});
+  readonly draftProjectId = signal<string | null>(null);
+  readonly draftIsolateWorktree = signal(false);
+  readonly draftWorktree = signal<{ path: string; branch: string } | null>(null);
+  readonly draftReferences = signal<ProjectReference[]>([]);
+  readonly draftModel = signal<string | null>(null);
+  /** Active tab of the right panel (Context / Files / Git / Terminal). */
+  readonly rightTab = signal<"overview" | "files" | "git" | "terminal" | "preview">("overview");
+  /** Global attention spotlight; peripheral surfaces dim while active. */
+  readonly spotlight = signal(false);
+  /** Full-page pull request detail opened from the workspace overview or Git tab. */
+  readonly prDetailOpen = signal(false);
+  /** Panel temporarily maximized over the entire main window. */
+  readonly maximizedDock = signal<DockPanel | null>(null);
+  readonly capabilities: CapabilityRuntime;
+  /** Agent-reported model selectors learned from live ACP sessions. */
+  get agentModelConfigs() {
+    return this.capabilities.configs;
+  }
+  /** Slash commands advertised by each concrete ACP session/scope. */
+  get agentCommands() {
+    return this.capabilities.commands;
+  }
+  /** Per-conversation non-model Agent session config selections. */
+  readonly agentConfig = signal<Record<string, Record<string, string>>>({});
+  /** Per-conversation ACP session mode selections. */
+  readonly agentMode = signal<Record<string, string>>({});
+  /** Saved "look here first" notes per conversation key. */
+  readonly returnNotes = signal<Record<string, string>>({});
+  /** Last explicit executable probe result per Agent. */
+  readonly agentProbes = signal<Record<string, AgentProbe>>({});
+  /** System-level MCP servers and skills discovered for each Agent. */
+  readonly agentIntegrations = signal<Record<string, AgentIntegrations>>({});
+  /** Last explicit directory probe result per Project. */
+  readonly projectProbes = signal<Record<string, ProjectProbe>>({});
+  /** Known ACP adapters detected on PATH for quick onboarding. */
+  readonly detectedAgents = signal<DetectedAgent[]>([]);
+  /** Workspaces whose automatic Agent discovery is already in flight. */
+  readonly provisioningAgents = new Set<string>();
+  readonly detectingAgents = signal(false);
+  readonly agentSelection = signal<string | null>(null);
   readonly notice = signal<string | null>(null);
 
+  readonly modelCatalog: ModelCatalog;
+  readonly agentSettingsRequested = signal(false);
+  readonly defaultAgents = signal<Record<string,string>>({});
+  setDefaultAgent(id: string) {
+    const workspace = this.workspaceId();
+    if (!workspace || !this.agents().some((agent) => agent.id === id)) return;
+    this.prefs.defaultAgentByWorkspace = {...this.defaultAgents(), [workspace]:id};
+    this.defaultAgents.set(this.prefs.defaultAgentByWorkspace);
+    this.touch();
+  }
+  readonly preferences: PreferencesRuntime;
+  get styles() { return this.preferences.styles; }
+  get theme() { return this.preferences.theme; }
+  get chatWidth() { return this.preferences.chatWidth; }
+  get attentionDeferred() { return this.preferences.attentionDeferred; }
+  get attentionRead() { return this.preferences.attentionRead; }
+
+  get showComposerContext() { return this.preferences.showComposerContext; }
+  get notificationsEnabled() { return this.preferences.notificationsEnabled; }
+  get readingPositionCount() { return this.preferences.readingPositionCount; }
+  get sidebarWidth() { return this.preferences.sidebarWidth; }
+  get rightWidth() { return this.preferences.rightWidth; }
+  get workspaceTreeHeight() { return this.preferences.workspaceTreeHeight; }
+  get gitDiffLayout() { return this.preferences.gitDiffLayout; }
+  get gitIgnoreWhitespace() { return this.preferences.gitIgnoreWhitespace; }
+  get dockLayout() { return this.preferences.dockLayout; }
+  get dockLayouts() { return this.preferences.layouts; }
+  get activeDockLayoutId() { return this.preferences.activeLayoutId; }
+  get drafts() { return this.preferences.drafts; }
+  get stash() { return this.preferences.stash; }
   private readonly options: StoreOptions;
-  private prefs: UiPrefs;
-  private client: FoveaClient | null = null;
-  private offRun: (() => void) | null = null;
-  private session = 0;
-  private homeVersion = 0;
-  private refreshVersion: Record<string, number> = {};
+  readonly runtime: ConnectionRuntime;
+  prefs: UiPrefs;
+  workspaceVersion = 0;
+  refreshVersion: Record<string, number> = {};
+  historyVersion: Record<string, number> = {};
+  runHistoryVersion: Record<string, number> = {};
+  readonly resolvingMessages = new Set<string>();
+  readonly resolvingRuns = new Set<string>();
+  mergeVersion: Record<string, number> = {};
+  attentionVersion = 0;
+  private messageSearchVersion = 0;
   private noticeToken = 0;
+  readonly runCapabilityKeys = new Map<string, string>();
 
   constructor(options: StoreOptions) {
     this.options = options;
     this.prefs = options.prefs;
+    this.modelCatalog = new ModelCatalog(this);
+    this.defaultAgents.set(options.prefs.defaultAgentByWorkspace);
+    this.preferences = new PreferencesRuntime(options.prefs,
+      () => this.touch(), (message) => this.showNotice(message),
+      () => this.draftKey(), () => this.draft(), () => this.key());
+    this.dismissedAgents = new Set(options.prefs.dismissedAgents);
     this.endpoint.set(options.prefs.url);
-    this.theme.set(options.prefs.theme);
-    this.drafts.set({ ...options.prefs.drafts });
-    this.stash.set(options.prefs.stash.slice());
+    this.agentConfig.set(options.prefs.agentConfigByConversation);
+    this.agentMode.set(options.prefs.agentModeByConversation);
+    this.returnNotes.set(options.prefs.returnNotes);
+    this.capabilities = new CapabilityRuntime(options.prefs.agentCapabilities);
+    this.snoozed.set(options.prefs.snoozed.slice());
+    this.runtime = new ConnectionRuntime(
+      {
+        createTransport: (config) => options.connect(config),
+        initialLoad: (client, session, config) => this.initialLoad(client, session, config),
+        reconnectLoad: (client, session) => this.reconnectLoad(client, session),
+        onState: (state, error) => this.applyConnectionState(state, error),
+        onRunEvent: (event) => this.handleRunEvent(event),
+        onResumeRejected: (runId, message) => this.settleRejectedRun(runId, message),
+        onTerminalEvent: (event) => this.terminalRuntime.handleEvent(event),
+      },
+      options.reconnect,
+    );
+
   }
 
-  // ---------------------------------------------------------------- derived
-
-  home(): HomeInfo | null {
-    const id = this.homeId();
-    return id ? this.homes().find((home) => home.id === id) ?? null : null;
+  get client(): FoveaClient | null {
+    return this.runtime.client;
   }
 
-  conversation(): Conversation | null {
-    const id = this.conversationId();
-    return id ? this.conversations().find((item) => item.id === id) ?? null : null;
+  get session(): number {
+    return this.runtime.session;
   }
 
-  key(homeId?: string | null, conversationId?: string | null): string | null {
-    const home = homeId ?? this.homeId();
-    const conversation = conversationId ?? this.conversationId();
-    return home && conversation ? conversationKey(home, conversation) : null;
+  private workspaceTarget(agentId: string): Record<string, unknown> {
+    const conversationId = this.conversationId();
+    const projectId = this.effectiveProject()?.id ?? null;
+    const worktree = conversationId === null ? this.draftWorktree() : null;
+    return {
+      workspaceId: this.workspaceId(),
+      agentId,
+      ...(conversationId ? {
+        conversationId,
+        expectedProjectId: projectId,
+        workspaceGeneration: this.conversation()?.workspaceGeneration ?? 0,
+      } : { projectId, ...(worktree ? { worktreePath: worktree.path } : {}) }),
+    };
   }
 
-  currentMessages(): ChatMessage[] {
-    const key = this.key();
-    return key ? this.messages()[key] ?? [] : [];
-  }
-
-  /** Server messages plus unconfirmed local echoes for a conversation. */
-  messagesFor(homeId: string, conversationId: string): ChatMessage[] {
-    const key = conversationKey(homeId, conversationId);
-    const server = this.messages()[key] ?? [];
-    const pending = this.pendingMessages()[key] ?? [];
-    return mergeWithPending(server, pending);
-  }
-
-  currentRun(): Run | null {
-    const key = this.key();
-    return key ? this.runs()[key] ?? null : null;
-  }
-
-  runFor(conversationId: string): Run | null {
-    const home = this.homeId();
-    if (!home) return null;
-    return this.runs()[conversationKey(home, conversationId)] ?? null;
-  }
-
-  notesFor(conversationId?: string): RunNote[] {
-    const key = this.key(null, conversationId);
-    return key ? this.notes()[key] ?? [] : [];
-  }
-
-  agent(): AgentInfo | null {
-    const id = this.selectedAgentId();
-    return id ? this.agents().find((agent) => agent.id === id) ?? null : null;
-  }
-
-  selectedAgentId(): string | null {
-    const home = this.homeId();
-    if (!home) return null;
-    const chosen = this.prefs.agentByHome[home];
-    if (chosen === null) return null;
-    if (chosen && this.agents().some((agent) => agent.id === chosen)) return chosen;
-    return this.agents()[0]?.id ?? null;
-  }
-
-  tree() {
-    return conversationTree(this.conversations());
-  }
-
-  unseenCount(conversation: Conversation): number {
-    const home = this.homeId();
-    if (!home) return 0;
-    const key = conversationKey(home, conversation.id);
-    const server = this.messages()[key];
-    if (!server) return 0;
-    const seen = this.prefs.seenCounts[key];
-    if (seen === undefined) return 0;
-    return Math.max(0, server.length - seen);
-  }
-
-  /** Where an unsent draft lives: the open conversation, or a local slot. */
-  draftKey(): string | null {
-    const key = this.key();
-    if (key) return key;
-    const home = this.homeId();
-    return home ? `${home}:~draft` : "local:~draft";
-  }
-
-  draft(): string {
-    const key = this.draftKey();
-    return key ? this.drafts()[key] ?? "" : "";
-  }
-
-  readingPosition(conversationId?: string | null): ReadingPosition | null {
-    const key = this.key(null, conversationId);
-    return key ? this.prefs.readingPositions[key] ?? null : null;
-  }
-
-  // ------------------------------------------------------------- connection
-
-  async connect(url: string, token: string): Promise<boolean> {
-    const cleanUrl = url.trim();
-    const cleanToken = token.trim();
-    if (!cleanUrl) {
-      this.failConnection("请填写 fovead 地址");
-      return false;
+  /** Markdown transcript of the open branch for copying or external handoff. */
+  transcriptMarkdown(): string {
+    const title = this.conversation()?.title ?? "";
+    const messages = this.currentMessages();
+    const lines = [`# ${title}`, ""];
+    if (messages.length === 0) {
+      lines.push(t("store.transcriptEmpty"), "");
+    } else {
+      for (const message of messages) {
+        lines.push(message.role === "user" ? "## 你" : "## Agent", "", message.text.trim(), "");
+      }
     }
-    if (!cleanToken) {
-      this.failConnection("请填写访问令牌");
-      return false;
-    }
-    this.teardown();
-    const session = ++this.session;
-    this.connection.set("connecting");
-    this.connectionError.set(null);
+    return `${lines.join("\n").trimEnd()}\n`;
+  }
+
+  /** Exports the open Home as a self-checking bundle under the daemon data directory. */
+  async exportHomeBundle(outPath?: string): Promise<{
+    path: string;
+    lines: number;
+    messages: number;
+    merges: number;
+    bytes: number;
+  } | null> {
+    const client = this.client;
+    const home = this.workspaceId();
+    if (!client || !home) return null;
     try {
-      const transport = this.options.connect({ url: cleanUrl, token: cleanToken });
-      const client = new FoveaClient(transport);
-      this.client = client;
-      this.offRun = client.onRun((event) => this.handleRunEvent(event));
-      const rawHomes = await client.rpc<unknown[]>("homes.list");
-      if (session !== this.session) return false;
-      const homes = Array.isArray(rawHomes)
-        ? rawHomes.map(toHome).filter((home): home is HomeInfo => home !== null)
-        : [];
-      if (homes.length === 0) throw new Error("这个 fovead 还没有 Home");
-      this.homes.set(homes);
-      this.endpoint.set(cleanUrl);
-      this.prefs.url = cleanUrl;
-      const saved = this.prefs.lastHomeId;
-      const preferred =
-        homes.find((home) => home.id === saved) ??
-        homes.find((home) => home.isDefault) ??
-        homes[0];
-      await this.loadHome(preferred.id, session);
-      if (session !== this.session) return false;
-      this.connection.set("online");
-      this.touch();
+      const raw = await client.rpc<Record<string, unknown>>(
+        "backup.export",
+        outPath ? { workspaceId: home, path: outPath } : { workspaceId: home },
+      );
+      const path = typeof raw.path === "string" ? raw.path : null;
+      if (!path) throw new Error("missing export path");
+      return {
+        path,
+        lines: typeof raw.lines === "number" ? raw.lines : 0,
+        messages: typeof raw.messages === "number" ? raw.messages : 0,
+        merges: typeof raw.merges === "number" ? raw.merges : 0,
+        bytes: typeof raw.bytes === "number" ? raw.bytes : 0,
+      };
+    } catch (error) {
+      this.showNotice(t("settings.storage.exportFailed", { message: messageOf(error) }));
+      return null;
+    }
+  }
+
+  /** Imports one Home bundle into the daemon and refreshes the Home catalog. */
+  async importHomeBundle(path: string): Promise<boolean> {
+    const client = this.client;
+    const clean = path.trim();
+    if (!client || !clean) return false;
+    try {
+      await client.rpc<unknown>("backup.import", { path: clean });
+      await this.reconnectLoad(client, this.session);
+      this.showNotice(t("settings.storage.importDone"));
       return true;
     } catch (error) {
-      if (session !== this.session) return false;
-      this.teardown();
-      this.failConnection(messageOf(error));
+      this.showNotice(t("settings.storage.importFailed", { message: messageOf(error) }));
       return false;
     }
   }
 
-  private failConnection(message: string): void {
-    this.connection.set("error");
-    this.connectionError.set(message);
-  }
-
-  disconnect(): void {
-    this.session += 1;
-    this.teardown();
-    this.connection.set("offline");
-    this.connectionError.set(null);
-  }
-
-  private teardown(): void {
-    if (this.offRun) {
-      this.offRun();
-      this.offRun = null;
-    }
-    if (this.client) {
-      this.client.close();
-      this.client = null;
-    }
-    const active = Object.entries(this.runs());
-    if (active.length > 0) {
-      const notes = { ...this.notes() };
-      const now = this.now();
-      for (const [key, run] of active) {
-        notes[key] = [
-          ...(notes[key] ?? []),
-          {
-            id: frameId("note"),
-            kind: "disconnected",
-            message: `连接断开时「${titleOfRun(run)}」仍在进行，结果未知。`,
-            at: now,
-          },
-        ];
-      }
-      this.notes.set(notes);
-      this.runs.set({});
-      this.pendingMessages.set({});
-    }
-  }
-
-  // ------------------------------------------------------------------ homes
-
-  async selectHome(homeId: string): Promise<void> {
-    if (!this.client || homeId === this.homeId()) return;
-    try {
-      await this.loadHome(homeId, this.session);
-    } catch (error) {
-      this.showNotice(`切换 Home 失败：${messageOf(error)}`);
-    }
-  }
-
-  private async loadHome(homeId: string, session: number): Promise<void> {
+  readonly attentionClientId = frameId("client");
+  async acquireAttentionLease(instructionId: string): Promise<boolean> {
     const client = this.client;
-    if (!client) throw new Error("尚未连接");
-    const version = ++this.homeVersion;
-    const [rawAgents, rawConversations] = await Promise.all([
-      client.rpc<unknown[]>("agents.list", { homeId }),
-      client.rpc<unknown[]>("conversations.list", { homeId }),
-    ]);
-    if (session !== this.session || version !== this.homeVersion) return;
-    const agents = Array.isArray(rawAgents)
-      ? rawAgents
-          .map(toAgent)
-          .filter((agent): agent is AgentInfo => agent !== null)
-          .filter((agent) => !agent.homeId || agent.homeId === homeId)
-      : [];
-    const conversations = Array.isArray(rawConversations)
-      ? rawConversations
-          .map(toConversation)
-          .filter((conversation): conversation is Conversation => conversation !== null)
-      : [];
-    batch(() => {
-      this.homeId.set(homeId);
-      this.agents.set(agents);
-      this.conversations.set(conversations);
-    });
-    this.prefs.lastHomeId = homeId;
-    const savedAgent = this.prefs.agentByHome[homeId];
-    if (savedAgent !== null && !agents.some((agent) => agent.id === savedAgent)) {
-      this.prefs.agentByHome[homeId] = agents[0]?.id ?? null;
-    } else if (savedAgent === undefined) {
-      this.prefs.agentByHome[homeId] = agents[0]?.id ?? null;
-    }
-    const savedConversation = this.prefs.lastConversationByHome[homeId];
-    const target =
-      conversations.find((item) => item.id === savedConversation) ??
-      newestFirst(conversations)[0] ??
-      null;
-    await this.openConversation(target?.id ?? null, { initial: true, session });
-    this.touch();
-  }
-
-  async createHome(name: string): Promise<HomeInfo | null> {
-    const client = this.client;
-    const clean = name.trim();
-    if (!client || !clean) return null;
+    const home = this.workspaceId();
+    if (!client || !home) return false;
     try {
-      const value = await client.rpc<unknown>("homes.create", { name: clean });
-      const home = toHome(value);
-      if (!home) throw new Error("fovead 返回的 Home 无效");
-      const homes = await client.rpc<unknown[]>("homes.list");
-      const list = Array.isArray(homes)
-        ? homes.map(toHome).filter((item): item is HomeInfo => item !== null)
-        : this.homes();
-      this.homes.set(list);
-      await this.loadHome(home.id, this.session);
-      return home;
-    } catch (error) {
-      this.showNotice(`新建 Home 失败：${messageOf(error)}`);
-      return null;
-    }
-  }
-
-  selectAgent(agentId: string | null): void {
-    const home = this.homeId();
-    if (!home) return;
-    this.prefs.agentByHome[home] = agentId;
-    this.touch();
-  }
-
-  // ---------------------------------------------------------- conversations
-
-  async selectConversation(conversationId: string): Promise<void> {
-    if (conversationId === this.conversationId()) return;
-    await this.openConversation(conversationId, { initial: false });
-  }
-
-  private async openConversation(
-    targetId: string | null,
-    options: { initial: boolean; session?: number },
-  ): Promise<void> {
-    const session = options.session ?? this.session;
-    const home = this.homeId();
-    const previousKey = this.key();
-    if (previousKey) {
-      this.markSeen(previousKey);
-    }
-    this.conversationId.set(targetId);
-    this.reentry.set(null);
-    if (!home || !targetId) {
-      this.touch();
-      return;
-    }
-    const key = conversationKey(home, targetId);
-    const conversation = this.conversations().find((item) => item.id === targetId) ?? null;
-    this.prefs.lastConversationByHome[home] = targetId;
-    const needsRefresh = !options.initial || !this.messages()[key];
-    if (needsRefresh) await this.refreshMessages(home, targetId, session);
-    if (session !== this.session) return;
-    const total = this.messages()[key]?.length ?? 0;
-    const seen = this.prefs.seenCounts[key];
-    if (seen !== undefined && total > seen) {
-      this.reentry.set({ key, seenCount: seen, total, at: this.now() });
-    }
-    if (conversation?.parentId) void this.loadBranchContext(conversation, session);
-    this.touch();
-  }
-
-  private markSeen(key: string): void {
-    const count = this.messages()[key]?.length ?? 0;
-    this.prefs.seenCounts[key] = count;
-  }
-
-  clearReentry(): void {
-    const current = this.reentry();
-    if (!current) return;
-    const total = this.messages()[current.key]?.length ?? current.total;
-    this.prefs.seenCounts[current.key] = total;
-    this.reentry.set(null);
-    this.touch();
-  }
-
-  async refreshMessages(
-    homeId: string,
-    conversationId: string,
-    session = this.session,
-  ): Promise<void> {
-    const client = this.client;
-    if (!client) return;
-    const key = conversationKey(homeId, conversationId);
-    const version = (this.refreshVersion[key] ?? 0) + 1;
-    this.refreshVersion[key] = version;
-    try {
-      const raw = await client.rpc<unknown[]>("messages.list", { homeId, conversationId });
-      if (session !== this.session || this.refreshVersion[key] !== version) return;
-      const list = Array.isArray(raw)
-        ? raw.map(toMessage).filter((message): message is ChatMessage => message !== null)
-        : [];
-      batch(() => {
-        this.messages.update((all) => ({ ...all, [key]: list }));
-        // The server now shows what the prompts stored; local echoes can go.
-        this.pendingMessages.update((all) => ({ ...all, [key]: [] }));
+      await client.rpc("attention.lease.acquire", {
+        workspaceId: home,
+        instructionId,
+        clientId: this.attentionClientId,
+        ttlMs: 60_000,
       });
+      await this.loadAttentionLeases();
+      return true;
     } catch (error) {
-      if (session !== this.session) return;
-      this.observeTransport(messageOf(error));
-      this.showNotice(`读取消息失败：${messageOf(error)}`);
+      this.showNotice(messageOf(error));
+      return false;
     }
   }
 
-  /** Creates a blank line or a fork; `null` when the request failed. */
-  async createConversation(input: {
-    title: string;
-    parentId?: string | null;
-    messageIds?: string[];
-  }): Promise<Conversation | null> {
+  async releaseAttentionLease(instructionId: string): Promise<boolean> {
     const client = this.client;
-    const home = this.homeId();
-    const title = input.title.trim();
-    if (!client || !home) {
-      this.showNotice("连接后才能新建分支");
-      return null;
-    }
-    if (!title) {
-      this.showNotice("分支需要一个名字");
-      return null;
-    }
+    const home = this.workspaceId();
+    if (!client || !home) return false;
     try {
-      const params: Record<string, unknown> = { homeId: home, title };
-      if (input.parentId) {
-        params.parentId = input.parentId;
-        params.messageIds = input.messageIds ?? [];
-      }
-      const value = await client.rpc<unknown>("conversations.create", params);
-      const conversation = toConversation(value);
-      if (!conversation) throw new Error("fovead 返回的分支无效");
-      this.conversations.update((list) => [...list, conversation]);
-      await this.openConversation(conversation.id, { initial: true });
-      if (conversation.parentId) this.prefs.seenCounts[conversationKey(home, conversation.id)] = 0;
-      this.touch();
-      return conversation;
+      await client.rpc("attention.lease.release", {
+        workspaceId: home,
+        instructionId,
+        clientId: this.attentionClientId,
+      });
+      await this.loadAttentionLeases();
+      return true;
     } catch (error) {
-      this.showNotice(`新建分支失败：${messageOf(error)}`);
-      return null;
+      this.showNotice(messageOf(error));
+      return false;
     }
   }
 
-  canForkCurrent(): boolean {
-    const conversation = this.conversation();
-    return Boolean(conversation && !conversation.parentId);
-  }
+  readonly attentionDeadlines = signal<Record<string, number>>({});
+  readonly attentionLeases = signal<Record<string, { clientId: string; expiresAt: number }>>({});
 
-  parentOf(conversationId?: string): Conversation | null {
-    const conversation = conversationId
-      ? this.conversations().find((item) => item.id === conversationId) ?? null
-      : this.conversation();
-    if (!conversation?.parentId) return null;
-    return this.conversations().find((item) => item.id === conversation.parentId) ?? null;
-  }
-
-  isBelow(targetId: string): boolean {
-    const current = this.conversationId();
-    if (!current) return false;
-    return isAncestor(this.conversations(), current, targetId);
-  }
-
-  private async loadBranchContext(conversation: Conversation, session: number): Promise<void> {
+  async loadAttentionDeadlines(): Promise<void> {
     const client = this.client;
-    const home = this.homeId();
-    if (!client || !home || !conversation.parentId) return;
-    const parent = this.conversations().find((item) => item.id === conversation.parentId) ?? null;
+    const home = this.workspaceId();
+    if (!client || !home) return;
     try {
-      const raw = await client.rpc<unknown[]>("messages.list", {
-        homeId: home,
-        conversationId: conversation.parentId,
-      });
-      if (session !== this.session) return;
-      const parentMessages = Array.isArray(raw)
-        ? raw.map(toMessage).filter((message): message is ChatMessage => message !== null)
-        : [];
-      const { picked, missing } = contextMessages(parentMessages, conversation.contextMessageIds);
-      const key = conversationKey(home, conversation.id);
-      this.branchContexts.update((all) => ({
-        ...all,
-        [key]: {
-          parentId: conversation.parentId as string,
-          parentTitle: parent?.title ?? "来源对话",
-          picked,
-          missing,
-        },
-      }));
-    } catch {
-      // The origin strip is optional evidence; the conversation still works.
-    }
-  }
-
-  // ------------------------------------------------------------------ events
-
-  private handleRunEvent(event: RunEvent): void {
-    const entry = Object.entries(this.runs()).find(([, run]) => run.id === event.id);
-    if (!entry) return;
-    const [key, run] = entry;
-    if (event.type === "delta") {
-      this.runs.update((all) => {
-        const current = all[key];
-        if (!current || current.id !== event.id) return all;
-        return { ...all, [key]: { ...current, text: current.text + event.text } };
-      });
-      return;
-    }
-    if (event.type === "done") {
-      this.finishRun(key, run, null);
-      return;
-    }
-    if (event.type === "error") {
-      this.finishRun(key, run, event.message);
-    }
-  }
-
-  private finishRun(key: string, run: Run, error: string | null): void {
-    this.runs.update((all) => {
-      const next = { ...all };
-      delete next[key];
-      return next;
-    });
-    if (error) {
-      this.observeTransport(error);
-      // fovea-acp answers a cancel with Event::Error { message: "cancelled" }.
-      // Any other error while cancelling means the cancel did not settle the run.
-      if (run.status === "cancelling" && error === "cancelled") {
-        this.addNote(key, "cancelled", "已取消。");
-      } else if (run.status === "cancelling") {
-        this.addNote(key, "error", `取消未送达：${error}`);
-      } else {
-        this.addNote(key, "error", error);
+      const raw = await client.rpc<unknown[]>("attention.deadline.list", { workspaceId: home });
+      if (client !== this.client || home !== this.workspaceId()) return;
+      const map: Record<string, number> = {};
+      for (const item of Array.isArray(raw) ? raw : []) {
+        const row = item as Record<string, unknown> | null;
+        if (row && typeof row.instructionId === "string" && typeof row.deadlineAt === "number") map[row.instructionId] = row.deadlineAt;
       }
-    }
-    // The refresh clears the local echo once the stored message is visible.
-    void this.refreshMessages(run.homeId, run.conversationId);
+      this.attentionDeadlines.set(map);
+    } catch { /* deadlines are optional metadata */ }
   }
 
-  private addNote(key: string, kind: RunNote["kind"], message: string): void {
-    const note: RunNote = { id: frameId("note"), kind, message, at: this.now() };
-    this.notes.update((all) => ({ ...all, [key]: [...(all[key] ?? []), note] }));
-  }
-
-  dismissNotes(conversationId?: string): void {
-    const key = this.key(null, conversationId);
-    if (!key) return;
-    this.notes.update((all) => ({ ...all, [key]: [] }));
-  }
-
-  // ---------------------------------------------------------------- sending
-
-  async send(text: string): Promise<SendOutcome> {
-    const trimmed = text.trim();
-    if (!trimmed) return "ignored";
-    const home = this.homeId();
-    const scratch = this.draftKey();
-    if (this.connection() !== "online" || !this.client || !home) {
-      const item = stashItem(frameId("stash"), trimmed, "离线");
-      this.stash.update((items) => [item, ...items]);
-      this.prefs.stash = this.stash();
-      if (scratch) this.setDraft(scratch, "");
-      this.touch();
-      this.showNotice("离线：想法已存入本机暂存");
-      return "stashed";
-    }
-    let conversationId = this.conversationId();
-    if (!conversationId) {
-      const created = await this.createConversationForText(trimmed);
-      if (!created) return "ignored";
-      conversationId = created.id;
-    }
-    const activeKey = conversationKey(home, conversationId);
-    if (this.runs()[activeKey]) {
-      this.showNotice("当前回复尚未结束；可取消或先暂存这条想法");
-      return "busy";
-    }
-    if (scratch) this.setDraft(scratch, "");
-    this.setDraft(activeKey, "");
-    const agentId = this.selectedAgentId();
-    if (!agentId) {
-      try {
-        const value = await this.client.rpc<unknown>("messages.add", {
-          homeId: home,
-          conversationId,
-          text: trimmed,
-        });
-        const message = toMessage(value);
-        if (message) {
-          this.messages.update((all) => {
-            const list = all[activeKey] ?? [];
-            return { ...all, [activeKey]: [...list, message] };
-          });
+  async loadAttentionLeases(): Promise<void> {
+    const client = this.client;
+    const home = this.workspaceId();
+    if (!client || !home) return;
+    try {
+      const raw = await client.rpc<unknown[]>("attention.lease.list", { workspaceId: home });
+      if (client !== this.client || home !== this.workspaceId()) return;
+      const map: Record<string, { clientId: string; expiresAt: number }> = {};
+      for (const item of Array.isArray(raw) ? raw : []) {
+        const row = item as Record<string, unknown> | null;
+        if (row && typeof row.instructionId === "string" && typeof row.clientId === "string" && typeof row.expiresAt === "number") {
+          map[row.instructionId] = { clientId: row.clientId, expiresAt: row.expiresAt };
         }
-        return "recorded";
-      } catch (error) {
-        const message = messageOf(error);
-        this.observeTransport(message);
-        this.addNote(activeKey, "error", message);
-        this.showNotice("只记录失败：消息未写入");
-        return "ignored";
+      }
+      this.attentionLeases.set(map);
+    } catch { /* leases are best-effort metadata */ }
+  }
+
+  readonly attentionReceipts = signal<{ id: string; instructionId: string; action: string; version: number }[]>([]);
+
+  async loadAttentionReceipts(): Promise<void> {
+    const client = this.client;
+    const home = this.workspaceId();
+    if (!client || !home) return;
+    try {
+      const raw = await client.rpc<unknown[]>("attention.receipt.list", { workspaceId: home });
+      if (!client || client !== this.client || home !== this.workspaceId()) return;
+      const list = Array.isArray(raw) ? raw : [];
+      this.attentionReceipts.set(
+        list.flatMap((item) => {
+          if (!item || typeof item !== "object") return [];
+          const row = item as Record<string, unknown>;
+          if (typeof row.id !== "string" || typeof row.instructionId !== "string" || typeof row.action !== "string") return [];
+          return [{
+            id: row.id,
+            instructionId: row.instructionId,
+            action: row.action,
+            version: typeof row.version === "number" ? row.version : 0,
+          }];
+        }),
+      );
+    } catch {
+      // Receipts are audit metadata; a connection change can omit them.
+    }
+  }
+
+  readonly runDiffReady = signal<Record<string, boolean>>({});
+  readonly runDiffs = signal<Record<string, string>>({});
+  /** Historical evidence is captured at turn completion, never recomputed against today's files. */
+  async loadRunDiff(runId: string): Promise<void> {
+    const client = this.client;
+    const workspaceId = this.workspaceId();
+    if (!client || !workspaceId || this.runDiffs()[runId] !== undefined) return;
+    try {
+      const result = await client.rpc<{patch: string | null}>("runDiff.get", { workspaceId, runId });
+      if (client !== this.client || this.workspaceId() !== workspaceId || result.patch === null) return;
+      if (typeof result.patch !== "string") throw new Error("Invalid run evidence");
+      this.runDiffs.update((all) => ({ ...all, [runId]: result.patch as string }));
+      this.runDiffReady.update((all) => ({ ...all, [runId]: true }));
+    } catch (error) {
+      if (client === this.client) this.showNotice(t("store.failed.gitDiff", { message: messageOf(error) }));
+    }
+  }
+
+  /** Clears the stored ACP session for this conversation/Agent so the next prompt starts fresh. */
+  async resetAgentSession(conversationId: string, agentId: string): Promise<boolean> {
+    const client = this.client;
+    const home = this.workspaceId();
+    if (!client || !home) return false;
+    try {
+      await client.rpc<unknown>("conversations.resetSession", {
+        workspaceId: home,
+        conversationId,
+        agentId,
+      });
+      if (client !== this.client) return false;
+      this.capabilities.deleteSession(home, conversationId, agentId);
+      this.persistCapabilities();
+      return true;
+    } catch (error) {
+      if (client === this.client) this.showNotice(t("store.failed.resetSession", { message: messageOf(error) }));
+      return false;
+    }
+  }
+
+  /** Opens a branch and asks its transcript to reveal one matched message. */
+  async focusMessageInConversation(conversationId: string, messageId: string): Promise<void> {
+    this.focusedMessageId.set(messageId);
+    if (this.conversationId() !== conversationId) {
+      await this.selectConversation(conversationId);
+    }
+    const home = this.workspaceId();
+    if (home) {
+      await this.ensureMessageLoaded(home, conversationId, messageId);
+    }
+  }
+
+  clearFocusedMessage(): void {
+    this.focusedMessageId.set(null);
+  }
+
+  /** Searches messages across the current Home for a literal string. */
+  async searchMessages(query: string): Promise<void> {
+    const client = this.client;
+    const home = this.workspaceId();
+    if (!client || !home) return;
+    const clean = query.trim();
+    if (clean.length < 2) {
+      this.clearMessageSearch();
+      return;
+    }
+    const version = ++this.messageSearchVersion;
+    this.messageSearching.set(true);
+    this.messageSearch.set([]);
+    try {
+      const raw = await client.rpc<unknown>("conversations.search", {
+        workspaceId: home,
+        query: clean,
+      });
+      if (version !== this.messageSearchVersion || client !== this.client) return;
+      const hits = toMessageSearchHits(raw);
+      if (!hits) throw new Error("conversation search response invalid");
+      this.messageSearch.set(hits);
+    } catch (error) {
+      if (version === this.messageSearchVersion && client === this.client) {
+        this.messageSearch.set([]);
+        this.showNotice(t("store.failed.searchMessages", { message: messageOf(error) }));
+      }
+    } finally {
+      if (version === this.messageSearchVersion && client === this.client) {
+        this.messageSearching.set(false);
       }
     }
-    const agent = this.agents().find((item) => item.id === agentId) ?? null;
-    const runId = frameId("p");
-    const baseline = this.messages()[activeKey]?.length ?? 0;
-    const run: Run = {
-      id: runId,
-      homeId: home,
-      conversationId,
-      agentId,
-      agentName: agent?.name ?? "Agent",
-      userText: trimmed,
-      text: "",
-      status: "streaming",
-      startedAt: this.now(),
-    };
-    batch(() => {
-      this.runs.update((all) => ({ ...all, [activeKey]: run }));
-      this.pendingMessages.update((all) => ({
-        ...all,
-        [activeKey]: [...(all[activeKey] ?? []), { id: runId, text: trimmed, baseline }],
-      }));
-    });
-    this.client.prompt({
-      type: "prompt",
-      id: runId,
-      homeId: home,
-      conversationId,
-      agentId,
-      text: trimmed,
-    });
-    return "prompted";
   }
 
-  private async createConversationForText(text: string): Promise<Conversation | null> {
-    const created = await this.createConversation({ title: titleFromText(text) });
-    return created;
+  clearMessageSearch(): void {
+    this.messageSearchVersion += 1;
+    this.messageSearch.set([]);
+    this.messageSearching.set(false);
   }
 
-  cancelRun(): void {
-    const run = this.currentRun();
-    if (!run || !this.client || run.status === "cancelling") return;
-    this.runs.update((all) => {
-      const current = all[this.key() ?? ""];
-      if (!current) return all;
-      return { ...all, [this.key() ?? ""]: { ...current, status: "cancelling" } };
-    });
-    this.client.cancel(run.id);
+  /** Starts the host-provided interactive CLI as a PTY, without sending shell text. */
+  async startAgentTui(): Promise<string | null> {
+    const home = this.workspaceId();
+    const agent = this.agent();
+    if (!home || !agent) return null;
+    if (!agent.interactive) {
+      this.showNotice(t("store.noTuiCommand", { name: agent.name }));
+      return null;
+    }
+    return this.terminalRuntime.start(home, agent.id, "agent");
   }
 
-  // ------------------------------------------------------------------ prefs
+  terminalScopeKey(): string | null {
+    if (!this.conversationId() && !this.draftProjectId()) return null;
+    return this.terminalRuntime.scope();
+  }
+  terminalsFor(workspaceId: string, agentId: string, scopeKey: string): TerminalSession[] {
+    return this.terminalRuntime.sessionsFor(workspaceId, agentId, scopeKey);
+  }
+  async startTerminal(workspaceId: string, agentId: string): Promise<string | null> {
+    return this.terminalRuntime.start(workspaceId, agentId, "shell");
+  }
+  selectTerminal(id: string): void { this.terminalRuntime.selectTerminal(id); }
+  terminalInput(id: string, data: string): void { this.terminalRuntime.terminalInput(id, data); }
+  resizeTerminal(id: string, cols: number, rows: number): void { this.terminalRuntime.resizeTerminal(id, cols, rows); }
+  closeTerminal(id: string): void { this.terminalRuntime.closeTerminal(id); }
 
-  setDraft(key: string, text: string): void {
-    this.drafts.update((all) => ({ ...all, [key]: text }));
-    if (text) this.prefs.drafts[key] = text;
-    else delete this.prefs.drafts[key];
-    this.touch();
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  /** Sends a visible test notification regardless of window focus. */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  /** Parks the current composer draft, if any; returns whether text was parked. */
+
+
+
+
+
+
+  followMessageEvidence(messageId: string): void {
+    const conversationId = this.conversationId();
+    if (!conversationId) return;
+    const run = this.persistedRunsFor(conversationId).find(
+      (item) => item.userMessageId === messageId || item.assistantMessageId === messageId,
+    );
+    this.evidenceRunId.set(run?.id ?? null);
+    if (!run) return;
+    void this.loadRunDiff(run.id);
+
   }
 
-  saveReadingPosition(key: string, position: ReadingPosition): void {
-    this.prefs.readingPositions[key] = position;
-    this.touch();
+  notify(title: string, body: string, id: string): void {
+    this.preferences.notify(title, body, id);
   }
+  setDraft(key: string, text: string): void { this.preferences.setDraft(key, text); }
+  saveReadingPosition(key: string, position: ReadingPosition): void { this.preferences.saveReadingPosition(key, position); }
+  clearReadingPositions(): void { this.preferences.clearReadingPositions(); }
+  setChatWidth(width: ChatWidth): void { this.preferences.setChatWidth(width); }
 
-  setTheme(mode: ThemeMode): void {
-    this.theme.set(mode);
-    this.prefs.theme = mode;
-    this.touch();
-  }
+  deferAttention(id: string, until: number): void { this.preferences.deferAttention(id, until); }
+  markResultsRead(ids: string[]): void { this.preferences.markResultsRead(ids); }
+  clearAttentionRead(): void { this.preferences.clearAttentionRead(); }
+  setShowComposerContext(value: boolean): void { this.preferences.setShowComposerContext(value); }
+  setNotificationsEnabled(value: boolean): void { this.preferences.setNotificationsEnabled(value); }
+  enableNotifications(): Promise<boolean> { return this.preferences.enableNotifications(); }
+  sendTestNotification(): Promise<boolean> { return this.preferences.sendTestNotification(); }
+  setGitDiffLayout(layout: "unified" | "split"): void { this.preferences.setGitDiffLayout(layout); }
+  setGitIgnoreWhitespace(enabled: boolean): void { this.preferences.setGitIgnoreWhitespace(enabled); }
+  setWorkspaceTreeHeight(height: number): void { this.preferences.setWorkspaceTreeHeight(height); }
+  setDockLayout(next: import("./runtime/dock").DockNode): void { this.preferences.setDockLayout(next); }
+  switchDockLayout(id: string): boolean { return this.preferences.switchLayout(id); }
+  saveDockLayout(name: string): import("./runtime/dock").DockLayoutDocument | null { return this.preferences.saveLayout(name); }
+  deleteDockLayout(id: string): boolean { return this.preferences.deleteLayout(id); }
+  resetDockLayout(): void { this.preferences.resetLayout(); }
+  setStyle(scheme: Scheme, value: string): void { this.preferences.setStyle(scheme, value); }
+  setTheme(mode: ThemeMode): void { this.preferences.setTheme(mode); }
+  addStash(text: string, source: string): void { this.preferences.addStash(text, source); }
+  parkDraft(source?: string): boolean { return this.preferences.parkDraft(source); }
+  removeStash(id: string): void { this.preferences.removeStash(id); }
+  useStash(id: string): void { this.preferences.useStash(id); }
 
-  cycleTheme(): void {
-    const order: ThemeMode[] = ["system", "light", "dark"];
-    const current = order.indexOf(this.theme());
-    this.setTheme(order[(current + 1) % order.length]);
-  }
-
-  addStash(text: string, source: string): void {
-    const clean = text.trim();
-    if (!clean) return;
-    this.stash.update((items) => [stashItem(frameId("stash"), clean, source), ...items]);
-    this.prefs.stash = this.stash();
-    this.touch();
-    this.showNotice("已存入本机暂存");
-  }
-
-  removeStash(id: string): void {
-    this.stash.update((items) => items.filter((item) => item.id !== id));
-    this.prefs.stash = this.stash();
-    this.touch();
-  }
-
-  useStash(id: string): void {
-    const item = this.stash().find((entry) => entry.id === id);
-    if (!item) return;
-    const key = this.key();
-    if (key) this.setDraft(key, this.drafts()[key] ? `${this.drafts()[key]}\n${item.text}` : item.text);
-    this.removeStash(id);
-  }
-
-  /** A bridge-local "offline: …" means the socket is gone; say so plainly. */
-  private observeTransport(message: string): void {
+  /** A bridge-local "offline: …" means the socket is gone; reconnect owns it. */
+  observeTransport(message: string): void {
     if (!message.startsWith("offline:")) return;
+    if (this.runtime.reportOffline(message)) return;
     this.connection.set("offline");
     this.connectionError.set(message);
   }
@@ -753,21 +737,17 @@ export class FoveaStore {
     return this.prefs;
   }
 
-  private touch(): void {
-    (this.options.persist ?? savePrefs)(this.prefs);
+  touch(): void {
+    if (this.options.persist) {
+      this.options.persist(this.prefs);
+      return;
+    }
+    savePrefs(this.prefs, () => this.showNotice(t("store.prefsSaveFailed")));
   }
 
-  private now(): number {
+  now(): number {
     return this.options.now?.() ?? Date.now();
   }
 }
 
-function messageOf(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
-}
-
-function titleOfRun(run: Run): string {
-  const line = run.userText.split(/\r?\n/, 1)[0] ?? "";
-  return line.length > 24 ? `${line.slice(0, 23)}…` : line || run.agentName;
-}
+Object.assign(FoveaStore.prototype, storeOperations);

@@ -6,6 +6,7 @@
 // loaded only when the Bun runtime is present.
 
 import { createTransport } from "./bridge";
+import { CLIENT_CAPABILITIES, PROTOCOL_VERSION } from "./protocol";
 import type { AgentEvent, Request, Transport } from "./transport";
 
 const isBun = typeof (globalThis as any).Bun?.serve === "function";
@@ -23,6 +24,23 @@ if (isBun) {
 const TOKEN = "t".repeat(64);
 const TOKEN_A = "a".repeat(64);
 const TOKEN_B = "b".repeat(64);
+
+function authFrame(token: string) {
+  return {
+    type: "auth",
+    token,
+    protocolVersion: PROTOCOL_VERSION,
+    capabilities: [...CLIENT_CAPABILITIES],
+  };
+}
+
+function authReady() {
+  return {
+    type: "ready",
+    protocolVersion: PROTOCOL_VERSION,
+    capabilities: [...CLIENT_CAPABILITIES],
+  };
+}
 
 type Frame = Record<string, any>;
 
@@ -97,7 +115,15 @@ function fakeFovead(options: FakeOptions = {}) {
             socket.data.authed = true;
             state.authenticated = true;
             if (options.authReply) options.authReply(socket, state);
-            else socket.send('{"type":"ready"}');
+            else {
+              socket.send(
+                JSON.stringify({
+                  type: "ready",
+                  protocolVersion: PROTOCOL_VERSION,
+                  capabilities: [...CLIENT_CAPABILITIES],
+                }),
+              );
+            }
           } else if (options.reject === "silent") {
             socket.terminate();
           } else {
@@ -147,7 +173,7 @@ function prompt(id: string, text = "hello"): Request {
   return {
     type: "prompt",
     id,
-    homeId: "home-1",
+    workspaceId: "home-1",
     conversationId: "conversation-1",
     agentId: "agent-1",
     text,
@@ -329,12 +355,9 @@ describe("offline and configuration", () => {
 
       instances[0].readyState = 1;
       instances[0].onopen();
-      expect(JSON.parse(instances[0].sent[0])).toEqual({
-        type: "auth",
-        token: TOKEN,
-      });
+      expect(JSON.parse(instances[0].sent[0])).toEqual(authFrame(TOKEN));
 
-      instances[0].onmessage({ data: '{"type":"ready"}' });
+      instances[0].onmessage({ data: JSON.stringify(authReady()) });
       transport.send(prompt("p-remote"));
       expect(JSON.parse(instances[0].sent[1])).toEqual(prompt("p-remote"));
     } finally {
@@ -385,7 +408,7 @@ describe("authenticated protocol", () => {
       "done event",
     );
 
-    expect(fake.state.frames[0]).toEqual({ type: "auth", token: TOKEN });
+    expect(fake.state.frames[0]).toEqual(authFrame(TOKEN));
     expect(fake.state.frames[1]).toEqual(prompt("p1", "hi"));
     expect(fake.state.connections).toBe(1);
     expect(fake.url).not.toContain(TOKEN);
@@ -463,7 +486,7 @@ describe("authenticated protocol", () => {
       type: "rpc",
       id: "rpc-1",
       method: "store.listLines",
-      params: { homeId: "home-1" },
+      params: { workspaceId: "home-1" },
     });
 
     const result = await waitFor(
@@ -478,7 +501,7 @@ describe("authenticated protocol", () => {
       type: "rpc",
       id: "rpc-1",
       method: "store.listLines",
-      params: { homeId: "home-1" },
+      params: { workspaceId: "home-1" },
     });
   });
 
@@ -533,12 +556,39 @@ describe("authenticated protocol", () => {
         .filter((event) => event.type === "delta")
         .map((event) => event.text),
     ).toEqual(["from B"]);
-    expect(fakeA.state.frames[0]).toEqual({ type: "auth", token: TOKEN_A });
-    expect(fakeB.state.frames[0]).toEqual({ type: "auth", token: TOKEN_B });
+    expect(fakeA.state.frames[0]).toEqual(authFrame(TOKEN_A));
+    expect(fakeB.state.frames[0]).toEqual(authFrame(TOKEN_B));
   });
 });
 
 describe("local validation", () => {
+  test("forwards model and non-model session config prompt fields", async () => {
+    const received: any[] = [];
+    const fake = fakeFovead({
+      onRequest(frame) {
+        received.push(frame);
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send({
+      ...prompt("p-options"),
+      model: "model-2",
+      config: [{ id: "thought_level", value: "high" }],
+      mode: "plan",
+      workspaceGeneration: 5,
+    });
+    await waitFor(() => received.find((frame) => frame.id === "p-options"), "prompt forwarded");
+    expect(recorder.errorFor("p-options")).toBeUndefined();
+    expect(received.find((frame) => frame.id === "p-options")).toMatchObject({
+      type: "prompt",
+      model: "model-2",
+      config: [{ id: "thought_level", value: "high" }],
+      mode: "plan",
+      workspaceGeneration: 5,
+    });
+  });
+
   test("rejects malformed requests without writing them", async () => {
     const fake = fakeFovead();
     const transport = transportFor({ url: fake.url, token: TOKEN });
@@ -554,10 +604,45 @@ describe("local validation", () => {
         message: "unexpected field",
       },
       {
+        request: { ...prompt("bad-model"), model: 42 },
+        message: "prompt.model must be a string",
+      },
+      {
+        request: { ...prompt("bad-config"), config: "thought_level=high" },
+        message: "prompt.config must be an array",
+      },
+      {
+        request: { ...prompt("bad-config-entry"), config: [{ id: "thought_level", value: "" }] },
+        message: "prompt.config entries require id and value strings",
+      },
+      {
+        request: { ...prompt("bad-mode"), mode: "" },
+        message: "prompt.mode must be a non-empty string",
+      },
+      {
+        request: { ...prompt("bad-mode-type"), mode: 7 },
+        message: "prompt.mode must be a non-empty string",
+      },
+      {
+        request: { ...prompt("bad-workspace-generation"), workspaceGeneration: -1 },
+        message: "prompt.workspaceGeneration must be a non-negative safe integer",
+      },
+      {
+        request: { ...prompt("bad-workspace-generation-type"), workspaceGeneration: "3" },
+        message: "prompt.workspaceGeneration must be a non-negative safe integer",
+      },
+      {
+        request: {
+          ...prompt("bad-config-unknown"),
+          config: [{ id: "thought_level", value: "high", extra: 1 }],
+        },
+        message: "prompt.config entries require id and value strings",
+      },
+      {
         request: {
           type: "prompt",
           id: "bad-missing-text",
-          homeId: "h",
+          workspaceId: "h",
           conversationId: "c",
           agentId: "a",
         },
@@ -635,7 +720,7 @@ describe("local validation", () => {
     await waitFor(() => fake.state.authenticated, "server authentication");
     await Bun.sleep(40);
     expect(fake.state.frames).toHaveLength(1);
-    expect(fake.state.frames[0]).toEqual({ type: "auth", token: TOKEN });
+    expect(fake.state.frames[0]).toEqual(authFrame(TOKEN));
   });
 
   test("requires unique run ids and never re-prompts the same run", async () => {
@@ -1135,6 +1220,41 @@ describe("disconnect and teardown", () => {
       fake.state.frames.filter((frame) => frame.type === "prompt"),
     ).toHaveLength(1);
   });
+
+  test("subscribeClose notifies once on an unexpected close and once on manual close", async () => {
+    const dropped = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type === "prompt") socket.close(1011, "boom");
+      },
+    });
+    const first = transportFor({ url: dropped.url, token: TOKEN });
+    let unexpected = 0;
+    first.subscribeClose(() => {
+      unexpected += 1;
+    });
+    first.send(prompt("p-drop-notify"));
+    await waitFor(() => unexpected === 1, "unexpected close notification");
+    await Bun.sleep(40);
+    expect(unexpected).toBe(1);
+    first.close();
+    expect(unexpected).toBe(1);
+
+    const manualServer = fakeFovead();
+    const second = transportFor({ url: manualServer.url, token: TOKEN });
+    let manual = 0;
+    second.subscribeClose(() => {
+      manual += 1;
+    });
+    second.send(prompt("p-manual-notify"));
+    await waitFor(
+      () => manualServer.state.frames.some((frame) => frame.type === "prompt"),
+      "prompt reached the server",
+    );
+    second.close();
+    expect(manual).toBe(1);
+    second.close();
+    expect(manual).toBe(1);
+  });
 });
 
 describe("server frame validation", () => {
@@ -1228,8 +1348,8 @@ describe("server frame validation", () => {
   test("closes on a second ready", async () => {
     const fake = fakeFovead({
       authReply(socket) {
-        socket.send('{"type":"ready"}');
-        socket.send('{"type":"ready"}');
+        socket.send(JSON.stringify(authReady()));
+        socket.send(JSON.stringify(authReady()));
       },
       onRequest() {
         // Leave the prompt in flight.
@@ -1244,5 +1364,824 @@ describe("server frame validation", () => {
       "second-ready error",
     );
     expect(error.message).toContain("second");
+  });
+});
+
+
+describe("structured events and permission decisions", () => {
+  test("prompt and permissionDecision frames are forwarded", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(event("delta", frame.id, 1, { text: "ok" }));
+        socket.send(event("done", frame.id, 2));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-mode"));
+    await waitFor(
+      () =>
+        recorder.events.find(
+          (event) => event.type === "done" && event.id === "p-mode",
+        ),
+      "done for prompt",
+    );
+
+    transport.send({
+      type: "permissionDecision",
+      id: "perm-1",
+      requestId: "req-1",
+      optionId: "allow_once",
+    });
+    transport.send({
+      type: "permissionDecision",
+      id: "perm-2",
+      requestId: "req-2",
+      optionId: null,
+    });
+    await waitFor(
+      () =>
+        fake.state.frames.filter((frame) => frame.type === "permissionDecision")
+          .length === 2,
+      "permissionDecision frames",
+    );
+    expect(fake.state.frames[1]).toEqual({
+      type: "prompt",
+      id: "p-mode",
+      workspaceId: "home-1",
+      conversationId: "conversation-1",
+      agentId: "agent-1",
+      text: "hello",
+    });
+    expect(fake.state.frames[2]).toEqual({
+      type: "permissionDecision",
+      id: "perm-1",
+      requestId: "req-1",
+      optionId: "allow_once",
+    });
+    expect(fake.state.frames[3]).toEqual({
+      type: "permissionDecision",
+      id: "perm-2",
+      requestId: "req-2",
+      optionId: null,
+    });
+  });
+
+  test("rejects removed permissionMode and validates permissionDecision locally", async () => {
+    const fake = fakeFovead();
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    const bad: Array<{ request: any; message: string }> = [
+      {
+        request: { ...prompt("bad-mode"), permissionMode: "always" },
+        message: 'prompt has unexpected field "permissionMode"; fovead rejects unknown fields such as cwd or command',
+      },
+      {
+        request: {
+          type: "permissionDecision",
+          id: "bad-req-missing",
+          optionId: "allow_once",
+        },
+        message: "permissionDecision.requestId must be a non-empty string",
+      },
+      {
+        request: {
+          type: "permissionDecision",
+          id: "bad-option-type",
+          requestId: "req-1",
+          optionId: 7,
+        },
+        message: "permissionDecision.optionId must be a string or null",
+      },
+      {
+        request: {
+          type: "permissionDecision",
+          id: "bad-extra",
+          requestId: "req-1",
+          optionId: null,
+          cwd: "/",
+        },
+        message: "unexpected field",
+      },
+    ];
+    for (const { request, message } of bad) {
+      transport.send(request);
+      const error = recorder.errorFor(request.id);
+      expect(error).toBeDefined();
+      expect(error!.message).toContain("invalid request");
+      expect(error!.message).toContain(message);
+    }
+    await waitFor(() => fake.state.authenticated, "server authentication");
+    await Bun.sleep(40);
+    expect(
+      fake.state.frames.filter((frame) => frame.type !== "auth"),
+    ).toHaveLength(0);
+  });
+
+  test("seq-bearing tool, plan and permission events use gap and resume rules", async () => {
+    let resumed = false;
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type === "prompt") {
+          socket.send(
+            JSON.stringify({
+              type: "plan",
+              id: frame.id,
+              seq: 1,
+              entries: [{ content: "第一步", priority: "high", status: "in_progress" }],
+            }),
+          );
+          // seq 2 is intentionally missing; seq 3 must be held and reported.
+          socket.send(
+            JSON.stringify({
+              type: "tool",
+              id: frame.id,
+              seq: 3,
+              callId: "call-1",
+              title: "运行测试",
+              kind: "execute",
+              status: "in_progress",
+              details: "bun test",
+            }),
+          );
+          socket.send(
+            JSON.stringify({
+              type: "permission",
+              id: frame.id,
+              seq: 4,
+              requestId: "req-1",
+              title: "允许？",
+              options: [{ optionId: "allow_once", name: "允许", kind: "allow_once" }],
+            }),
+          );
+        } else if (frame.type === "resume") {
+          resumed = true;
+          expect(frame.after).toBe(1);
+          socket.send(
+            JSON.stringify({
+              type: "tool",
+              id: frame.id,
+              seq: 2,
+              callId: "call-1",
+              title: "运行测试",
+              kind: "execute",
+              status: "in_progress",
+              details: "bun test",
+            }),
+          );
+          socket.send(
+            JSON.stringify({
+              type: "permission",
+              id: frame.id,
+              seq: 3,
+              requestId: "req-1",
+              title: "允许？",
+              options: [{ optionId: "allow_once", name: "允许", kind: "allow_once" }],
+            }),
+          );
+          // A replay duplicate at seq 2 must be dropped.
+          socket.send(
+            JSON.stringify({
+              type: "tool",
+              id: frame.id,
+              seq: 2,
+              callId: "call-1",
+              title: "重复",
+            }),
+          );
+          socket.send(event("done", frame.id, 4));
+        }
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-structured"));
+    const gap = await waitFor(
+      () =>
+        recorder.events.find(
+          (event) =>
+            event.type === "error" &&
+            event.id === "p-structured" &&
+            event.message.includes("sequence gap"),
+        ),
+      "sequence gap error",
+    );
+    expect(gap.message).toContain("seq 2");
+    expect(recorder.events.some((event) => event.type === "tool")).toBe(false);
+    expect(recorder.events.some((event) => event.type === "permission")).toBe(false);
+
+    transport.send({ type: "resume", id: "p-structured", after: 1 });
+    await waitFor(
+      () =>
+        recorder.events.find(
+          (event) => event.type === "done" && event.id === "p-structured",
+        ),
+      "done after resume",
+    );
+    expect(resumed).toBe(true);
+    expect(
+      recorder.events.map((event) =>
+        event.type === "result" ? "result" : `${event.type}:${"seq" in event ? event.seq : "-"}`,
+      ),
+    ).toEqual([
+      "plan:1",
+      "error:-",
+      "tool:2",
+      "permission:3",
+      "done:4",
+    ]);
+    expect(
+      recorder.events.filter(
+        (event) => event.type === "error" && event.id === "p-structured",
+      ),
+    ).toHaveLength(1);
+  });
+
+  test("seq-less tool, plan and permission events are delivered as transient updates", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(
+          JSON.stringify({
+            type: "tool",
+            id: frame.id,
+            callId: "call-1",
+            title: "读取文件",
+          }),
+        );
+        socket.send(
+          JSON.stringify({
+            type: "plan",
+            id: frame.id,
+            entries: [{ content: "检查" }],
+          }),
+        );
+        socket.send(
+          JSON.stringify({
+            type: "permission",
+            id: frame.id,
+            requestId: "req-1",
+            title: "允许？",
+            options: [],
+          }),
+        );
+        socket.send(event("done", frame.id, 1));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-transient"));
+    await waitFor(
+      () =>
+        recorder.events.find(
+          (event) => event.type === "done" && event.id === "p-transient",
+        ),
+      "done after transient events",
+    );
+    expect(recorder.events.map((event) => event.type)).toEqual([
+      "tool",
+      "plan",
+      "permission",
+      "done",
+    ]);
+    expect(recorder.events[0]).toEqual({
+      type: "tool",
+      id: "p-transient",
+      callId: "call-1",
+      title: "读取文件",
+    });
+    expect(recorder.events[1]).toEqual({
+      type: "plan",
+      id: "p-transient",
+      entries: [{ content: "检查" }],
+    });
+    expect(recorder.events[2]).toEqual({
+      type: "permission",
+      id: "p-transient",
+      requestId: "req-1",
+      title: "允许？",
+      options: [],
+    });
+  });
+
+  test("accepts fovead's null optional event fields as absent", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(
+          JSON.stringify({
+            type: "tool",
+            id: frame.id,
+            seq: 1,
+            callId: "call-null",
+            title: "读取文件",
+            kind: null,
+            status: null,
+            details: null,
+          }),
+        );
+        socket.send(event("done", frame.id, 2));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send({ ...prompt("p-null-fields"), model: null } as any);
+    await waitFor(
+      () =>
+        recorder.events.find(
+          (event) => event.type === "done" && event.id === "p-null-fields",
+        ),
+      "done after null-field tool event",
+    );
+    expect(fake.state.frames[1]).toEqual(prompt("p-null-fields"));
+    expect(recorder.events[0]).toEqual({
+      type: "tool",
+      id: "p-null-fields",
+      seq: 1,
+      callId: "call-null",
+      title: "读取文件",
+    });
+  });
+
+  test("closes on malformed tool, plan and permission frames", async () => {
+    const cases: Array<{ frame: Record<string, any>; message: string }> = [
+      {
+        frame: {
+          type: "tool",
+          callId: "",
+          title: "x",
+        },
+        message: "tool.callId must be a non-empty string",
+      },
+      {
+        frame: {
+          type: "tool",
+          callId: "c1",
+          title: "x",
+          details: 42,
+        },
+        message: "tool.details must be a string when present",
+      },
+      {
+        frame: {
+          type: "tool",
+          callId: "c1",
+          title: "x",
+          seq: 0,
+        },
+        message: "tool.seq must be a positive safe integer when present",
+      },
+      {
+        frame: {
+          type: "plan",
+          entries: [{ content: 1 }],
+        },
+        message: "plan entry content must be a string",
+      },
+      {
+        frame: {
+          type: "permission",
+          requestId: "r1",
+          title: "允许？",
+          options: [{ optionId: "a", name: "允许" }],
+        },
+        message: "permission option kind must be a string",
+      },
+      {
+        frame: {
+          type: "permission",
+          requestId: "",
+          title: "允许？",
+          options: [],
+        },
+        message: "permission.requestId must be a non-empty string",
+      },
+      {
+        frame: {
+          type: "commands",
+          commands: [{ name: "", description: "x" }],
+        },
+        message: "commands.commands[].name must be a non-empty string",
+      },
+      {
+        frame: {
+          type: "commands",
+          commands: [{ name: "compact", description: 42 }],
+        },
+        message: "commands.commands[].description must be a string when present",
+      },
+      {
+        frame: {
+          type: "config",
+          current: null,
+          models: "model-1",
+        },
+        message: "config.models must be an array",
+      },
+      {
+        frame: {
+          type: "config",
+          current: null,
+          models: [{ value: "", name: "Model" }],
+        },
+        message: "config.models[].value must be a non-empty string",
+      },
+      {
+        frame: {
+          type: "config",
+          current: 42,
+          models: [],
+        },
+        message: "config.current must be a string or null",
+      },
+      {
+        frame: {
+          type: "config",
+          current: null,
+          models: [],
+          configs: [],
+          mode: null,
+        },
+        message: "config.modes must be an array",
+      },
+      {
+        frame: {
+          type: "config",
+          current: null,
+          models: [],
+          configs: [],
+          mode: 7,
+          modes: [],
+        },
+        message: "config.mode must be a string or null",
+      },
+    ];
+    for (const [index, item] of cases.entries()) {
+      const id = `p-bad-structured-${index}`;
+      const fake = fakeFovead({
+        onRequest(frame, socket) {
+          socket.send(JSON.stringify({ ...item.frame, id: frame.id }));
+        },
+      });
+      const transport = transportFor({ url: fake.url, token: TOKEN });
+      const recorder = record(transport);
+      transport.send(prompt(id));
+      const error = await waitFor(
+        () => recorder.errorFor(id),
+        `validation error for ${item.frame.type}`,
+      );
+      expect(error.message).toContain("protocol error");
+      expect(error.message).toContain(item.message);
+      const closed = await waitFor(
+        () => fake.state.closes.find((close) => close.code === 4002),
+        "protocol close",
+      );
+      expect(closed.code).toBe(4002);
+    }
+  });
+
+  test("delivers streamed agent thought chunks with sequence numbers", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(JSON.stringify({ type: "thought", id: frame.id, seq: 1, text: "thinking" }));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-thought"));
+    const event = await waitFor(
+      () => recorder.events.find((item) => item.type === "thought"),
+      "thought event",
+    );
+    expect(event).toEqual({ type: "thought", id: "p-thought", seq: 1, text: "thinking" });
+  });
+
+  test("delivers agent slash commands advertised on a run", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(
+          JSON.stringify({
+            type: "commands",
+            id: frame.id,
+            seq: 1,
+            commands: [{ name: "compact", description: "Compact context" }],
+          }),
+        );
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-commands"));
+    const event = await waitFor(
+      () => recorder.events.find((item) => item.type === "commands"),
+      "commands event",
+    );
+    expect(event).toEqual({
+      type: "commands",
+      id: "p-commands",
+      seq: 1,
+      commands: [{ name: "compact", description: "Compact context" }],
+    });
+  });
+
+  test("delivers an advertised model config event before model deltas", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(
+          JSON.stringify({
+            type: "config",
+            id: frame.id,
+            seq: 1,
+            current: "model-1",
+            models: [
+              { value: "model-1", name: "Model 1" },
+              { value: "model-2", name: "" },
+            ],
+            configs: [
+              {
+                id: "thought_level",
+                name: "Reasoning",
+                current: "medium",
+                values: [{ value: "high", name: "High" }],
+              },
+            ],
+            mode: "plan",
+            modes: [{ id: "plan", name: "Plan", description: "Read-only" }],
+          }),
+        );
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-config"));
+    const event = await waitFor(
+      () => recorder.events.find((item) => item.type === "config"),
+      "config event",
+    );
+    expect(event).toEqual({
+      type: "config",
+      id: "p-config",
+      seq: 1,
+      current: "model-1",
+      models: [
+        { value: "model-1", name: "Model 1" },
+        { value: "model-2", name: "model-2" },
+      ],
+      configs: [
+        {
+          id: "thought_level",
+          name: "Reasoning",
+          current: "medium",
+          values: [{ value: "high", name: "High" }],
+        },
+      ],
+      mode: "plan",
+      modes: [{ id: "plan", name: "Plan", description: "Read-only" }],
+    });
+  });
+
+  test("delivers terminal output and exit without run sequence bookkeeping", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "rpc") return;
+        socket.send(JSON.stringify({ type: "result", id: frame.id, value: { id: "term-1" } }));
+        socket.send(JSON.stringify({ type: "terminal", id: "term-1", data: "hi\r\n" }));
+        socket.send(JSON.stringify({ type: "terminalExit", id: "term-1", exitCode: 0 }));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send({ type: "rpc", id: "rpc-term", method: "terminal.start", params: {} });
+    const exited = await waitFor(
+      () => recorder.events.find((event) => event.type === "terminalExit"),
+      "terminal exit",
+    );
+    expect(recorder.events.some((event) => event.type === "result" && event.id === "rpc-term")).toBe(true);
+    expect(recorder.events.find((event) => event.type === "terminal")).toEqual({
+      type: "terminal",
+      id: "term-1",
+      data: "hi\r\n",
+    });
+    expect(exited).toEqual({ type: "terminalExit", id: "term-1", exitCode: 0 });
+  });
+
+  test("rejects a terminal exit frame with a non-integer exit code", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        socket.send(JSON.stringify({ type: "terminalExit", id: frame.id, exitCode: "0" }));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send({ type: "rpc", id: "rpc-bad-term", method: "terminal.start", params: {} });
+    const error = await waitFor(() => recorder.errorFor("rpc-bad-term"), "terminal validation error");
+    expect(error.message).toContain("terminalExit.exitCode");
+  });
+
+  test("delivers permission evidence fields and rejects malformed diffs", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type !== "prompt") return;
+        socket.send(
+          JSON.stringify({
+            type: "permission",
+            id: frame.id,
+            seq: 1,
+            requestId: "req-1",
+            title: "Write file",
+            kind: "edit",
+            details: "{\"path\":\"src/main.ts\"}",
+            diffs: [{ path: "src/main.ts", patch: "--- a/src/main.ts\n+++ b/src/main.ts\n" }],
+            locations: [{ path: "src/main.ts", line: 3 }],
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          }),
+        );
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-evidence"));
+    const event = await waitFor(
+      () => recorder.events.find((item) => item.type === "permission" && item.id === "p-evidence"),
+      "permission evidence",
+    );
+    expect(event.kind).toBe("edit");
+    expect(event.diffs).toEqual([
+      { path: "src/main.ts", patch: "--- a/src/main.ts\n+++ b/src/main.ts\n" },
+    ]);
+    expect(event.locations).toEqual([{ path: "src/main.ts", line: 3 }]);
+
+    const bad = fakeFovead({
+      onRequest(frame, socket) {
+        socket.send(
+          JSON.stringify({
+            type: "permission",
+            id: frame.id,
+            seq: 1,
+            requestId: "req-2",
+            title: "Write file",
+            diffs: [{ path: "src/main.ts", patch: 42 }],
+            options: [],
+          }),
+        );
+      },
+    });
+    const badTransport = transportFor({ url: bad.url, token: TOKEN });
+    const badRecorder = record(badTransport);
+    badTransport.send(prompt("p-bad-evidence"));
+    const error = await waitFor(
+      () => badRecorder.errorFor("p-bad-evidence"),
+      "permission evidence validation error",
+    );
+    expect(error.message).toContain("permission.diffs");
+  });
+});
+
+describe("handshake negotiation and structured errors", () => {
+  test("rejects a ready frame without a protocol version", async () => {
+    const fake = fakeFovead({
+      authReply(socket) {
+        socket.send(JSON.stringify({ type: "ready" }));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-unversioned"));
+    const error = await waitFor(
+      () => recorder.errorFor("p-unversioned"),
+      "unversioned ready error",
+    );
+    expect(error.message).toContain("ready.protocolVersion must be a positive safe integer");
+    expect(fake.state.frames.filter((frame) => frame.type === "prompt")).toHaveLength(0);
+  });
+
+  test("negotiates the protocol version and capabilities in an extended ready", async () => {
+    const fake = fakeFovead({
+      authReply(socket) {
+        socket.send(
+          JSON.stringify({
+            type: "ready",
+            protocolVersion: PROTOCOL_VERSION,
+            capabilities: ["structuredErrors", "workspaceGeneration"],
+            futureField: true,
+          }),
+        );
+      },
+      onRequest(frame, socket) {
+        if (frame.type === "prompt") socket.send(event("done", frame.id, 1));
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    expect(fake.state.frames).toHaveLength(0);
+    transport.send(prompt("p-negotiated"));
+    await waitFor(
+      () => recorder.events.find((item) => item.type === "done" && item.id === "p-negotiated"),
+      "done after negotiated handshake",
+    );
+    expect(fake.state.frames[0]).toEqual(authFrame(TOKEN));
+    expect(transport.protocolVersion).toBe(PROTOCOL_VERSION);
+    expect(transport.capabilities).toEqual(["structuredErrors", "workspaceGeneration"]);
+  });
+
+  test("rejects an unsupported server protocol version before flushing queued requests", async () => {
+    const fake = fakeFovead({
+      authReply(socket) {
+        socket.send(
+          JSON.stringify({
+            type: "ready",
+            protocolVersion: PROTOCOL_VERSION + 1,
+            capabilities: [],
+          }),
+        );
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-unsupported"));
+    const error = await waitFor(
+      () => recorder.errorFor("p-unsupported"),
+      "unsupported protocol error",
+    );
+    expect(error.message).toContain("unsupported server protocol version");
+    expect(
+      fake.state.frames.filter((frame) => frame.type === "prompt"),
+    ).toHaveLength(0);
+  });
+
+  test("passes the structured subscriber lag code and keeps the run resumable", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        if (frame.type === "prompt") {
+          socket.send(event("delta", frame.id, 1, { text: "partial" }));
+          socket.send(
+            JSON.stringify({
+              type: "error",
+              id: frame.id,
+              code: "SUBSCRIBER_LAGGED",
+              message: "subscriber fell behind; resume from last sequence",
+            }),
+          );
+        } else if (frame.type === "resume") {
+          socket.send(event("delta", frame.id, 2, { text: "recovered" }));
+          socket.send(event("done", frame.id, 3));
+        }
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-lag"));
+    const lag = await waitFor(() => recorder.errorFor("p-lag"), "lag control error");
+    expect(lag.code).toBe("SUBSCRIBER_LAGGED");
+    expect(lag.seq).toBeUndefined();
+
+    transport.send({ type: "resume", id: "p-lag", after: 1 });
+    await waitFor(
+      () => recorder.events.find((item) => item.type === "done" && item.id === "p-lag"),
+      "done after lag resume",
+    );
+    expect(
+      recorder.events
+        .filter((item) => item.type === "delta")
+        .map((item) => [item.text, item.seq]),
+    ).toEqual([
+      ["partial", 1],
+      ["recovered", 2],
+    ]);
+    expect(
+      fake.state.frames.filter((frame) => frame.type === "prompt"),
+    ).toHaveLength(1);
+  });
+
+  test("closes on an unknown structured error code", async () => {
+    const fake = fakeFovead({
+      onRequest(frame, socket) {
+        socket.send(
+          JSON.stringify({
+            type: "error",
+            id: frame.id,
+            code: "NOT_A_CODE",
+            message: "unknown",
+          }),
+        );
+      },
+    });
+    const transport = transportFor({ url: fake.url, token: TOKEN });
+    const recorder = record(transport);
+    transport.send(prompt("p-bad-code"));
+    const error = await waitFor(
+      () => recorder.errorFor("p-bad-code"),
+      "unknown code protocol error",
+    );
+    expect(error.message).toContain("error.code must be one of");
+    const closed = await waitFor(
+      () => fake.state.closes.find((close) => close.code === 4002),
+      "protocol close",
+    );
+    expect(closed.code).toBe(4002);
   });
 });

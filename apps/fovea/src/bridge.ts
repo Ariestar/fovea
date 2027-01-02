@@ -1,4 +1,24 @@
-import type { AgentEvent, Request, Transport } from "./transport";
+import {
+  CANCEL_FIELDS,
+  CLIENT_CAPABILITIES,
+  PERMISSION_DECISION_FIELDS,
+  PROMPT_FIELDS,
+  PROTOCOL_VERSION,
+  RESUME_FIELDS,
+  RPC_FIELDS,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  WIRE_ERROR_CODES,
+  isWireErrorCode,
+  type AgentEvent,
+  type ErrorCode,
+  type ModelChoice,
+  type PermissionOption,
+  type PlanEntry,
+  type Request,
+} from "./protocol";
+import type { Transport } from "./transport";
+import { parseModelChoices, parsePermissionOptions, parsePlanEntries } from "./records";
+import { isRecord, isSafeCount, isValidSeq } from "./validation";
 
 /**
  * Transport to the Rust `fovead` process over NSH's native WebSocket.
@@ -66,11 +86,14 @@ import type { AgentEvent, Request, Transport } from "./transport";
  *   unencrypted and therefore loopback-only; remote connections must use
  *   `wss`.
  * - One transport owns one socket and no module-level state, so separate
- *   transports are isolated. Requests carry `homeId`, `conversationId`, and
+ *   transports are isolated. Requests carry `workspaceId`, `conversationId`, and
  *   `agentId` for server-side session routing.
  * - There is no reconnect and no automatic resend. After a disconnect every
  *   in-flight request receives one `error` event, queues are discarded, and
  *   later `send()` calls report the offline reason. Prompts are never re-sent.
+ *   `subscribeClose` notifies listeners once when the socket drops or the
+ *   client closes the transport; the app layer (src/connection.ts) uses that
+ *   signal to create a fresh transport and resume active runs.
  *
  * Sequences and resume:
  * - Run events (`delta`, `done`, terminal `error`) carry a per-run `seq`
@@ -101,7 +124,7 @@ import type { AgentEvent, Request, Transport } from "./transport";
  * transport.send({
  *   type: "prompt",
  *   id: requestId,
- *   homeId,
+ *   workspaceId,
  *   conversationId,
  *   agentId,
  *   text,
@@ -112,8 +135,12 @@ import type { AgentEvent, Request, Transport } from "./transport";
  * ```
  *
  * Without a config the transport is offline. It does not throw or retry;
- * `send()` reports `{ type: "error", id, message: "offline: …" }` so the UI can
- * explain why nothing ran.
+ * `send()` reports `{ type: "error", id, code: "TRANSPORT_OFFLINE", message: "offline: …" }`
+ * so the UI can explain why nothing ran.
+ *
+ * The handshake sends `protocolVersion` and the client capabilities in the
+ * `auth` frame and requires the negotiated
+ * `{ type: "ready", protocolVersion, capabilities }` reply.
  *
  * Tests: `bun test apps/fovea/src/bridge.test.ts` (the test file is Bun-only;
  * the app itself is type-checked by NSH).
@@ -134,18 +161,6 @@ const READY_TIMEOUT_MS = 10_000;
 const CLOSE_CLIENT = 1000;
 const CLOSE_FAILURE = 4001;
 const CLOSE_PROTOCOL = 4002;
-
-const PROMPT_FIELDS = [
-  "type",
-  "id",
-  "homeId",
-  "conversationId",
-  "agentId",
-  "text",
-] as const;
-const CANCEL_FIELDS = ["type", "id"] as const;
-const RESUME_FIELDS = ["type", "id", "after"] as const;
-const RPC_FIELDS = ["type", "id", "method", "params"] as const;
 
 type State = "offline" | "connecting" | "authenticating" | "ready" | "closed";
 
@@ -210,11 +225,22 @@ class Bridge implements Transport {
   private socketError = "";
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<(event: AgentEvent) => void>();
+  private closeListeners = new Set<() => void>();
   private queue: QueuedFrame[] = [];
   /** Accepted requests that have not reached done/error/result yet. */
   private outstanding = new Map<string, "prompt" | "resume" | "rpc">();
   /** Sequence bookkeeping per run id, including finished runs. */
   private runs = new Map<string, RunState>();
+  private protocolVersionValue: number | null = null;
+  private capabilitiesValue: readonly string[] | null = null;
+
+  get protocolVersion(): number | null {
+    return this.protocolVersionValue;
+  }
+
+  get capabilities(): readonly string[] | null {
+    return this.capabilitiesValue;
+  }
 
   constructor(config?: { url: string; token: string }) {
     const check = checkConfig(config);
@@ -233,6 +259,7 @@ class Bridge implements Transport {
         this.emit({
           type: "error",
           id: check.id,
+          code: "INVALID_REQUEST",
           message: `invalid request: ${check.reason}; not sent`,
         });
         return;
@@ -242,13 +269,19 @@ class Bridge implements Transport {
     }
 
     if (this.state === "offline") {
-      this.emit({ type: "error", id: check.id, message: this.offlineReason });
+      this.emit({
+        type: "error",
+        id: check.id,
+        code: "TRANSPORT_OFFLINE",
+        message: this.offlineReason,
+      });
       return;
     }
     if (this.state === "closed") {
       this.emit({
         type: "error",
         id: check.id,
+        code: "TRANSPORT_OFFLINE",
         message: "offline: transport is closed; request was not sent",
       });
       return;
@@ -261,6 +294,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message:
               "cancel must reference an in-flight prompt or resumed run with the same id; not sent",
           });
@@ -274,6 +308,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `run id ${JSON.stringify(
               check.id,
             )} has already been used in this transport; prompts are not re-sent automatically, use a new id or resume the run`,
@@ -284,6 +319,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `a request with id ${JSON.stringify(check.id)} is already in flight; not sent`,
           });
           return;
@@ -310,6 +346,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `run ${JSON.stringify(
               check.id,
             )} is already finished; resume is not needed`,
@@ -320,6 +357,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `a resume for run ${JSON.stringify(check.id)} is already active; not sent`,
           });
           return;
@@ -328,6 +366,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `resume after ${after} is ahead of the last delivered seq ${run.lastSeq} for run ${JSON.stringify(
               check.id,
             )}; not sent`,
@@ -339,6 +378,7 @@ class Bridge implements Transport {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `a request with id ${JSON.stringify(check.id)} is already in flight; not sent`,
           });
           return;
@@ -358,11 +398,18 @@ class Bridge implements Transport {
         break;
       }
 
+      case "permissionDecision": {
+        // Fire-and-forget like cancel: fovead routes it by requestId. A local
+        // or server error addressed to this request id is still delivered.
+        break;
+      }
+
       case "rpc": {
         if (this.outstanding.has(check.id)) {
           this.emit({
             type: "error",
             id: check.id,
+            code: "INVALID_REQUEST",
             message: `a request with id ${JSON.stringify(check.id)} is already in flight; not sent`,
           });
           return;
@@ -387,6 +434,17 @@ class Bridge implements Transport {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+    };
+  }
+
+  subscribeClose(listener: () => void): () => void {
+    if (typeof listener !== "function") {
+      throw new TypeError("subscribeClose(listener): listener must be a function");
+    }
+    if (this.state === "closed") return () => {};
+    this.closeListeners.add(listener);
+    return () => {
+      this.closeListeners.delete(listener);
     };
   }
 
@@ -420,8 +478,16 @@ class Bridge implements Transport {
 
     const message =
       "offline: transport closed by the client; request was not completed and was not retried";
-    for (const id of ids) this.emit({ type: "error", id, message });
+    for (const id of ids) {
+      this.emit({
+        type: "error",
+        id,
+        code: "TRANSPORT_OFFLINE",
+        message,
+      });
+    }
     this.listeners.clear();
+    this.notifyClose();
   }
 
   private connect(url: string): void {
@@ -500,10 +566,14 @@ class Bridge implements Transport {
     }
 
     if (this.state === "authenticating") {
-      if (
-        parsed.type === "ready" &&
-        Object.keys(parsed).length === 1
-      ) {
+      if (parsed.type === "ready") {
+        const ready = parseReadyFrame(parsed);
+        if (!ready.ok) {
+          this.protocolError(ready.reason);
+          return;
+        }
+        this.protocolVersionValue = ready.protocolVersion;
+        this.capabilitiesValue = ready.capabilities;
         this.state = "ready";
         this.clearReadyTimer();
         this.flushQueue();
@@ -542,31 +612,42 @@ class Bridge implements Transport {
       this.emit(event);
       return;
     }
+    // Terminal streams are addressed by terminal id, not run id and carry no
+    // sequence numbers; they never participate in run replay bookkeeping.
+    if (event.type === "terminal" || event.type === "terminalExit") {
+      this.emit(event);
+      return;
+    }
 
     const run = this.runs.get(event.id);
 
     if (event.seq === undefined) {
-      // validateAgentEvent only lets `error` omit seq.
-      if (event.type !== "error") return;
-      const target = this.outstanding.get(event.id);
-      // An rpc id may share a finished run's id; address the rpc first.
-      if (target === "rpc") {
+      if (event.type === "error") {
+        const target = this.outstanding.get(event.id);
+        // An rpc id may share a finished run's id; address the rpc first.
+        if (target === "rpc") {
+          this.outstanding.delete(event.id);
+          this.emit(event);
+          return;
+        }
+        if (run?.terminal) return;
+        // A resume cursor is speculative until the run delivers its first
+        // event. If that resume is refused, forget the baseline so a retry may
+        // choose a different `after`; no prompt can be replayed by this deletion.
+        if (target === "resume" && run !== undefined && !run.hasEvents) {
+          this.runs.delete(event.id);
+          this.outstanding.delete(event.id);
+          this.emit(event);
+          return;
+        }
         this.outstanding.delete(event.id);
+        if (run !== undefined) run.resumeActive = false;
         this.emit(event);
         return;
       }
+      // tool/plan/permission may arrive without a seq: they are transient run
+      // updates and bypass sequence bookkeeping, but never outlive a run.
       if (run?.terminal) return;
-      // A resume cursor is speculative until the run delivers its first event.
-      // If that resume is refused, forget the baseline so a retry may choose a
-      // different `after`; no prompt can be replayed by this deletion.
-      if (target === "resume" && run !== undefined && !run.hasEvents) {
-        this.runs.delete(event.id);
-        this.outstanding.delete(event.id);
-        this.emit(event);
-        return;
-      }
-      this.outstanding.delete(event.id);
-      if (run !== undefined) run.resumeActive = false;
       this.emit(event);
       return;
     }
@@ -596,6 +677,8 @@ class Bridge implements Transport {
       this.emit({
         type: "error",
         id: event.id,
+        code: "SEQUENCE_GAP",
+        reason: "sequence-gap",
         message: `sequence gap for run ${JSON.stringify(
           event.id,
         )}: expected seq ${run.lastSeq + 1}, received ${event.seq}; send { type: "resume", id, after: ${run.lastSeq} } to replay the missing events; no prompt was re-sent`,
@@ -739,7 +822,29 @@ class Bridge implements Transport {
       }
     }
 
-    for (const id of ids) this.emit({ type: "error", id, message });
+    for (const id of ids) {
+      this.emit({
+        type: "error",
+        id,
+        code: "TRANSPORT_OFFLINE",
+        message,
+      });
+    }
+    this.notifyClose();
+  }
+
+  private notifyClose(): void {
+    const listeners = [...this.closeListeners];
+    this.closeListeners.clear();
+    for (const listener of listeners) {
+      try {
+        listener();
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
   }
 
   private emit(event: AgentEvent): void {
@@ -860,7 +965,12 @@ function checkConfig(config?: { url: string; token: string }): ConfigCheck | Inv
     };
   }
 
-  const authFrame = JSON.stringify({ type: "auth", token: rawToken });
+  const authFrame = JSON.stringify({
+    type: "auth",
+    token: rawToken,
+    protocolVersion: PROTOCOL_VERSION,
+    capabilities: [...CLIENT_CAPABILITIES],
+  });
   if (utf8Bytes(authFrame) > MAX_AUTH_FRAME_BYTES) {
     return {
       ok: false,
@@ -910,7 +1020,7 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
         );
       }
       for (const field of [
-        "homeId",
+        "workspaceId",
         "conversationId",
         "agentId",
         "text",
@@ -919,13 +1029,75 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
           return invalid(`prompt.${field} must be a string`);
         }
       }
+      let model: string | undefined;
+      if (input.model !== undefined && input.model !== null) {
+        if (typeof input.model !== "string") {
+          return invalid("prompt.model must be a string");
+        }
+        if (input.model.length > 256) {
+          return invalid("prompt.model must be at most 256 characters");
+        }
+        if (input.model.length > 0) model = input.model;
+      }
+      let config: { id: string; value: string }[] | undefined;
+      if (input.config !== undefined && input.config !== null) {
+        if (!Array.isArray(input.config)) {
+          return invalid("prompt.config must be an array");
+        }
+        if (input.config.length > 16) {
+          return invalid("prompt.config must have at most 16 entries");
+        }
+        const values: { id: string; value: string }[] = [];
+        for (const item of input.config) {
+          if (item === null || typeof item !== "object" || Array.isArray(item)) {
+            return invalid("prompt.config entries must be objects");
+          }
+          const record = item as Record<string, unknown>;
+          if (
+            Object.keys(record).some((key) => key !== "id" && key !== "value") ||
+            typeof record.id !== "string" ||
+            record.id.length === 0 ||
+            record.id.length > 128 ||
+            typeof record.value !== "string" ||
+            record.value.length === 0 ||
+            record.value.length > 256
+          ) {
+            return invalid("prompt.config entries require id and value strings");
+          }
+          values.push({ id: record.id, value: record.value });
+        }
+        if (values.length > 0) config = values;
+      }
+      let mode: string | undefined;
+      if (input.mode !== undefined && input.mode !== null) {
+        if (typeof input.mode !== "string" || input.mode.length === 0 || input.mode.length > 128) {
+          return invalid("prompt.mode must be a non-empty string of at most 128 characters");
+        }
+        mode = input.mode;
+      }
+      let workspaceGeneration: number | undefined;
+      if (
+        input.workspaceGeneration !== undefined &&
+        input.workspaceGeneration !== null
+      ) {
+        if (!isSafeCount(input.workspaceGeneration)) {
+          return invalid(
+            "prompt.workspaceGeneration must be a non-negative safe integer",
+          );
+        }
+        workspaceGeneration = input.workspaceGeneration;
+      }
       outbound = {
         type: "prompt",
         id: rawId,
-        homeId: input.homeId as string,
+        workspaceId: input.workspaceId as string,
         conversationId: input.conversationId as string,
         agentId: input.agentId as string,
         text: input.text as string,
+        ...(model !== undefined ? { model } : {}),
+        ...(config !== undefined ? { config } : {}),
+        ...(mode !== undefined ? { mode } : {}),
+        ...(workspaceGeneration !== undefined ? { workspaceGeneration } : {}),
       };
       break;
     }
@@ -956,6 +1128,35 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
         );
       }
       outbound = { type: "resume", id: rawId, after: input.after };
+      break;
+    }
+
+    case "permissionDecision": {
+      const unexpected = firstUnexpectedKey(input, PERMISSION_DECISION_FIELDS);
+      if (unexpected !== undefined) {
+        return invalid(
+          `permissionDecision has unexpected field ${JSON.stringify(
+            unexpected,
+          )}; fovead rejects unknown fields`,
+        );
+      }
+      if (typeof input.requestId !== "string" || input.requestId.length === 0) {
+        return invalid(
+          "permissionDecision.requestId must be a non-empty string",
+        );
+      }
+      const optionId = input.optionId;
+      if (optionId !== null && typeof optionId !== "string") {
+        return invalid(
+          "permissionDecision.optionId must be a string or null",
+        );
+      }
+      outbound = {
+        type: "permissionDecision",
+        id: rawId,
+        requestId: input.requestId,
+        optionId,
+      };
       break;
     }
 
@@ -1010,6 +1211,47 @@ function validateRequest(input: unknown): ValidRequest | InvalidRequest {
   return { ok: true, id: rawId, type: outbound.type, frame };
 }
 
+function parseReadyFrame(
+  frame: Record<string, unknown>,
+):
+  | { ok: true; protocolVersion: number; capabilities: string[] }
+  | { ok: false; reason: string } {
+  const rawVersion = frame.protocolVersion;
+  if (
+    typeof rawVersion !== "number" ||
+    !Number.isSafeInteger(rawVersion) ||
+    rawVersion < 1
+  ) {
+    return {
+      ok: false,
+      reason: "ready.protocolVersion must be a positive safe integer",
+    };
+  }
+  if (
+    !(SUPPORTED_PROTOCOL_VERSIONS as readonly number[]).includes(rawVersion)
+  ) {
+    return {
+      ok: false,
+      reason: `unsupported server protocol version ${rawVersion}; supported versions are ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`,
+    };
+  }
+  const rawCapabilities = frame.capabilities;
+  if (
+    !Array.isArray(rawCapabilities) ||
+    rawCapabilities.some((item) => typeof item !== "string")
+  ) {
+    return {
+      ok: false,
+      reason: "ready.capabilities must be an array of strings",
+    };
+  }
+  return {
+    ok: true,
+    protocolVersion: rawVersion,
+    capabilities: rawCapabilities as string[],
+  };
+}
+
 function validateAgentEvent(
   frame: Record<string, unknown>,
 ): ValidEvent | InvalidEvent {
@@ -1019,6 +1261,21 @@ function validateAgentEvent(
   }
 
   switch (frame.type) {
+    case "thought":
+      if (typeof frame.text !== "string") {
+        return { ok: false, reason: "thought.text must be a string" };
+      }
+      if (!isValidSeq(frame.seq)) {
+        return {
+          ok: false,
+          reason: "thought.seq must be a positive safe integer",
+        };
+      }
+      return {
+        ok: true,
+        event: { type: "thought", id, text: frame.text, seq: frame.seq },
+      };
+
     case "delta":
       if (typeof frame.text !== "string") {
         return { ok: false, reason: "delta.text must be a string" };
@@ -1034,6 +1291,164 @@ function validateAgentEvent(
         event: { type: "delta", id, text: frame.text, seq: frame.seq },
       };
 
+    case "tool": {
+      const seq = optionalSeq(frame, "tool");
+      if (!seq.ok) return seq;
+      const callId = frame.callId;
+      if (typeof callId !== "string" || callId.length === 0) {
+        return { ok: false, reason: "tool.callId must be a non-empty string" };
+      }
+      const title = frame.title;
+      if (typeof title !== "string") {
+        return { ok: false, reason: "tool.title must be a string" };
+      }
+      // fovead serializes optional fields as null; null means "not reported".
+      const kind = frame.kind ?? undefined;
+      if (kind !== undefined && typeof kind !== "string") {
+        return {
+          ok: false,
+          reason: "tool.kind must be a string when present",
+        };
+      }
+      const status = frame.status ?? undefined;
+      if (status !== undefined && typeof status !== "string") {
+        return {
+          ok: false,
+          reason: "tool.status must be a string when present",
+        };
+      }
+      const details = frame.details ?? undefined;
+      if (details !== undefined && typeof details !== "string") {
+        return {
+          ok: false,
+          reason: "tool.details must be a string when present",
+        };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "tool",
+          id,
+          ...(seq.value !== undefined ? { seq: seq.value } : {}),
+          callId,
+          title,
+          ...(kind !== undefined ? { kind } : {}),
+          ...(status !== undefined ? { status } : {}),
+          ...(details !== undefined ? { details } : {}),
+        },
+      };
+    }
+
+    case "commands": {
+      const seq = optionalSeq(frame, "commands");
+      if (!seq.ok) return seq;
+      const commands = parseAgentCommands(frame.commands);
+      if (typeof commands === "string") {
+        return { ok: false, reason: commands };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "commands",
+          id,
+          ...(seq.value !== undefined ? { seq: seq.value } : {}),
+          commands,
+        },
+      };
+    }
+
+    case "config": {
+      const seq = optionalSeq(frame, "config");
+      if (!seq.ok) return seq;
+      const current = frame.current ?? null;
+      if (current !== null && typeof current !== "string") {
+        return { ok: false, reason: "config.current must be a string or null" };
+      }
+      const models = parseModelChoices(frame.models);
+      if (!models.ok) {
+        return { ok: false, reason: models.error };
+      }
+      const configs = parseAgentConfigOptions(frame.configs);
+      if (typeof configs === "string") {
+        return { ok: false, reason: configs };
+      }
+      const mode = frame.mode ?? null;
+      if (mode !== null && typeof mode !== "string") {
+        return { ok: false, reason: "config.mode must be a string or null" };
+      }
+      const modes = parseAgentModes(frame.modes);
+      if (typeof modes === "string") {
+        return { ok: false, reason: modes };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "config",
+          id,
+          ...(seq.value !== undefined ? { seq: seq.value } : {}),
+          current,
+          models: models.value,
+          configs,
+          mode,
+          modes,
+        },
+      };
+    }
+
+    case "plan": {
+      const seq = optionalSeq(frame, "plan");
+      if (!seq.ok) return seq;
+      const entries = parsePlanEntries(frame.entries);
+      if (!entries.ok) {
+        return { ok: false, reason: entries.error };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "plan",
+          id,
+          ...(seq.value !== undefined ? { seq: seq.value } : {}),
+          entries: entries.value,
+        },
+      };
+    }
+
+    case "permission": {
+      const seq = optionalSeq(frame, "permission");
+      if (!seq.ok) return seq;
+      const requestId = frame.requestId;
+      if (typeof requestId !== "string" || requestId.length === 0) {
+        return {
+          ok: false,
+          reason: "permission.requestId must be a non-empty string",
+        };
+      }
+      const title = frame.title;
+      if (typeof title !== "string") {
+        return { ok: false, reason: "permission.title must be a string" };
+      }
+      const options = parsePermissionOptions(frame.options);
+      if (!options.ok) {
+        return { ok: false, reason: options.error };
+      }
+      const preview = parsePermissionPreview(frame);
+      if (typeof preview === "string") {
+        return { ok: false, reason: preview };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "permission",
+          id,
+          ...(seq.value !== undefined ? { seq: seq.value } : {}),
+          requestId,
+          title,
+          ...preview,
+          options: options.value,
+        },
+      };
+    }
+
     case "done":
       if (!isValidSeq(frame.seq)) {
         return {
@@ -1047,10 +1462,28 @@ function validateAgentEvent(
       if (typeof frame.message !== "string") {
         return { ok: false, reason: "error.message must be a string" };
       }
+      let code: ErrorCode | undefined;
+      if (frame.code !== undefined) {
+        if (!isWireErrorCode(frame.code)) {
+          return {
+            ok: false,
+            reason: `error.code must be one of ${WIRE_ERROR_CODES.join(", ")}`,
+          };
+        }
+        code = frame.code;
+      }
       if (frame.seq === undefined) {
         // fovead's control errors (resume rejection, invalid request,
         // subscriber lag) are not part of a run sequence.
-        return { ok: true, event: { type: "error", id, message: frame.message } };
+        return {
+          ok: true,
+          event: {
+            type: "error",
+            id,
+            message: frame.message,
+            ...(code !== undefined ? { code } : {}),
+          },
+        };
       }
       if (!isValidSeq(frame.seq)) {
         return {
@@ -1065,6 +1498,45 @@ function validateAgentEvent(
           id,
           message: frame.message,
           seq: frame.seq,
+          ...(code !== undefined ? { code } : {}),
+        },
+      };
+    }
+
+    case "terminal":
+      if (typeof frame.data !== "string") {
+        return { ok: false, reason: "terminal.data must be a string" };
+      }
+      return {
+        ok: true,
+        event: { type: "terminal", id, data: frame.data },
+      };
+
+    case "terminalExit": {
+      const exitCode = frame.exitCode;
+      if (
+        exitCode !== null &&
+        (typeof exitCode !== "number" || !Number.isSafeInteger(exitCode))
+      ) {
+        return {
+          ok: false,
+          reason: "terminalExit.exitCode must be a safe integer or null",
+        };
+      }
+      const error = frame.error;
+      if (error !== undefined && typeof error !== "string") {
+        return {
+          ok: false,
+          reason: "terminalExit.error must be a string when present",
+        };
+      }
+      return {
+        ok: true,
+        event: {
+          type: "terminalExit",
+          id,
+          exitCode,
+          ...(error !== undefined ? { error } : {}),
         },
       };
     }
@@ -1081,6 +1553,168 @@ function validateAgentEvent(
         reason: `unknown event type ${JSON.stringify(frame.type)}`,
       };
   }
+}
+
+function parsePermissionPreview(
+  frame: Record<string, unknown>,
+):
+  | {
+      kind?: string;
+      details?: string;
+      diffs?: { path: string; patch: string }[];
+      locations?: { path: string; line?: number }[];
+    }
+  | string {
+  const result: {
+    kind?: string;
+    details?: string;
+    diffs?: { path: string; patch: string }[];
+    locations?: { path: string; line?: number }[];
+  } = {};
+  if (frame.kind !== undefined && frame.kind !== null) {
+    if (typeof frame.kind !== "string") return "permission.kind must be a string";
+    if (frame.kind.length > 0) result.kind = frame.kind;
+  }
+  if (frame.details !== undefined && frame.details !== null) {
+    if (typeof frame.details !== "string") return "permission.details must be a string";
+    if (frame.details.length > 0) result.details = frame.details;
+  }
+  if (frame.diffs !== undefined && frame.diffs !== null) {
+    if (!Array.isArray(frame.diffs)) return "permission.diffs must be an array";
+    const diffs: { path: string; patch: string }[] = [];
+    for (const item of frame.diffs) {
+      if (!isRecord(item) || typeof item.path !== "string" || typeof item.patch !== "string") {
+        return "permission.diffs entries must have string path and patch";
+      }
+      diffs.push({ path: item.path, patch: item.patch });
+    }
+    if (diffs.length > 0) result.diffs = diffs;
+  }
+  if (frame.locations !== undefined && frame.locations !== null) {
+    if (!Array.isArray(frame.locations)) return "permission.locations must be an array";
+    const locations: { path: string; line?: number }[] = [];
+    for (const item of frame.locations) {
+      if (!isRecord(item) || typeof item.path !== "string") {
+        return "permission.locations entries must have a string path";
+      }
+      if (
+        item.line !== undefined &&
+        item.line !== null &&
+        (typeof item.line !== "number" || !Number.isSafeInteger(item.line) || item.line < 0)
+      ) {
+        return "permission.locations line must be a non-negative integer";
+      }
+      locations.push(
+        typeof item.line === "number" ? { path: item.path, line: item.line } : { path: item.path },
+      );
+    }
+    if (locations.length > 0) result.locations = locations;
+  }
+  return result;
+}
+
+function optionalSeq(
+  frame: Record<string, unknown>,
+  type: string,
+): { ok: true; value?: number } | { ok: false; reason: string } {
+  const seq = frame.seq;
+  if (seq === undefined) return { ok: true };
+  if (!isValidSeq(seq)) {
+    return {
+      ok: false,
+      reason: `${type}.seq must be a positive safe integer when present`,
+    };
+  }
+  return { ok: true, value: seq };
+}
+
+function parseAgentCommands(
+  value: unknown,
+): { name: string; description: string }[] | string {
+  if (!Array.isArray(value)) return "commands.commands must be an array";
+  const commands: { name: string; description: string }[] = [];
+  for (const item of value) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return "commands.commands entries must be objects";
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.name !== "string" || record.name.length === 0) {
+      return "commands.commands[].name must be a non-empty string";
+    }
+    if (record.description !== undefined && typeof record.description !== "string") {
+      return "commands.commands[].description must be a string when present";
+    }
+    commands.push({
+      name: record.name,
+      description: typeof record.description === "string" ? record.description : "",
+    });
+  }
+  return commands;
+}
+
+export function parseAgentModes(
+  value: unknown,
+): { id: string; name: string; description: string }[] | string {
+  if (!Array.isArray(value)) return "config.modes must be an array";
+  const modes: { id: string; name: string; description: string }[] = [];
+  for (const item of value) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return "config.modes entries must be objects";
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.id !== "string" || record.id.length === 0) {
+      return "config.modes[].id must be a non-empty string";
+    }
+    if (typeof record.name !== "string") {
+      return "config.modes[].name must be a string";
+    }
+    if (record.description !== undefined && typeof record.description !== "string") {
+      return "config.modes[].description must be a string when present";
+    }
+    modes.push({
+      id: record.id,
+      name: record.name.length > 0 ? record.name : record.id,
+      description: typeof record.description === "string" ? record.description : "",
+    });
+  }
+  return modes;
+}
+
+export function parseAgentConfigOptions(
+  value: unknown,
+): { id: string; name: string; current: string | null; values: ModelChoice[] }[] | string {
+  if (!Array.isArray(value)) return "config.configs must be an array";
+  const options: {
+    id: string;
+    name: string;
+    current: string | null;
+    values: ModelChoice[];
+  }[] = [];
+  for (const item of value) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return "config.configs entries must be objects";
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.id !== "string" || record.id.length === 0) {
+      return "config.configs[].id must be a non-empty string";
+    }
+    if (typeof record.name !== "string") {
+      return "config.configs[].name must be a string";
+    }
+    const current = record.current ?? null;
+    if (current !== null && typeof current !== "string") {
+      return "config.configs[].current must be a string or null";
+    }
+    const values = parseModelChoices(record.values, "config.configs[].values");
+    if (!values.ok) return values.error;
+    options.push({
+      id: record.id,
+      name: record.name.length > 0 ? record.name : record.id,
+      current,
+      values: values.value,
+    });
+  }
+  return options;
 }
 
 function stringifyFrame(outbound: Request): string {
@@ -1108,20 +1742,6 @@ function firstUnexpectedKey(
     if (!allowed.includes(key)) return key;
   }
   return undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** A run sequence: fovead numbers events from 1, and JS must hold it exactly. */
-function isValidSeq(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
-}
-
-/** A resume cursor: fovead stores `after` as u64; JS can address the safe range. */
-function isSafeCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function isLoopbackHost(host: string): boolean {

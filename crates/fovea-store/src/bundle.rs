@@ -5,30 +5,38 @@ use sha2::{Digest, Sha256};
 
 use crate::error::StoreError;
 use crate::model::{
-    Home, Line, Message, now_rfc3339, validate_home_id, validate_home_name, validate_line_id,
-    validate_line_title, validate_message_content, validate_message_id, validate_selected_context,
-    validate_timestamp,
+    AgentProfile, ConversationScope, Home, Line, MergeRecord, Message, Project, RunRecord,
+    now_rfc3339, validate_agent_executable, validate_home_id, validate_home_name, validate_line_id,
+    validate_line_title, validate_merge_id, validate_merge_summary, validate_message_content,
+    validate_message_id, validate_project_path, validate_selected_context, validate_timestamp,
+    validate_unique_message_ids,
 };
 
 /// Marker written to every exported Home bundle.
 pub const BUNDLE_FORMAT: &str = "fovea.home.bundle";
-/// Bundle schema version supported by this build.
-pub const BUNDLE_FORMAT_VERSION: u32 = 1;
+/// Bundle schema version written by this build (execution configuration and history).
+pub const BUNDLE_FORMAT_VERSION: u32 = 5;
 /// Hard size limit for one bundle file (64 MiB) on both export and import.
 pub const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 
 const CHECKSUM_ALGORITHM: &str = "sha256";
 
-/// All logical content of one Home, as carried by a bundle.
+/// All logical content of one Home, as carried by a version 5 bundle.
 ///
 /// Field order is part of the checksum contract: the SHA-256 digest is taken over the
-/// compact JSON serialization of this struct in declaration order.
+/// compact JSON serialization of this struct in declaration order. New fields are appended
+/// after existing ones so payloads keep a stable prefix.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BundlePayload {
     pub home: Home,
     pub lines: Vec<Line>,
     pub messages: Vec<Message>,
+    pub merges: Vec<MergeRecord>,
+    pub projects: Vec<Project>,
+    pub agents: Vec<AgentProfile>,
+    pub scopes: Vec<ConversationScope>,
+    pub runs: Vec<RunRecord>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -40,12 +48,12 @@ struct BundleChecksum {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BundleEnvelope {
+struct BundleEnvelope<T> {
     format: String,
     format_version: u32,
     exported_at: String,
     checksum: BundleChecksum,
-    payload: BundlePayload,
+    payload: T,
 }
 
 /// Validates the logical content that would enter a Home database.
@@ -177,6 +185,174 @@ pub(crate) fn validate_payload(payload: &BundlePayload) -> Result<(), String> {
         }
     }
 
+    let mut merge_ids: HashSet<&str> = HashSet::new();
+    for merge in &payload.merges {
+        validate_merge_id(&merge.id).map_err(|e| format!("merge.id: {e}"))?;
+        if !merge_ids.insert(merge.id.as_str()) {
+            return Err(format!("duplicate merge id: {}", merge.id));
+        }
+        validate_line_id(&merge.source_line_id)
+            .map_err(|e| format!("merge {} source_line_id: {e}", merge.id))?;
+        validate_line_id(&merge.target_line_id)
+            .map_err(|e| format!("merge {} target_line_id: {e}", merge.id))?;
+        if merge.source_line_id == merge.target_line_id {
+            return Err(format!(
+                "merge {} must not have the same source and target line",
+                merge.id
+            ));
+        }
+        if !lines_by_id.contains_key(merge.source_line_id.as_str()) {
+            return Err(format!(
+                "merge {} references unknown source line {}",
+                merge.id, merge.source_line_id
+            ));
+        }
+        if !lines_by_id.contains_key(merge.target_line_id.as_str()) {
+            return Err(format!(
+                "merge {} references unknown target line {}",
+                merge.id, merge.target_line_id
+            ));
+        }
+        validate_merge_summary(&merge.summary).map_err(|e| format!("merge {}: {e}", merge.id))?;
+        validate_timestamp(&merge.created_at).map_err(|e| format!("merge {}: {e}", merge.id))?;
+        validate_unique_message_ids("merge message ids", &merge.message_ids)
+            .map_err(|e| format!("merge {}: {e}", merge.id))?;
+        for message_id in &merge.message_ids {
+            match message_lines.get(message_id.as_str()) {
+                Some(&message_line_id) if message_line_id == merge.source_line_id.as_str() => {}
+                Some(&message_line_id) => {
+                    return Err(format!(
+                        "merge {} selects message {message_id} from line {message_line_id}, not its source line {}",
+                        merge.id, merge.source_line_id
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "merge {} selects unknown message {message_id}",
+                        merge.id
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut project_ids: HashSet<&str> = HashSet::new();
+    for project in &payload.projects {
+        if project.id.trim().is_empty() {
+            return Err("project.id must not be empty".to_string());
+        }
+        if !project_ids.insert(project.id.as_str()) {
+            return Err(format!("duplicate project id: {}", project.id));
+        }
+        if project.name.trim().is_empty() {
+            return Err(format!("project {} name must not be empty", project.id));
+        }
+        validate_project_path(&project.path).map_err(|e| format!("project {}: {e}", project.id))?;
+        validate_timestamp(&project.created_at)
+            .map_err(|e| format!("project {}: {e}", project.id))?;
+    }
+    let mut agent_ids: HashSet<&str> = HashSet::new();
+    for agent in &payload.agents {
+        if agent.id.trim().is_empty() {
+            return Err("agent.id must not be empty".to_string());
+        }
+        if !agent_ids.insert(agent.id.as_str()) {
+            return Err(format!("duplicate agent id: {}", agent.id));
+        }
+        if agent.name.trim().is_empty() {
+            return Err(format!("agent {} name must not be empty", agent.id));
+        }
+        validate_agent_executable(&agent.executable)
+            .map_err(|e| format!("agent {}: {e}", agent.id))?;
+        if let Some(project_id) = &agent.project_id
+            && !project_ids.contains(project_id.as_str())
+        {
+            return Err(format!(
+                "agent {} references unknown project {project_id}",
+                agent.id
+            ));
+        }
+        validate_timestamp(&agent.created_at).map_err(|e| format!("agent {}: {e}", agent.id))?;
+    }
+    let mut scope_lines: HashSet<&str> = HashSet::new();
+    for scope in &payload.scopes {
+        if !lines_by_id.contains_key(scope.line_id.as_str()) {
+            return Err(format!("scope references unknown line {}", scope.line_id));
+        }
+        if !scope_lines.insert(scope.line_id.as_str()) {
+            return Err(format!("duplicate scope for line {}", scope.line_id));
+        }
+        if let Some(project_id) = &scope.project_id
+            && !project_ids.contains(project_id.as_str())
+        {
+            return Err(format!(
+                "scope {} references unknown project {project_id}",
+                scope.line_id
+            ));
+        }
+        if let Some(agent_id) = &scope.agent_id
+            && !agent_ids.contains(agent_id.as_str())
+        {
+            return Err(format!(
+                "scope {} references unknown agent {agent_id}",
+                scope.line_id
+            ));
+        }
+        let mut reference_ids = HashSet::new();
+        for reference in &scope.reference_projects {
+            reference
+                .validate()
+                .map_err(|error| format!("scope {}: {error}", scope.line_id))?;
+            if scope.project_id.as_deref() == Some(reference.project_id.as_str()) {
+                return Err(format!(
+                    "scope {} lists its primary project as a reference",
+                    scope.line_id
+                ));
+            }
+            if !reference_ids.insert(reference.project_id.as_str()) {
+                return Err(format!(
+                    "scope {} repeats reference project {}",
+                    scope.line_id, reference.project_id
+                ));
+            }
+            if !project_ids.contains(reference.project_id.as_str()) {
+                return Err(format!(
+                    "scope {} references unknown project {}",
+                    scope.line_id, reference.project_id
+                ));
+            }
+        }
+    }
+    let mut run_ids: HashSet<&str> = HashSet::new();
+    for run in &payload.runs {
+        if run.id.trim().is_empty() {
+            return Err("run.id must not be empty".to_string());
+        }
+        if !run_ids.insert(run.id.as_str()) {
+            return Err(format!("duplicate run id: {}", run.id));
+        }
+        if !lines_by_id.contains_key(run.line_id.as_str()) {
+            return Err(format!(
+                "run {} references unknown line {}",
+                run.id, run.line_id
+            ));
+        }
+        validate_timestamp(&run.created_at).map_err(|e| format!("run {}: {e}", run.id))?;
+        validate_timestamp(&run.updated_at).map_err(|e| format!("run {}: {e}", run.id))?;
+        let tools: serde_json::Value =
+            serde_json::from_str(&run.tools).map_err(|e| format!("run {} tools: {e}", run.id))?;
+        if !tools.is_array() {
+            return Err(format!("run {} tools must be a JSON array", run.id));
+        }
+        if let Some(plan) = &run.plan {
+            let plan: serde_json::Value =
+                serde_json::from_str(plan).map_err(|e| format!("run {} plan: {e}", run.id))?;
+            if !plan.is_array() {
+                return Err(format!("run {} plan must be a JSON array", run.id));
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -184,7 +360,7 @@ pub(crate) fn validate_payload(payload: &BundlePayload) -> Result<(), String> {
 pub(crate) fn encode_bundle(payload: &BundlePayload) -> Result<Vec<u8>, StoreError> {
     let canonical = serde_json::to_vec(payload)
         .map_err(|e| StoreError::InvalidInput(format!("cannot encode bundle payload: {e}")))?;
-    let digest = hex_encode(&Sha256::digest(&canonical));
+    let digest = sha256_hex(&canonical);
     let envelope = BundleEnvelope {
         format: BUNDLE_FORMAT.to_string(),
         format_version: BUNDLE_FORMAT_VERSION,
@@ -255,8 +431,20 @@ pub(crate) fn decode_bundle(bytes: &[u8]) -> Result<BundlePayload, StoreError> {
             ),
         });
     }
+    let payload = verify_envelope::<BundlePayload>(value)?;
 
-    let envelope: BundleEnvelope =
+    validate_payload(&payload).map_err(|reason| invalid(format!("invalid payload: {reason}")))?;
+    Ok(payload)
+}
+
+/// Deserializes a strict envelope, verifies its checksum over the canonical payload bytes,
+/// and returns the payload. `T` determines the checksum contract for its bundle version.
+fn verify_envelope<T>(value: serde_json::Value) -> Result<T, StoreError>
+where
+    T: serde::de::DeserializeOwned + Serialize,
+{
+    let invalid = |reason: String| StoreError::InvalidBundle { reason };
+    let envelope: BundleEnvelope<T> =
         serde_json::from_value(value).map_err(|e| invalid(format!("malformed bundle: {e}")))?;
     validate_timestamp(&envelope.exported_at)
         .map_err(|e| invalid(format!("invalid exported_at: {e}")))?;
@@ -279,10 +467,13 @@ pub(crate) fn decode_bundle(bytes: &[u8]) -> Result<BundlePayload, StoreError> {
             "checksum mismatch: bundle content does not match its checksum".to_string(),
         ));
     }
-
-    validate_payload(&envelope.payload)
-        .map_err(|reason| invalid(format!("invalid payload: {reason}")))?;
     Ok(envelope.payload)
+}
+
+/// Computes the content digest used by Home bundles and immutable artifact references.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex_encode(&Sha256::digest(bytes))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

@@ -1,0 +1,19 @@
+{
+  "name": "fovea-workspace",
+  "private": true,
+  "description": "Fovea native workspace for coding agents",
+  "scripts": {
+    "dev": "cargo build --locked -p fovead && nsh run apps/fovea",
+    "check:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "check:client": "nsh check apps/fovea",
+    "check": "bun run check:rust && bun run check:client",
+    "test:rust": "cargo nextest run --workspace --locked && cargo test --workspace --locked --doc",
+    "test:protocol": "bun test apps/fovea/src/bridge.test.ts tests/daemon.test.ts",
+    "test:client": "nsh test apps/fovea",
+    "test": "cargo build --workspace --locked && bun run test:rust && bun run test:protocol && bun run test:client",
+    "build": "cargo build --workspace --locked && nsh build apps/fovea",
+    "release:manifest": "bun scripts/release-manifest.ts",
+    "release:verify": "bun scripts/release-manifest.ts --verify",
+    "release:keygen": "bun scripts/generate-release-key.ts"
+  }
+}

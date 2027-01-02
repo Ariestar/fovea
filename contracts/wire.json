@@ -1,0 +1,56 @@
+{
+  "protocolVersion": 2,
+  "supportedProtocolVersions": [2],
+  "clientCapabilities": ["structuredErrors", "workspaceGeneration"],
+  "serverCapabilities": ["structuredErrors", "workspaceGeneration", "replay", "terminals"],
+  "errorCodes": [
+    "SUBSCRIBER_LAGGED",
+    "REPLAY_EXPIRED",
+    "RUN_FAILED",
+    "RUN_CANCELLED",
+    "SCOPE_CHANGED"
+  ],
+  "requests": {
+    "prompt": [
+      "type",
+      "id",
+      "workspaceId",
+      "conversationId",
+      "agentId",
+      "text",
+      "model",
+      "config",
+      "mode",
+      "workspaceGeneration"
+    ],
+    "cancel": ["type", "id"],
+    "resume": ["type", "id", "after"],
+    "permissionDecision": ["type", "id", "requestId", "optionId"],
+    "rpc": ["type", "id", "method", "params"]
+  },
+  "events": {
+    "commands": ["type", "id", "seq", "commands"],
+    "config": ["type", "id", "seq", "current", "models", "configs", "mode", "modes"],
+    "thought": ["type", "id", "seq", "text"],
+    "delta": ["type", "id", "seq", "text"],
+    "done": ["type", "id", "seq"],
+    "error": ["type", "id", "seq", "message", "code", "reason"],
+    "result": ["type", "id", "value"],
+    "tool": ["type", "id", "seq", "callId", "title", "kind", "status", "details"],
+    "plan": ["type", "id", "seq", "entries"],
+    "permission": [
+      "type",
+      "id",
+      "seq",
+      "requestId",
+      "title",
+      "kind",
+      "details",
+      "diffs",
+      "locations",
+      "options"
+    ],
+    "terminal": ["type", "id", "data"],
+    "terminalExit": ["type", "id", "exitCode", "error"]
+  }
+}

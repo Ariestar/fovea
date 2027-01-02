@@ -3,14 +3,29 @@ import {
   conversationTree,
   conversationKey,
   contextMessages,
+  criteriaFromLines,
   dedupeMessages,
+  mergeToolCall,
   mergeWithPending,
   newestFirst,
   reentryIndex,
   titleFromText,
+  toAgent,
+  toAttention,
   toConversation,
+  toGitStatus,
+  toInstruction,
+  toPlanEntries,
+  toPrStatus,
+  toMerge,
+  toMergeList,
+  upsertPermissionPrompt,
+  withInstruction,
 } from "./model";
-import type { ChatMessage, Conversation, PendingMessage } from "./model";
+import type { ChatMessage, Conversation, PendingMessage, ToolCall } from "./model";
+import { setLocale } from "nsh/i18n";
+
+setLocale("zh-CN");
 
 const lines = [
   {
@@ -59,7 +74,13 @@ test("builds branch depth and keeps every line", () => {
 
 test("a dangling parent becomes a root instead of vanishing", () => {
   const conversations = [
-    toConversation({ id: "x", title: "孤儿", parent_line_id: "gone" }) as Conversation,
+    toConversation({
+      id: "x",
+      title: "孤儿",
+      parent_line_id: "gone",
+      selected_message_ids: [],
+      created_at: "2026-01-01T00:00:00Z",
+    }) as Conversation,
   ];
   const tree = conversationTree(conversations);
   expect(tree.length).toBe(1);
@@ -128,4 +149,224 @@ test("keys split and dedupe keeps order", () => {
     { id: "2", role: "assistant", text: "b" },
   ];
   expect(dedupeMessages(messages).length).toBe(2);
+});
+
+test("maps Agent model from agents.list and ignores removed permission fields", () => {
+  const agent = toAgent({
+    id: "a1",
+    name: "Claude Code",
+    workspaceId: "h1",
+    model: "claude-sonnet-5-6",
+    permissionMode: "ask",
+  });
+  expect(agent).toEqual({
+    id: "a1",
+    name: "Claude Code",
+    workspaceId: "h1",
+    model: "claude-sonnet-5-6",
+  });
+  expect(toAgent({ id: "a2", name: "Reviewer", permissionMode: "full_access" })).toEqual({
+    id: "a2",
+    name: "Reviewer",
+  });
+});
+
+test("tool snapshots update by callId and keep the existing order", () => {
+  const first: ToolCall = {
+    callId: "c1",
+    title: "运行测试",
+    kind: "execute",
+    status: "in_progress",
+    details: "bun test",
+  };
+  const second: ToolCall = { callId: "c2", title: "读取文件" };
+  const updated = mergeToolCall([first, second], {
+    callId: "c1",
+    title: "运行测试",
+    status: "completed",
+  });
+  expect(updated.length).toBe(2);
+  expect(updated[0]).toEqual({
+    callId: "c1",
+    title: "运行测试",
+    kind: "execute",
+    status: "completed",
+    details: "bun test",
+  });
+  expect(updated[1].callId).toBe("c2");
+  const appended = mergeToolCall(updated, { callId: "c3", title: "新工具", status: "pending" });
+  expect(appended.map((tool) => tool.callId)).toEqual(["c1", "c2", "c3"]);
+});
+
+test("duplicate permission events keep the pending decision state", () => {
+  const options = [
+    { optionId: "allow_once", name: "允许一次", kind: "allow_once" },
+    { optionId: "reject_once", name: "拒绝", kind: "reject_once" },
+  ];
+  const first = upsertPermissionPrompt([], {
+    requestId: "r1",
+    title: "允许运行命令？",
+    options,
+  });
+  expect(first[0].busy).toBe(false);
+  expect(first[0].pendingOptionId).toBe(null);
+  const busy = [{ ...first[0], busy: true, pendingOptionId: "allow_once" }];
+  const duplicate = upsertPermissionPrompt(busy, {
+    requestId: "r1",
+    title: "允许运行命令？",
+    options: options.slice(0, 1),
+  });
+  expect(duplicate.length).toBe(1);
+  expect(duplicate[0].busy).toBe(true);
+  expect(duplicate[0].pendingOptionId).toBe("allow_once");
+  expect(duplicate[0].options.length).toBe(1);
+});
+
+function instructionWire(id: string, status: string, reason: string | null, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    workspaceId: "h1",
+    title: `指令 ${id}`,
+    description: null,
+    requiredCapability: null,
+    status,
+    waitingOn: status === "needsHuman" ? "human" : "machine",
+    reason,
+    detail: null,
+    neededCapability: null,
+    availableActions: ["update", "cancel"],
+    maxAttempts: 2,
+    attempts: 0,
+    attemptsRemaining: 2,
+    dependencies: [{ kind: "condition", key: "pr-1" }],
+    dependencyStates: [{ kind: "condition", key: "pr-1", status: "pending", detail: null }],
+    acceptanceCriteria: [{ id: "build", description: "build passes" }],
+    acceptanceState: "none",
+    specVersion: 1,
+    lastError: null,
+    createdAt: 10,
+    updatedAt: 10,
+    completedAt: null,
+    cancelledAt: null,
+    ...extra,
+  };
+}
+
+test("attention parsing keeps the backend groups, counts, criteria and rejects broken data", () => {
+  const wire = {
+    workspaceId: "h1",
+    needsHuman: [instructionWire("i1", "needsHuman", "permissionRequired", {
+      neededCapability: "doc.update",
+      detail: "capability 'doc.update' has not been granted",
+    })],
+    machine: [instructionWire("i2", "waitingMachine", "conditionsPending")],
+    settled: [instructionWire("i3", "completed", null, { availableActions: [], acceptanceState: "passed" })],
+    counts: { needsHuman: 1, machine: 1, settled: 1 },
+  };
+  const snapshot = toAttention(wire);
+  expect(snapshot).not.toBe(null);
+  expect(snapshot?.counts).toEqual({ needsHuman: 1, machine: 1, settled: 1 });
+  expect(snapshot?.needsHuman[0].neededCapability).toBe("doc.update");
+  expect(snapshot?.needsHuman[0].acceptanceCriteria).toEqual([{ id: "build", description: "build passes" }]);
+  expect(snapshot?.machine[0].dependencyStates[0]).toEqual({
+    kind: "condition",
+    key: "pr-1",
+    status: "pending",
+    detail: null,
+  });
+  expect(snapshot?.settled[0].acceptanceState).toBe("passed");
+
+  // Unknown statuses or malformed group arrays are dropped, never invented.
+  expect(toInstruction(instructionWire("bad", "mystery", null))).toBe(null);
+  expect(toAttention({ workspaceId: "h1", needsHuman: [], counts: {} })).toBe(null);
+  expect(toAttention({ workspaceId: "h1", needsHuman: [instructionWire("bad", "mystery", null)], machine: [], settled: [] })).toBe(null);
+});
+
+test("fresh backend instructions regroup a snapshot and preserve human priority", () => {
+  const base = toAttention(
+    {
+      workspaceId: "h1",
+      needsHuman: [instructionWire("p", "needsHuman", "permissionRequired")],
+      machine: [instructionWire("m", "waitingMachine", "conditionsPending")],
+      settled: [],
+      counts: { needsHuman: 1, machine: 1, settled: 0 },
+    },
+  );
+  expect(base).not.toBe(null);
+  if (!base) return;
+  const failed = toInstruction(instructionWire("f", "needsHuman", "dependencyFailed", { createdAt: 20 }));
+  const cancelled = toInstruction(instructionWire("m", "cancelled", "cancelled", { availableActions: [], createdAt: 30 }));
+  const ready = toInstruction(instructionWire("r", "ready", null));
+  expect(failed).not.toBe(null);
+  expect(cancelled).not.toBe(null);
+  expect(ready).not.toBe(null);
+  if (!failed || !cancelled || !ready) return;
+  const next = withInstruction(withInstruction(withInstruction(base, failed), cancelled), ready);
+  expect(next.needsHuman.map((item) => item.id)).toEqual(["f", "p"]);
+  expect(next.machine.map((item) => item.id)).toEqual(["r"]);
+  expect(next.settled.map((item) => item.id)).toEqual(["m"]);
+  expect(next.counts).toEqual({ needsHuman: 2, machine: 1, settled: 1 });
+  // Cancelling the last machine item removes it from machine.
+  const cleared = withInstruction(next, { ...ready, status: "cancelled", availableActions: [], updatedAt: 40 });
+  expect(cleared.machine.length).toBe(0);
+  expect(cleared.settled[0].id).toBe("r");
+});
+
+test("criteria lines become real criteria without prefilled standards", () => {
+  expect(criteriaFromLines("  docs build passes \n\n links resolve\r\n")).toEqual([
+    { id: "criterion-1", description: "docs build passes" },
+    { id: "criterion-2", description: "links resolve" },
+  ]);
+  expect(criteriaFromLines("  \n ")).toEqual([]);
+});
+
+test("merge values map from the conversations.merge(s) wire shape", () => {
+  const merge = toMerge({
+    id: "m1",
+    sourceId: "s1",
+    targetId: "t1",
+    summary: "结论",
+    messageIds: ["msg1"],
+    createdAt: "2026-12-03T09:00:00Z",
+  });
+  expect(merge).toEqual({
+    id: "m1",
+    sourceId: "s1",
+    targetId: "t1",
+    summary: "结论",
+    messageIds: ["msg1"],
+    createdAt: "2026-12-03T09:00:00Z",
+  });
+  expect(toMergeList({ merges: [merge] })).toEqual([merge]);
+  expect(toMergeList({ merges: [{ id: "broken" }] })).toBe(null);
+  expect(toMergeList([])).toBe(null);
+});
+
+
+test("Git status requires both staging flags and preserves partial staging", () => {
+  const status = { isGit: true, branch: "main", hasUpstream: true, ahead: 0, behind: 0 };
+  const file = { path: "src/main.ts", status: "MM", staged: true };
+  expect(toGitStatus(status)).toBe(null);
+  expect(toGitStatus({ ...status, files: [file] })).toBe(null);
+  const partial = { ...file, unstaged: true };
+  expect(toGitStatus({ ...status, files: [partial] })?.files).toEqual([partial]);
+});
+
+
+test("Strict decoders reject missing status fields and malformed persisted entries", () => {
+  const status = { isGit: true, branch: "main", hasUpstream: true, ahead: 0, behind: 0, files: [] };
+  expect(toGitStatus({ isGit: true, branch: "main", files: [] })).toBe(null);
+  expect(toGitStatus({ ...status, ahead: 1.5 })).toBe(null);
+  expect(toPlanEntries([{ content: "ok" }, { status: "running" }])).toBe(null);
+  const pr = {
+    available: true, provider: "github", repository: "o/r", branch: "b", number: 1,
+    title: "t", body: null, baseRefName: "main", author: "a", url: null,
+    mergeState: "clean", mergeable: true, reviewDecision: null, reasons: [], headOid: "h",
+    commitList: [], files: [],
+    checks: { pending: 0, failing: 0, successful: 0, skipped: 0, total: 0, contexts: [] },
+  };
+  expect(toPrStatus(pr)).not.toBe(null);
+  expect(toPrStatus({ ...pr, additions: 4 })?.additions).toBe(4);
+  expect(toPrStatus({ ...pr, files: [{ path: "a" }] })).toBe(null);
+  expect(toPrStatus({ available: false, provider: "github", detail: "missing" })?.available).toBe(false);
 });

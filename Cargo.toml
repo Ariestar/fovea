@@ -6,3 +6,11 @@ members = ["crates/*"]
 edition = "2024"
 version = "0.1.0"
 publish = false
+
+# Keep workspace line tables for actionable backtraces while avoiding full
+# debug info for every dependency, which dominates Windows target size and link time.
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+debug = 0

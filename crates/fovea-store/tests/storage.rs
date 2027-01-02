@@ -72,12 +72,12 @@ fn multiple_homes_can_be_listed_and_switched_with_restart_persistence() {
     drop(store);
 
     let mut reopened = Store::open(&data).unwrap();
-    assert_eq!(
-        reopened.list_homes(),
-        vec![first.clone(), work.clone(), research.clone()]
-    );
+    assert_eq!(reopened.list_homes(), vec![work.clone()]);
     assert_eq!(reopened.default_home().unwrap(), work);
-    assert_eq!(reopened.get_home(&research.id).unwrap(), research);
+    assert!(matches!(
+        reopened.get_home(&research.id),
+        Err(StoreError::HomeNotFound(_))
+    ));
 
     let error = reopened.set_default_home("home_missing").unwrap_err();
     assert!(matches!(error, StoreError::HomeNotFound(id) if id == "home_missing"));
@@ -190,21 +190,17 @@ fn lines_and_messages_are_home_isolated_and_persist() {
 
     drop(store);
     let reopened = Store::open(&data).unwrap();
-    assert_eq!(reopened.list_homes(), vec![home_a.clone(), home_b.clone()]);
+    assert_eq!(reopened.list_homes(), vec![home_a.clone()]);
     assert_eq!(
         reopened.list_lines(&home_a.id).unwrap(),
-        vec![line_a.clone()]
-    );
-    assert_eq!(
-        reopened.list_lines(&home_b.id).unwrap(),
-        vec![line_b.clone()]
+        vec![line_a.clone(), line_b.clone()]
     );
     assert_eq!(
         reopened.list_messages(&home_a.id, &line_a.id).unwrap(),
         vec![m1.clone(), m2.clone(), m3.clone()]
     );
     assert_eq!(
-        reopened.list_messages(&home_b.id, &line_b.id).unwrap(),
+        reopened.list_messages(&home_a.id, &line_b.id).unwrap(),
         vec![other]
     );
     assert_eq!(reopened.get_line(&home_a.id, &line_a.id).unwrap(), line_a);
@@ -490,7 +486,12 @@ fn fork_line_creates_independent_line_with_context_and_source() {
     drop(store);
     let reopened = Store::open(&data).unwrap();
     let expected_lines = vec![line, forked.clone(), grand, empty_fork];
-    assert_eq!(reopened.list_lines(&home.id).unwrap(), expected_lines);
+    // The second legacy Home was consolidated into the canonical workspace.
+    let mut all_lines = reopened.list_lines(&home.id).unwrap();
+    assert_eq!(all_lines.len(), expected_lines.len() + 1);
+    assert!(all_lines.iter().any(|item| item.id == other_line.id));
+    all_lines.retain(|item| item.id != other_line.id);
+    assert_eq!(all_lines, expected_lines);
     assert_eq!(reopened.get_line(&home.id, &forked.id).unwrap(), forked);
     assert_eq!(
         reopened.list_messages(&home.id, &forked.id).unwrap(),

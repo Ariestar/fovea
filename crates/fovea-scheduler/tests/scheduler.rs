@@ -1315,7 +1315,7 @@ fn attention_groups_human_machine_and_settled_and_derives_live() {
     );
 
     let att = ok(&mut s, "h", "attention.list", json!(null));
-    assert_eq!(att["homeId"], "h");
+    assert_eq!(att["workspaceId"], "h");
     assert_eq!(
         att["counts"],
         json!({"needsHuman": 2, "machine": 3, "settled": 3})
@@ -2150,9 +2150,9 @@ fn rpc_validates_methods_params_and_artifact_invariants() {
     let mut s = db.open();
 
     let message = s.rpc("", "instructions.list", json!({})).unwrap_err();
-    assert!(format!("{message:#}").contains("homeId must not be empty"));
+    assert!(format!("{message:#}").contains("workspaceId must not be empty"));
     let message = s.rpc("   ", "attention.list", json!({})).unwrap_err();
-    assert!(format!("{message:#}").contains("homeId must not be empty"));
+    assert!(format!("{message:#}").contains("workspaceId must not be empty"));
 
     for method in [
         "",
@@ -2527,4 +2527,71 @@ fn completion_rechecks_dependencies_after_claim() {
         json!({"instructionId": id, "attemptToken": token}),
     );
     assert_eq!(done["instruction"]["status"], "completed");
+}
+
+#[test]
+fn attention_prioritizes_a_human_decision_that_blocks_more_downstream_work() {
+    let db = TempDb::new("blocked-order");
+    let mut s = db.open();
+    let no_dependents = ok(
+        &mut s,
+        "h",
+        "instructions.create",
+        json!({
+            "title": "Independent approval",
+            "requiredCapability": "publish",
+            "acceptanceCriteria": [{"id": "ok", "description": "ok"}]
+        }),
+    )["instruction"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let blocking = ok(
+        &mut s,
+        "h",
+        "instructions.create",
+        json!({
+            "title": "Blocking approval",
+            "requiredCapability": "publish",
+            "acceptanceCriteria": [{"id": "ok", "description": "ok"}]
+        }),
+    )["instruction"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _downstream = ok(
+        &mut s,
+        "h",
+        "instructions.create",
+        json!({
+            "title": "Downstream work",
+            "dependencies": [{"kind": "instruction", "instructionId": blocking}],
+            "acceptanceCriteria": [{"id": "ok", "description": "ok"}]
+        }),
+    );
+    let attention = ok(&mut s, "h", "attention.list", json!({}));
+    let human = attention["needsHuman"].as_array().unwrap();
+    assert_eq!(human.len(), 2);
+    assert_eq!(human[0]["id"], blocking.as_str());
+    assert_eq!(human[1]["id"], no_dependents.as_str());
+}
+
+#[test]
+fn legacy_homes_consolidate_into_one_scheduler_workspace() {
+    let db = TempDb::new("consolidate");
+    let mut s = db.open();
+    let first = create_basic(&mut s, "home-a", "Primary work");
+    let second = create_basic(&mut s, "home-b", "Legacy work");
+    s.consolidate_homes("home-a").unwrap();
+    let listed = ok(&mut s, "home-a", "instructions.list", json!({}));
+    let ids = listed["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(ids.contains(&first.as_str()));
+    assert!(ids.contains(&second.as_str()));
+    let legacy = ok(&mut s, "home-b", "instructions.list", json!({}));
+    assert_eq!(legacy["instructions"], json!([]));
 }

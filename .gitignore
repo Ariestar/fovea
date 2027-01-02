@@ -9,3 +9,5 @@ node_modules/
 *.db-shm
 *.sqlite*
 /fovead.json
+
+.claude/

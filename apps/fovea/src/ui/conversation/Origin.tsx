@@ -1,0 +1,60 @@
+import { reduceMotion, Text, View } from "nsh";
+import { Glyph, Press } from "../atoms";
+import { MorphSource, openMorphPage } from "../Morph";
+import { branchTransition, enterMotion } from "../motion";
+import type { FoveaStore } from "../../store";
+import { t } from "nsh/i18n";
+
+/** Branch origin strip: parent link, merge action and evidence shortcut. */
+export function ConversationOrigin(props: {
+  store: FoveaStore;
+  onMergeParent: () => void;
+}) {
+  const store = props.store;
+  const parent = () => store.parentOf();
+  const stripMotion = enterMotion("fromLeft", "normal");
+
+  return (
+    <If when={parent()}>
+      <View
+        testID="origin-strip"
+        class="flex-col gap-1.5 pt-1 pb-3"
+        style={stripMotion.style}
+      >
+        <View class="flex-row items-center gap-2">
+          <View
+            sharedElement={reduceMotion() ? undefined : `fork:${store.conversationId()}`}
+            sharedTransition={branchTransition.enter}
+          >
+            <Glyph mark="⑂" />
+          </View>
+          <Text class="text-(--size-caption) text-muted-foreground">{t("row.inheritedFrom")}</Text>
+          <Press
+            onPress={() => {
+              const source = parent();
+              if (source) void store.selectConversation(source.id);
+            }}
+            testID="origin-parent"
+            label={parent()?.title ?? ""}
+            class="h-[28px] px-2 bg-surface max-w-[55%] min-w-0"
+          >
+            <Text class="shrink min-w-0 text-(--size-label) text-ink" style={{ numberOfLines: 1 }}>
+              {parent()?.title ?? ""}
+            </Text>
+          </Press>
+          <View class="flex-1" />
+          <MorphSource id="conversation:merge" class="flex-row items-center">
+            <Press
+              onPress={() => openMorphPage("conversation:merge", props.onMergeParent)}
+              testID="merge-into-parent"
+              label="Merge into parent"
+              class="h-[28px] px-2 border border-rule-soft"
+            >
+              <Text class="text-(--size-caption) text-muted-foreground">Merge into parent</Text>
+            </Press>
+          </MorphSource>
+        </View>
+      </View>
+    </If>
+  );
+}

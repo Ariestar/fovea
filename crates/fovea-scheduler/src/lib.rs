@@ -28,7 +28,7 @@
 //! ## 持久化与事务
 //!
 //! 使用 `rusqlite`（bundled SQLite）。每个写 RPC 在 `BEGIN IMMEDIATE` 事务中执行；
-//! 所有表都以 `homeId` 为隔离键，任何跨 home 的读写都查不到对方数据（包括同名条件、
+//! 所有表都以 `workspaceId` 为隔离键，任何跨 home 的读写都查不到对方数据（包括同名条件、
 //! 同名产物、同名权限）。指令 id (`instr-N`) 全局唯一。
 //!
 //! ## 信任边界（禁止普通客户端伪造权限或验收）
@@ -62,7 +62,7 @@
 //!
 //! ## RPC 方法一览
 //!
-//! 所有方法签名：`Scheduler::rpc(home_id, method, params)`，失败返回 `Err`，成功返回
+//! 所有方法签名：`Scheduler::rpc(workspace_id, method, params)`，失败返回 `Err`，成功返回
 //! JSON 对象。字段与状态值为 camelCase。`params` 可为 `null`（等价于 `{}`，仅适用于
 //! `attention.list`）。
 //!
@@ -167,7 +167,7 @@
 //!
 //! ```json
 //! {
-//!   "homeId": "home-1",
+//!   "workspaceId": "home-1",
 //!   "needsHuman": [InstructionView, ...],
 //!   "machine": [InstructionView, ...],
 //!   "settled": [InstructionView, ...],
@@ -185,7 +185,7 @@
 //! ## 受信任宿主 API（不走 RPC）
 //!
 //! - [`Scheduler::grant_permission`] / [`Scheduler::revoke_permission`]：按
-//!   `(homeId, capability)` 授予/撤销能力。
+//!   `(workspaceId, capability)` 授予/撤销能力。
 //! - [`Scheduler::record_acceptance`]：记录校验器对某产物版本的验收结果。必须与已报告
 //!   产物的 `instructionId`、`artifactId`、`version`、`digest` 完全匹配；所有
 //!   `acceptanceCriteria` 都通过才记为通过，缺失的标准视为失败，未知标准 id 报错。
@@ -264,7 +264,7 @@ mod model;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -308,8 +308,7 @@ impl Scheduler {
         }
         let mut conn = Connection::open(path)
             .with_context(|| format!("opening scheduler database {}", path.display()))?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
+        configure_conn(&conn)?;
         conn.execute_batch(engine::SCHEMA)
             .context("initializing scheduler schema")?;
         {
@@ -320,7 +319,7 @@ impl Scheduler {
         Ok(Self { conn })
     }
 
-    /// Dispatch one JSON-RPC-style call scoped to `home_id`.
+    /// Dispatch one JSON-RPC-style call scoped to `workspace_id`.
     ///
     /// Only methods prefixed with `instructions.` or `attention.` are accepted;
     /// unknown methods return an error. Every write runs in a single
@@ -331,11 +330,11 @@ impl Scheduler {
     /// request/response schema.
     pub fn rpc(
         &mut self,
-        home_id: &str,
+        workspace_id: &str,
         method: &str,
         params: serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
-        validate_home(home_id)?;
+        validate_home(workspace_id)?;
         let params = if params.is_null() {
             Value::Object(Default::default())
         } else {
@@ -345,31 +344,40 @@ impl Scheduler {
             "instructions.create" => {
                 let params: CreateParams = parse_params(params)?;
                 let instruction =
-                    self.write(|conn| engine::create_instruction(conn, home_id, params))?;
+                    self.write(|conn| engine::create_instruction(conn, workspace_id, params))?;
                 Ok(json!({ "instruction": instruction }))
             }
             "instructions.update" => {
                 let params: UpdateParams = parse_params(params)?;
                 let instruction =
-                    self.write(|conn| engine::update_instruction(conn, home_id, params))?;
+                    self.write(|conn| engine::update_instruction(conn, workspace_id, params))?;
                 Ok(json!({ "instruction": instruction }))
             }
             "instructions.get" => {
                 let params: GetParams = parse_params(params)?;
                 let instruction =
-                    engine::get_instruction(&self.conn, home_id, &params.instruction_id)?;
+                    engine::get_instruction(&self.conn, workspace_id, &params.instruction_id)?;
                 Ok(json!({ "instruction": instruction }))
             }
             "instructions.list" => {
                 let params: ListParams = parse_params(params)?;
-                let instructions =
-                    engine::list_instructions(&self.conn, home_id, params.status, params.limit)?;
+                let instructions = engine::list_instructions(
+                    &self.conn,
+                    workspace_id,
+                    params.status,
+                    params.limit,
+                )?;
                 Ok(json!({ "instructions": instructions }))
             }
             "instructions.cancel" => {
                 let params: CancelParams = parse_params(params)?;
                 let instruction = self.write(|conn| {
-                    engine::cancel_instruction(conn, home_id, &params.instruction_id, params.reason)
+                    engine::cancel_instruction(
+                        conn,
+                        workspace_id,
+                        &params.instruction_id,
+                        params.reason,
+                    )
                 })?;
                 Ok(json!({ "instruction": instruction }))
             }
@@ -378,7 +386,7 @@ impl Scheduler {
                 let condition = self.write(|conn| {
                     engine::resolve_condition(
                         conn,
-                        home_id,
+                        workspace_id,
                         &params.key,
                         params.outcome,
                         params.detail,
@@ -389,14 +397,14 @@ impl Scheduler {
             "instructions.claim" => {
                 let params: ClaimParams = parse_params(params)?;
                 let (instruction, attempt) = self.write(|conn| {
-                    engine::claim_instruction(conn, home_id, &params.instruction_id)
+                    engine::claim_instruction(conn, workspace_id, &params.instruction_id)
                 })?;
                 Ok(json!({ "instruction": instruction, "attempt": attempt }))
             }
             "instructions.reportArtifact" => {
                 let params: ReportArtifactParams = parse_params(params)?;
                 let (artifact, instruction) =
-                    self.write(|conn| engine::report_artifact(conn, home_id, params))?;
+                    self.write(|conn| engine::report_artifact(conn, workspace_id, params))?;
                 Ok(json!({ "artifact": artifact, "instruction": instruction }))
             }
             "instructions.failAttempt" => {
@@ -404,7 +412,7 @@ impl Scheduler {
                 let instruction = self.write(|conn| {
                     engine::fail_attempt(
                         conn,
-                        home_id,
+                        workspace_id,
                         &params.instruction_id,
                         &params.attempt_token,
                         &params.error,
@@ -417,7 +425,7 @@ impl Scheduler {
                 let instruction = self.write(|conn| {
                     engine::complete_instruction(
                         conn,
-                        home_id,
+                        workspace_id,
                         &params.instruction_id,
                         &params.attempt_token,
                     )
@@ -426,29 +434,83 @@ impl Scheduler {
             }
             "attention.list" => {
                 let _params: AttentionListParams = parse_params(params)?;
-                let list = engine::attention_list(&self.conn, home_id)?;
+                let list = engine::attention_list(&self.conn, workspace_id)?;
                 serde_json::to_value(list).context("serializing attention list")
             }
             other => bail!("unknown method '{other}'; expected instructions.* or attention.*"),
         }
     }
 
-    /// Trusted host API: grant `capability` for `home_id`.
+    /// Trusted host API: grant `capability` for `workspace_id`.
     ///
     /// Never reachable through [`Scheduler::rpc`]. Idempotent; re-granting
     /// refreshes the timestamp.
-    pub fn grant_permission(&mut self, home_id: &str, capability: &str) -> anyhow::Result<()> {
-        validate_home(home_id)?;
-        self.write(|conn| engine::grant_permission(conn, home_id, capability))
+    /// Moves all legacy Home-scoped scheduler rows into one workspace.
+    ///
+    /// Instruction IDs are globally unique. Condition and artifact keys that
+    /// collide across Homes abort the migration before anything is committed.
+    pub fn consolidate_homes(&mut self, canonical: &str) -> anyhow::Result<()> {
+        validate_home(canonical)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (table, sql) in [
+            (
+                "conditions",
+                "SELECT 1 FROM conditions a JOIN conditions b ON a.key = b.key WHERE a.home_id <> ?1 AND b.home_id = ?1 LIMIT 1",
+            ),
+            (
+                "artifact_versions",
+                "SELECT 1 FROM artifact_versions a JOIN artifact_versions b ON a.artifact_id = b.artifact_id AND a.version = b.version WHERE a.home_id <> ?1 AND b.home_id = ?1 LIMIT 1",
+            ),
+        ] {
+            let conflict = tx.query_row(sql, [canonical], |_| Ok(())).optional()?;
+            if conflict.is_some() {
+                anyhow::bail!("legacy scheduler {table} key conflict during workspace migration");
+            }
+        }
+        tx.execute(
+            "UPDATE instructions SET home_id = ?1 WHERE home_id <> ?1",
+            [canonical],
+        )?;
+        tx.execute(
+            "UPDATE conditions SET home_id = ?1 WHERE home_id <> ?1",
+            [canonical],
+        )?;
+        tx.execute(
+            "UPDATE artifact_versions SET home_id = ?1 WHERE home_id <> ?1",
+            [canonical],
+        )?;
+        tx.execute(
+            "UPDATE attempts SET home_id = ?1 WHERE home_id <> ?1",
+            [canonical],
+        )?;
+        tx.execute(
+            "UPDATE acceptance_records SET home_id = ?1 WHERE home_id <> ?1",
+            [canonical],
+        )?;
+        // Never promote legacy grants to the shared workspace.
+        tx.execute("DELETE FROM permissions WHERE home_id <> ?1", [canonical])?;
+        tx.commit()?;
+        Ok(())
     }
 
-    /// Trusted host API: revoke `capability` for `home_id`.
+    pub fn grant_permission(&mut self, workspace_id: &str, capability: &str) -> anyhow::Result<()> {
+        validate_home(workspace_id)?;
+        self.write(|conn| engine::grant_permission(conn, workspace_id, capability))
+    }
+
+    /// Trusted host API: revoke `capability` for `workspace_id`.
     ///
     /// Returns `true` if a grant existed. Never reachable through
     /// [`Scheduler::rpc`].
-    pub fn revoke_permission(&mut self, home_id: &str, capability: &str) -> anyhow::Result<bool> {
-        validate_home(home_id)?;
-        self.write(|conn| engine::revoke_permission(conn, home_id, capability))
+    pub fn revoke_permission(
+        &mut self,
+        workspace_id: &str,
+        capability: &str,
+    ) -> anyhow::Result<bool> {
+        validate_home(workspace_id)?;
+        self.write(|conn| engine::revoke_permission(conn, workspace_id, capability))
     }
 
     /// Trusted host API: record a verifier's acceptance verdict for an
@@ -465,11 +527,11 @@ impl Scheduler {
     /// ids are rejected.
     pub fn record_acceptance(
         &mut self,
-        home_id: &str,
+        workspace_id: &str,
         report: AcceptanceReport,
     ) -> anyhow::Result<AcceptanceRecordView> {
-        validate_home(home_id)?;
-        self.write(|conn| engine::record_acceptance(conn, home_id, report))
+        validate_home(workspace_id)?;
+        self.write(|conn| engine::record_acceptance(conn, workspace_id, report))
     }
 
     fn write<T>(&mut self, action: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -482,13 +544,76 @@ impl Scheduler {
     }
 }
 
-fn validate_home(home_id: &str) -> Result<()> {
-    if home_id.trim().is_empty() {
-        bail!("homeId must not be empty");
+/// Applies connection pragmas for the long-lived scheduler connection.
+///
+/// WAL keeps reads non-blocking and avoids rewriting the whole database file
+/// on every commit; `synchronous = NORMAL` is the SQLite-recommended pairing
+/// for WAL (crash-safe, may only lose the most recent commit on power loss).
+/// In-memory databases cannot switch journal mode and report `memory`.
+fn configure_conn(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    if mode != "wal" && mode != "memory" {
+        bail!("scheduler database could not enable WAL journal mode (got '{mode}')");
+    }
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(())
+}
+
+fn validate_home(workspace_id: &str) -> Result<()> {
+    if workspace_id.trim().is_empty() {
+        bail!("workspaceId must not be empty");
     }
     Ok(())
 }
 
 fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T> {
     serde_json::from_value(params).context("invalid params")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static WAL_TEST: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn file_databases_use_wal_and_normal_synchronous() {
+        let dir = std::env::temp_dir().join(format!(
+            "fovea-scheduler-wal-{}-{}",
+            std::process::id(),
+            WAL_TEST.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scheduler.db");
+
+        // `Scheduler::open` applies the WAL setting, which persists in the file.
+        let scheduler = Scheduler::open(&path).unwrap();
+        drop(scheduler);
+        let conn = Connection::open(&path).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+
+        configure_conn(&conn).unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 1, "synchronous must be NORMAL");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn in_memory_scheduler_still_opens_and_serves_rpcs() {
+        let mut scheduler = Scheduler::open(":memory:").unwrap();
+        let listed = scheduler
+            .rpc("home-1", "attention.list", Value::Null)
+            .unwrap();
+        assert_eq!(listed["counts"]["needsHuman"], 0);
+    }
 }

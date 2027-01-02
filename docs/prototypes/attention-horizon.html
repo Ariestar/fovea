@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attention Horizon · Attention-first 的时间维度</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    color: var(--foreground);
+    font-family: var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif);
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  .wrap { display: flex; flex-direction: column; gap: 16px; padding: 6px 0 18px; }
+  .lead { display: flex; flex-direction: column; gap: 6px; }
+  .lead h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; line-height: 1.25; }
+  .lead p { margin: 0; color: color-mix(in srgb, var(--foreground) 65%, transparent); max-width: 68ch; }
+  .lead code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.92em; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tab {
+    border: 1px solid var(--border); background: transparent; color: inherit;
+    border-radius: 999px; padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .tab[aria-selected="true"] {
+    background: var(--primary); color: var(--primary-foreground, #fff); border-color: transparent; font-weight: 600;
+  }
+  .card {
+    background: var(--card, transparent); border: 1px solid var(--border);
+    border-radius: var(--radius, 12px); padding: 16px;
+  }
+  .timeline { display: flex; flex-direction: column; gap: 12px; }
+  .time-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .clock { font-family: var(--font-mono, ui-monospace, monospace); font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+  .clock small { font-family: var(--font-sans, sans-serif); font-size: 12px; font-weight: 400; color: color-mix(in srgb, var(--foreground) 60%, transparent); margin-left: 8px; }
+  .phase {
+    font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; white-space: nowrap;
+    background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  }
+  .phase.focus { background: color-mix(in srgb, var(--chart-1, var(--primary)) 18%, transparent); }
+  .phase.wrap { background: color-mix(in srgb, var(--warning, #d99a2b) 24%, transparent); }
+  .phase.returned { background: color-mix(in srgb, var(--success, #2f9e6e) 22%, transparent); }
+  .phase.plain { background: color-mix(in srgb, var(--info, #4a8fd9) 18%, transparent); }
+  .track { position: relative; height: 34px; border-radius: 9px; overflow: hidden; background: color-mix(in srgb, var(--foreground) 7%, transparent); }
+  .seg { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; padding: 0 6px; }
+  .seg.focus { background: color-mix(in srgb, var(--chart-1, var(--primary)) 24%, transparent); }
+  .seg.wrap { background: color-mix(in srgb, var(--warning, #d99a2b) 32%, transparent); }
+  .seg.returned { background: color-mix(in srgb, var(--success, #2f9e6e) 28%, transparent); }
+  .seg.plain { background: color-mix(in srgb, var(--info, #4a8fd9) 20%, transparent); }
+  .seg.done { background: color-mix(in srgb, var(--success, #2f9e6e) 24%, transparent); }
+  .marker { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--foreground); opacity: 0.55; transform: translateX(-1px); }
+  .playhead { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--primary); box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 22%, transparent); border-radius: 2px; transform: translateX(-1px); transition: left 90ms linear; }
+  .markers { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: color-mix(in srgb, var(--foreground) 68%, transparent); }
+  .markers b { font-family: var(--font-mono, monospace); color: var(--foreground); font-weight: 600; margin-right: 4px; }
+  .controls { display: flex; align-items: center; gap: 10px; }
+  input[type="range"] { flex: 1; min-width: 0; accent-color: var(--primary); }
+  .btn {
+    font: inherit; font-size: 13px; border-radius: 9px; padding: 7px 11px; cursor: pointer;
+    border: 1px solid var(--border); background: transparent; color: inherit; white-space: nowrap;
+  }
+  .btn.primary { background: var(--primary); color: var(--primary-foreground, #fff); border-color: transparent; font-weight: 600; }
+  .hint { font-size: 12px; color: color-mix(in srgb, var(--foreground) 55%, transparent); }
+  .grid { display: grid; grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr); gap: 14px; align-items: start; }
+  @media (max-width: 680px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 520px) { .seg { font-size: 0; } }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .panel-head h2 { margin: 0; font-size: 13px; letter-spacing: 0.02em; color: color-mix(in srgb, var(--foreground) 70%, transparent); font-weight: 600; }
+  .tag { font-size: 11px; color: color-mix(in srgb, var(--foreground) 58%, transparent); }
+  .side { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
+  .horizon-row { display: flex; flex-direction: column; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+  .horizon-badge {
+    align-self: flex-start; display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 600; padding: 4px 9px; border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+    background: color-mix(in srgb, var(--primary) 9%, transparent);
+  }
+  .horizon-badge.returned { border-color: color-mix(in srgb, var(--success, #2f9e6e) 40%, var(--border)); background: color-mix(in srgb, var(--success, #2f9e6e) 10%, transparent); }
+  .horizon-badge.plain { border-color: var(--border); background: transparent; color: color-mix(in srgb, var(--foreground) 72%, transparent); font-weight: 500; }
+  .horizon-sub { font-size: 12px; color: color-mix(in srgb, var(--foreground) 60%, transparent); }
+  .digest { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; padding: 8px 10px; border-radius: 9px; background: color-mix(in srgb, var(--foreground) 4.5%, transparent); }
+  .digest .spark { color: var(--primary); font-size: 11px; line-height: 1.6; flex: none; }
+  .sec { display: flex; flex-direction: column; gap: 2px; }
+  .sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 3px 0; }
+  .sec-head h3 { margin: 0; font-size: 12px; font-weight: 600; color: color-mix(in srgb, var(--foreground) 68%, transparent); letter-spacing: 0.01em; }
+  .sec-count { font-size: 11px; color: color-mix(in srgb, var(--foreground) 52%, transparent); font-family: var(--font-mono, monospace); }
+  .empty { font-size: 12px; color: color-mix(in srgb, var(--foreground) 52%, transparent); padding: 3px 0 5px; }
+  .item { display: flex; gap: 9px; padding: 8px 8px; margin: 0 -8px; border-radius: 9px; background: transparent; }
+  .item + .item { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); border-radius: 0; }
+  .item .mark { font-size: 11px; line-height: 1.7; flex: none; color: color-mix(in srgb, var(--foreground) 45%, transparent); }
+  .item.decision .mark { color: var(--warning, #d99a2b); }
+  .item.result .mark { color: var(--success, #2f9e6e); }
+  .item-main { min-width: 0; flex: 1; }
+  .item-title { font-size: 13px; font-weight: 600; }
+  .item-sub { font-size: 12px; color: color-mix(in srgb, var(--foreground) 62%, transparent); margin-top: 1px; }
+  .item-kind { font-size: 11px; font-weight: 600; color: var(--warning, #d99a2b); margin-right: 6px; }
+  .side-foot { margin-top: 2px; padding-top: 9px; border-top: 1px solid var(--border); font-size: 11.5px; color: color-mix(in srgb, var(--foreground) 52%, transparent); }
+  .right { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .exec { display: flex; flex-direction: column; gap: 9px; padding: 14px; }
+  .exec-tasks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 520px) { .exec-tasks { grid-template-columns: minmax(0, 1fr); } }
+  .task { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex: none; background: color-mix(in srgb, var(--foreground) 25%, transparent); }
+  .dot.run { background: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+  .dot.wrap { background: var(--warning, #d99a2b); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning, #d99a2b) 18%, transparent); }
+  .dot.done { background: var(--success, #2f9e6e); }
+  .dot.wait { background: var(--warning, #d99a2b); }
+  .task-name { font-size: 12.5px; font-weight: 600; line-height: 1.35; }
+  .task-note { font-size: 11.5px; color: color-mix(in srgb, var(--foreground) 58%, transparent); margin-top: 1px; }
+  .exec-note { font-size: 12px; color: color-mix(in srgb, var(--foreground) 62%, transparent); padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+  .convo { overflow: hidden; padding: 0; }
+  .convo-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 12px 14px; border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+  .convo-title { font-size: 13px; font-weight: 600; }
+  .convo-meta { font-size: 11.5px; color: color-mix(in srgb, var(--foreground) 55%, transparent); }
+  .return-note { display: flex; gap: 8px; align-items: baseline; padding: 9px 14px; font-size: 12.5px; border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent); background: color-mix(in srgb, var(--warning, #d99a2b) 7%, transparent); }
+  .return-note .k { flex: none; font-size: 11px; font-weight: 600; color: color-mix(in srgb, var(--foreground) 58%, transparent); }
+  .msgs { display: flex; flex-direction: column; gap: 10px; padding: 13px 14px; }
+  .msg { display: flex; flex-direction: column; gap: 3px; max-width: 92%; }
+  .msg.user { align-self: flex-end; align-items: flex-end; }
+  .msg .who { font-size: 11px; color: color-mix(in srgb, var(--foreground) 50%, transparent); }
+  .msg .bubble { font-size: 12.5px; padding: 8px 10px; border-radius: 11px; background: color-mix(in srgb, var(--foreground) 5%, transparent); }
+  .msg.user .bubble { background: color-mix(in srgb, var(--primary) 13%, transparent); }
+  .composer { margin: 0 12px 12px; border: 1px solid var(--border); border-radius: 13px; overflow: hidden; }
+  .composer-input { padding: 10px 12px 6px; font-size: 12.5px; color: color-mix(in srgb, var(--foreground) 45%, transparent); }
+  .composer-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 7px 9px; border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
+  .pill { display: inline-flex; align-items: center; gap: 4px; border: 1px solid color-mix(in srgb, var(--border) 85%, transparent); border-radius: 8px; padding: 4px 7px; font-size: 11.5px; white-space: nowrap; color: color-mix(in srgb, var(--foreground) 80%, transparent); }
+  .pill.strong { color: var(--foreground); font-weight: 600; }
+  .send { width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--primary); color: var(--primary-foreground, #fff); font-weight: 700; margin-left: auto; flex: none; font-size: 12px; }
+  .convo-foot { padding: 0 14px 12px; font-size: 11.5px; color: color-mix(in srgb, var(--foreground) 52%, transparent); }
+  .foot { display: flex; flex-direction: column; gap: 12px; }
+  .formula { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12.5px; }
+  .fnode { border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; background: color-mix(in srgb, var(--foreground) 3.5%, transparent); }
+  .fnode.accent { border-color: color-mix(in srgb, var(--primary) 38%, var(--border)); background: color-mix(in srgb, var(--primary) 9%, transparent); font-weight: 600; }
+  .fnode.result { border-color: color-mix(in srgb, var(--success, #2f9e6e) 38%, var(--border)); background: color-mix(in srgb, var(--success, #2f9e6e) 8%, transparent); font-weight: 600; }
+  .fop { color: color-mix(in srgb, var(--foreground) 45%, transparent); font-family: var(--font-mono, monospace); }
+  .foot ul { margin: 0; padding-left: 18px; display: grid; gap: 5px; font-size: 13px; color: color-mix(in srgb, var(--foreground) 78%, transparent); }
+  .foot b { color: var(--foreground); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="lead">
+    <h1>Attention Horizon：注意力队列的同一个时间维度</h1>
+    <p>不是 Work Window，不是番茄钟。只给已有 <code>attentionModel</code> 多一个输入：<b>我什么时候回来看、回来先看什么</b>。同一份注意力队列，离开时收住结果，回来时展开；没有独立交接卡，也没有新控件。</p>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="场景">
+    <button class="tab" role="tab" data-scenario="standard" aria-selected="true">标准 30 分钟</button>
+    <button class="tab" role="tab" data-scenario="permission" aria-selected="false">离开时来权限</button>
+    <button class="tab" role="tab" data-scenario="early" aria-selected="false">提前 10 分钟回来</button>
+    <button class="tab" role="tab" data-scenario="done" aria-selected="false">12 分钟就做完</button>
+    <button class="tab" role="tab" data-scenario="still" aria-selected="false">到点还在跑</button>
+  </div>
+
+  <section class="card timeline" aria-label="时间轴">
+    <div class="time-head">
+      <div class="clock" id="clock">14:30<small id="clockSub">你回来了</small></div>
+      <span class="phase returned" id="phase">已回来 · 14:30</span>
+    </div>
+    <div class="track" id="track" aria-hidden="true"></div>
+    <div class="markers" id="markers"></div>
+    <div class="controls">
+      <button class="btn primary" id="play">▶ 播放一遍</button>
+      <input id="slider" type="range" min="0" max="34" step="1" value="30" aria-label="时间轴">
+    </div>
+    <div class="hint">拖动时间轴看左侧同一个注意力队列怎么变化；也可以点「播放一遍」。</div>
+  </section>
+
+  <div class="grid">
+    <section class="card side" aria-label="注意力队列">
+      <div class="panel-head">
+        <h2>注意力</h2>
+        <span class="tag">唯一的交接界面</span>
+      </div>
+      <div class="horizon-row">
+        <span class="horizon-badge" id="horizonBadge">离开至 14:30</span>
+        <span class="horizon-sub" id="horizonSub"></span>
+      </div>
+      <div class="digest" id="digest" hidden><span class="spark">✦</span><span id="digestText"></span></div>
+      <div class="sec">
+        <div class="sec-head"><h3>需要决定</h3><span class="sec-count" id="decisionCount"></span></div>
+        <div id="decisions"></div>
+      </div>
+      <div class="sec">
+        <div class="sec-head"><h3 id="resultsLabel">离开期间</h3><span class="sec-count" id="resultsCount"></span></div>
+        <div id="results"></div>
+      </div>
+      <div class="side-foot">稍后 / 已阅：沿用现有 receipts；回来不重置、不复制。</div>
+    </section>
+
+    <div class="right">
+      <section class="card exec" aria-label="执行状态">
+        <div class="panel-head" style="margin-bottom:0">
+          <h2>执行</h2>
+          <span class="tag">daemon 持有 · 独立于时界</span>
+        </div>
+        <div class="exec-tasks" id="tasks"></div>
+        <div class="exec-note" id="execNote"></div>
+      </section>
+
+      <section class="card convo" aria-label="会话与 Composer">
+        <div class="convo-head">
+          <span class="convo-title">Attention shell</span>
+          <span class="convo-meta">fovea-demo · Claude Code</span>
+        </div>
+        <div class="return-note"><span class="k">回来先看</span><span>先看发布清单</span></div>
+        <div class="msgs" id="msgs"></div>
+        <div class="composer" aria-label="Composer 示意">
+          <div class="composer-input">给 Claude Code 发消息…</div>
+          <div class="composer-bar">
+            <span class="pill strong">Claude Code ▾</span>
+            <span class="pill">claude-sonnet-5-6 ▾</span>
+            <span class="send" aria-hidden="true">↑</span>
+          </div>
+          <div class="composer-bar">
+            <span class="pill">Default ▾</span>
+            <span class="pill">Reasoning · High ▾</span>
+            <span class="pill">fovea-demo ▾</span>
+            <span class="pill">feat/native-appearance ▾</span>
+          </div>
+        </div>
+        <div class="convo-foot">Composer 不变：时间属于注意力，不属于执行控制条；没有新增 Chip 或模式。</div>
+      </section>
+    </div>
+  </div>
+
+  <section class="card foot">
+    <div class="formula" aria-label="统一模型">
+      <span class="fnode">意图 Intent</span><span class="fop">+</span>
+      <span class="fnode">执行事实</span><span class="fop">+</span>
+      <span class="fnode accent">horizon { 14:30 回来 · 先看发布清单 }</span>
+      <span class="fop">→</span>
+      <span class="fnode result">attentionModel → 同一个注意力队列</span>
+    </div>
+    <ul>
+      <li><b>没有新表 / 状态机：</b>只有一条 horizon 事实；away / returned 由 wall clock 派生，提前发消息就清除。</li>
+      <li><b>没有独立交接卡：</b>回来就是同一个队列多一行摘要，结果从「离开期间」分组按原规则展开。</li>
+      <li><b>权限与失败不被压住：</b>离开期间照常进入「需要决定」；队列到 wrapAt 只暂停未开始项，在跑 run 不杀。</li>
+    </ul>
+  </section>
+</div>
+
+<script>
+(function () {
+  const pad = (n) => String(n).padStart(2, "0");
+  const clockText = (t) => "14:" + pad(t);
+  const SAME_SEGS = [
+    { from: 0, to: 27, cls: "focus", label: "专注推进" },
+    { from: 27, to: 30, cls: "wrap", label: "收尾" },
+    { from: 30, to: 34, cls: "returned", label: "回来" },
+  ];
+  const SAME_MARKERS = [
+    { at: 0, html: "<b>14:00</b>设时界：回来 14:30" },
+    { at: 27, html: "<b>14:27</b>wrapAt · 队列不再启动" },
+    { at: 30, html: "<b>14:30</b>returnAt · 你回来" },
+  ];
+
+  function baseAttention(t, opts) {
+    const returned = t >= 30;
+    return {
+      horizonBadge: returned ? "已回来 14:30" : "离开至 14:30",
+      badgeCls: returned ? "returned" : "",
+      horizonSub: returned
+        ? "同一队列 · 不会自动开下一轮，也不自动恢复队列"
+        : t >= 27
+          ? "14:27 已过：不再启动新任务；在跑 run 继续"
+          : "14:27 后队列不再启动新任务",
+      resultsLabel: "离开期间",
+      ...opts,
+    };
+  }
+
+  const scenarios = {
+    standard: {
+      max: 34, initial: 30,
+      segments: SAME_SEGS, markers: SAME_MARKERS,
+      state(t) {
+        const tasks = [
+          t < 12
+            ? { name: "修登录 bug", state: "run", note: "运行中" }
+            : { name: "修登录 bug", state: "done", note: "14:12 完成 · 测试通过" },
+          t < 12
+            ? { name: "补回归测试", state: "queue", note: "排队中" }
+            : t < 26
+              ? { name: "补回归测试", state: "run", note: "运行中 · 已写 11 个用例" }
+              : t < 30
+                ? { name: "补回归测试", state: "wrap", note: t < 27 ? "收到时间预算，准备收尾" : "收尾中 · 不再开新目标" }
+                : { name: "补回归测试", state: "done", note: "14:27 前收尾完成 · 12 passed" },
+          t < 27
+            ? { name: "清理旧日志", state: "queue", note: "排队中" }
+            : { name: "清理旧日志", state: "paused", note: "队列暂停 · reason=horizon-wrap" },
+        ];
+        const results = t < 12
+          ? []
+          : [{
+              title: "Attention shell",
+              sub: t < 30
+                ? "修登录 bug 已完成 · 测试通过"
+                : "2 项完成 · 12 项测试通过；清理旧日志未开始",
+            }];
+        const base = baseAttention(t, {
+          tasks,
+          digest: t >= 30 ? "离开 30 分钟 · 2 项完成 · 12 项测试通过 · 1 项队列暂停" : null,
+          decisions: [],
+          results,
+          phase: t < 27 ? ["专注中", "focus"] : t < 30 ? ["收尾中", "wrap"] : ["已回来 · 14:30", "returned"],
+          clockSub: t < 30 ? "离开后 " + t + " 分钟" : t === 30 ? "你回来了" : "回来之后",
+          execNote: t < 27
+            ? "队列正常推进；时界只要求 Agent 在 14:27 前收尾。"
+            : t < 30
+              ? "wrapAt：未开始队列暂停；在跑 run 继续收尾，不取消。"
+              : "已回来：不自动恢复暂停队列，也不自动启动下一轮。",
+          messages: [
+            { role: "user", who: "你 · 14:00 前", text: "修登录 bug、补回归测试；回来先看发布清单。" },
+            {
+              role: "assistant",
+              who: "Claude Code",
+              text: t < 12 ? "正在修登录 bug…"
+                : t < 27 ? "登录 bug 已修好，正在补回归测试…"
+                  : t < 30 ? "测试通过，按时间预算收尾中…"
+                    : "2 项完成，12 项测试通过；清理旧日志已暂停，等你决定。",
+            },
+          ],
+        });
+        return base;
+      },
+    },
+    permission: {
+      max: 34, initial: 30,
+      segments: SAME_SEGS, markers: SAME_MARKERS,
+      state(t) {
+        const asked = t >= 8;
+        const tasks = [
+          asked
+            ? { name: "修登录 bug", state: "wait", note: "等待权限 · 是否允许运行测试" }
+            : { name: "修登录 bug", state: "run", note: "运行中" },
+          { name: "补回归测试", state: "queue", note: t >= 27 ? "队列暂停 · horizon-wrap" : "排队中" },
+          { name: "清理旧日志", state: "queue", note: t >= 27 ? "队列暂停 · horizon-wrap" : "排队中" },
+        ];
+        const decisions = asked
+          ? [{ title: "权限请求 · 允许运行本地验证？", sub: "cargo test --workspace · Claude Code · 14:08", kind: "权限" }]
+          : [];
+        return baseAttention(t, {
+          tasks,
+          digest: t >= 30 ? "离开 30 分钟 · 1 项待决定 · 离开期间没有新结果" : null,
+          decisions,
+          results: [],
+          phase: t < 27 ? ["专注中", "focus"] : t < 30 ? ["收尾中", "wrap"] : ["已回来 · 14:30", "returned"],
+          clockSub: t < 30 ? "离开后 " + t + " 分钟" : t === 30 ? "你回来了" : "回来之后",
+          execNote: asked
+            ? "Agent 在等权限决定：不压住这条请求，它直接进入同一个注意力队列。"
+            : "队列正常推进。",
+          messages: [
+            { role: "user", who: "你 · 14:00 前", text: "修登录 bug，运行命令前先问我。" },
+            {
+              role: "assistant",
+              who: "Claude Code",
+              text: asked
+                ? "改完代码了，需要你允许我运行 cargo test --workspace 做验证。"
+                : "正在修登录 bug…",
+            },
+          ],
+        });
+      },
+    },
+    early: {
+      max: 24, initial: 12,
+      segments: [
+        { from: 0, to: 10, cls: "focus", label: "专注推进" },
+        { from: 10, to: 24, cls: "plain", label: "提前回来 · 普通模式" },
+      ],
+      markers: [
+        { at: 0, html: "<b>14:00</b>设时界：回来 14:30" },
+        { at: 10, html: "<b>14:10</b>发消息 → 立即清除时界" },
+      ],
+      state(t) {
+        const cleared = t >= 10;
+        const tasks = [
+          t < 9
+            ? { name: "修登录 bug", state: "run", note: "运行中" }
+            : { name: "修登录 bug", state: "done", note: "14:09 完成 · 测试通过" },
+          t < 10
+            ? { name: "补回归测试", state: "queue", note: "排队中" }
+            : t < 16
+              ? { name: "补回归测试", state: "run", note: "普通模式 · 自动继续" }
+              : { name: "补回归测试", state: "done", note: "完成" },
+          t < 16
+            ? { name: "清理旧日志", state: "queue", note: "排队中" }
+            : t < 21
+              ? { name: "清理旧日志", state: "run", note: "普通模式 · 排到它了" }
+              : { name: "清理旧日志", state: "done", note: "完成" },
+        ];
+        const results = t < 9
+          ? []
+          : [{
+              title: "Attention shell",
+              sub: t < 16
+                ? "修登录 bug 已完成 · 测试通过"
+                : t < 24 ? "2 项完成 · 队列继续" : "3 项完成",
+            }];
+        const messages = [
+          { role: "user", who: "你 · 14:00 前", text: "修登录 bug、补回归测试；回来先看发布清单。" },
+        ];
+        if (cleared) messages.push({ role: "user", who: "你 · 14:10", text: "先帮我看一下这个报错。" });
+        messages.push({
+          role: "assistant",
+          who: "Claude Code",
+          text: t < 9 ? "正在修登录 bug…"
+            : t < 10 ? "登录 bug 已修好，正在补回归测试…"
+              : t < 16 ? "时界已结束，收到你的消息。普通模式：队列继续，不需要交接。"
+                : t < 24 ? "你发的报错已看完；回归测试也补完了。" : "三项都完成。",
+        });
+        return {
+          tasks,
+          horizonBadge: cleared ? "普通模式 · 14:10 提前回来" : "离开至 14:30",
+          badgeCls: cleared ? "plain" : "",
+          horizonSub: cleared
+            ? "时界已清除：没有交接，也没有残留模式"
+            : "14:27 后队列不再启动新任务",
+          digest: null,
+          decisions: [],
+          resultsLabel: cleared ? "等待审阅" : "离开期间",
+          results,
+          phase: cleared ? ["普通模式", "plain"] : ["专注中", "focus"],
+          clockSub: cleared ? "提前回来" : "离开后 " + t + " 分钟",
+          execNote: cleared
+            ? "horizon 删除：队列回到普通模式照常自动继续。"
+            : "队列正常推进。",
+          messages,
+        };
+      },
+    },
+    done: {
+      max: 34, initial: 13,
+      segments: [
+        { from: 0, to: 12, cls: "focus", label: "专注推进" },
+        { from: 12, to: 30, cls: "done", label: "已完成 · 不填充" },
+        { from: 30, to: 34, cls: "returned", label: "回来" },
+      ],
+      markers: [
+        { at: 0, html: "<b>14:00</b>设时界：回来 14:30" },
+        { at: 12, html: "<b>14:12</b>全部完成" },
+        { at: 30, html: "<b>14:30</b>returnAt" },
+      ],
+      state(t) {
+        const tasks = [
+          t < 7
+            ? { name: "修登录 bug", state: "run", note: "运行中" }
+            : { name: "修登录 bug", state: "done", note: "14:07 完成 · 测试通过" },
+          t < 7
+            ? { name: "补回归测试", state: "queue", note: "排队中" }
+            : t < 11
+              ? { name: "补回归测试", state: "run", note: "运行中" }
+              : { name: "补回归测试", state: "done", note: "14:11 完成 · 12 passed" },
+          t < 11
+            ? { name: "清理旧日志", state: "queue", note: "排队中" }
+            : t < 12
+              ? { name: "清理旧日志", state: "run", note: "运行中" }
+              : { name: "清理旧日志", state: "done", note: "14:12 完成" },
+        ];
+        const results = t < 7
+          ? []
+          : [{
+              title: "Attention shell",
+              sub: t < 11 ? "修登录 bug 已完成"
+                : t < 12 ? "2 项完成 · 测试通过"
+                  : "3 项完成 · 12 项测试通过 · 14:12 做完",
+            }];
+        const base = baseAttention(t, {
+          tasks,
+          digest: t >= 30 ? "离开 30 分钟 · 12 分钟完成全部目标 · 之后没有启动填充任务" : null,
+          decisions: [],
+          results,
+          phase: t < 12 ? ["专注中", "focus"] : t < 30 ? ["已完成 · 不填充", "plain"] : ["已回来 · 14:30", "returned"],
+          clockSub: t < 12 ? "离开后 " + t + " 分钟" : t < 30 ? "已完成" : t === 30 ? "你回来了" : "回来之后",
+          execNote: t < 12
+            ? "队列正常推进。"
+            : "全部目标完成：不启动填充任务，不等满 30 分钟，安静保留结果在队列里。",
+          messages: [
+            { role: "user", who: "你 · 14:00 前", text: "修登录 bug、补回归测试、清理旧日志；回来先看发布清单。" },
+            {
+              role: "assistant",
+              who: "Claude Code",
+              text: t < 7 ? "正在修登录 bug…"
+                : t < 11 ? "登录 bug 完成，开始补回归测试…"
+                  : t < 12 ? "还剩清理旧日志…"
+                    : "全部完成（14:12）。不启动新任务，等你回来。",
+            },
+          ],
+        });
+        if (t >= 12 && t < 30) {
+          base.horizonSub = "全部完成 · 不启动填充任务，安静等你回来";
+        }
+        return base;
+      },
+    },
+    still: {
+      max: 34, initial: 30,
+      segments: SAME_SEGS, markers: SAME_MARKERS,
+      state(t) {
+        const tasks = [
+          t < 12
+            ? { name: "修登录 bug", state: "run", note: "运行中" }
+            : { name: "修登录 bug", state: "done", note: "14:12 完成 · 测试通过" },
+          t < 12
+            ? { name: "补回归测试", state: "queue", note: "排队中" }
+            : t < 27
+              ? { name: "补回归测试", state: "run", note: "运行中 · 用例较多" }
+              : { name: "补回归测试", state: "wrap", note: t < 30 ? "已收到时间预算 · 仍在跑" : "仍在运行（到点未完成）· 没有被停止" },
+          t < 27
+            ? { name: "清理旧日志", state: "queue", note: "排队中" }
+            : { name: "清理旧日志", state: "queue", note: "队列暂停 · horizon-wrap" },
+        ];
+        const results = t < 12
+          ? []
+          : [{
+              title: "Attention shell",
+              sub: t < 30
+                ? "修登录 bug 已完成 · 补回归测试运行中"
+                : "修登录 bug 完成 · 补回归测试仍在运行",
+            }];
+        return baseAttention(t, {
+          tasks,
+          digest: t >= 30 ? "离开 30 分钟 · 1 项完成 · 1 项仍在运行 · 1 项队列暂停" : null,
+          decisions: [],
+          results,
+          phase: t < 27 ? ["专注中", "focus"] : t < 30 ? ["收尾中", "wrap"] : ["已回来 · 14:30", "returned"],
+          clockSub: t < 30 ? "离开后 " + t + " 分钟" : t === 30 ? "你回来了" : "回来之后",
+          execNote: t < 27
+            ? "队列正常推进。"
+            : t < 30
+              ? "wrapAt：未开始队列暂停；在跑 run 继续跑并收到收尾约束。"
+              : "已回来：在跑 run 保留现场，没有取消；新任务不启动。",
+          messages: [
+            { role: "user", who: "你 · 14:00 前", text: "修登录 bug、补回归测试；回来先看发布清单。" },
+            {
+              role: "assistant",
+              who: "Claude Code",
+              text: t < 12 ? "正在修登录 bug…"
+                : t < 27 ? "登录 bug 修好了，补回归测试运行中…"
+                  : t < 30 ? "收到收尾提示，仍在跑最后几项…"
+                    : "补回归测试到 14:30 仍在运行；没有被停止，等你决定继续等还是停。",
+            },
+          ],
+        });
+      },
+    },
+  };
+
+  const state = { key: "standard", t: 30, playing: null };
+  const $ = (id) => document.getElementById(id);
+  const track = $("track"), markers = $("markers"), tasks = $("tasks");
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  }
+
+  function renderTrack(sc) {
+    let html = "";
+    for (const seg of sc.segments) {
+      const left = (seg.from / sc.max) * 100;
+      const width = ((seg.to - seg.from) / sc.max) * 100;
+      html += '<div class="seg ' + seg.cls + '" style="left:' + left + '%;width:' + width + '%">' + esc(seg.label) + "</div>";
+    }
+    for (const m of sc.markers) html += '<div class="marker" style="left:' + (m.at / sc.max) * 100 + '%"></div>';
+    html += '<div class="playhead" style="left:' + (state.t / sc.max) * 100 + '%"></div>';
+    track.innerHTML = html;
+    markers.innerHTML = sc.markers.map((m) => "<span>" + m.html + "</span>").join("");
+  }
+
+  function renderItems(items, kind) {
+    if (items.length === 0) return "";
+    return items.map((item) =>
+      '<div class="item ' + kind + '"><span class="mark">' + (kind === "decision" ? "◆" : "●") + '</span><div class="item-main">' +
+      '<div class="item-title">' + (item.kind ? '<span class="item-kind">' + esc(item.kind) + "</span>" : "") + esc(item.title) +
+      '</div><div class="item-sub">' + esc(item.sub) + "</div></div></div>",
+    ).join("");
+  }
+
+  function render() {
+    const sc = scenarios[state.key];
+    const s = sc.state(state.t);
+    $("slider").max = String(sc.max);
+    $("slider").value = String(state.t);
+    $("clock").innerHTML = clockText(state.t) + '<small id="clockSub">' + esc(s.clockSub) + "</small>";
+    $("phase").textContent = s.phase[0];
+    $("phase").className = "phase " + s.phase[1];
+
+    const badge = $("horizonBadge");
+    badge.textContent = s.horizonBadge;
+    badge.className = "horizon-badge" + (s.badgeCls ? " " + s.badgeCls : "");
+    $("horizonSub").textContent = s.horizonSub;
+
+    const digest = $("digest");
+    if (s.digest) {
+      digest.hidden = false;
+      $("digestText").textContent = s.digest;
+    } else {
+      digest.hidden = true;
+    }
+
+    $("decisionCount").textContent = s.decisions.length ? String(s.decisions.length) : "";
+    $("decisions").innerHTML = s.decisions.length
+      ? renderItems(s.decisions, "decision")
+      : '<div class="empty">此刻没有需要你决定的事。</div>';
+    $("resultsLabel").textContent = s.resultsLabel;
+    $("resultsCount").textContent = s.results.length ? String(s.results.length) : "";
+    $("results").innerHTML = s.results.length
+      ? renderItems(s.results, "result")
+      : '<div class="empty">' + (s.resultsLabel === "离开期间" ? "结果完成时会留在这里，不逐条提醒。" : "暂时没有新的结果。") + "</div>";
+
+    tasks.innerHTML = s.tasks.map((task) =>
+      '<div class="task"><span class="dot ' + task.state + '"></span><div><div class="task-name">' + esc(task.name) +
+      '</div><div class="task-note">' + esc(task.note) + "</div></div></div>",
+    ).join("");
+    $("execNote").textContent = s.execNote;
+
+    $("msgs").innerHTML = s.messages.map((m) =>
+      '<div class="msg ' + m.role + '"><span class="who">' + esc(m.who) + '</span><span class="bubble">' + esc(m.text) + "</span></div>",
+    ).join("");
+
+    renderTrack(sc);
+  }
+
+  function stopPlay() {
+    if (state.playing) cancelAnimationFrame(state.playing);
+    state.playing = null;
+    $("play").textContent = "▶ 播放一遍";
+  }
+
+  function setScenario(key) {
+    stopPlay();
+    state.key = key;
+    state.t = scenarios[key].initial;
+    document.querySelectorAll(".tab").forEach((tab) =>
+      tab.setAttribute("aria-selected", tab.dataset.scenario === key ? "true" : "false"),
+    );
+    render();
+  }
+
+  function play() {
+    if (state.playing) {
+      stopPlay();
+      return;
+    }
+    const sc = scenarios[state.key];
+    state.t = 0;
+    render();
+    $("play").textContent = "■ 停止";
+    const from = performance.now();
+    const duration = 3200;
+    const tick = (now) => {
+      const k = Math.min(1, (now - from) / duration);
+      state.t = Math.round(k * sc.max);
+      render();
+      if (k < 1) state.playing = requestAnimationFrame(tick);
+      else {
+        state.playing = null;
+        $("play").textContent = "▶ 播放一遍";
+      }
+    };
+    state.playing = requestAnimationFrame(tick);
+  }
+
+  $("slider").addEventListener("input", () => {
+    stopPlay();
+    state.t = Number($("slider").value);
+    render();
+  });
+  $("play").addEventListener("click", play);
+  document.querySelectorAll(".tab").forEach((tab) =>
+    tab.addEventListener("click", () => setScenario(tab.dataset.scenario)),
+  );
+
+  setScenario("standard");
+})();
+</script>
+</body>
+</html>
